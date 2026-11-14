@@ -25,3 +25,10 @@
 - Debug patch with LOG_SKIP=0x2e (mkvariant word 7) stopped before line 46: timing sensitive.
 - Untested split: debug patch with dbg_putc turned into a no-op (build was made, never run).
 - Next bisect ideas: run /tmp/b_debug_good-like bundle with dbg_putc no-op; then drop head.S/compressed head.S stamps; check Swift cache/page-table-walker coherency (TTBR flags 0x6A SMP/shareable) and whether uncached fb writes act as a side effect.
+
+## 2026-11-14 01:30 -- debug console root cause + ssh back (supersedes the 01:15 entry's "unknown")
+- Cause of the late hang with the debug patch ("------[ cut here ]------" as last line, USB gadget enumerated but no link): dbg_glyph wrote the framebuffer through the identity map at 0xBDB00000. That is a USER address range and the mapping exists only in swapper_pg_dir, so any printk from a thread running on a borrowed user mm (kworker after the regulatory.db usermode helper) faulted inside the console write and hung. Not a kernel bug; dmesg of the fixed boot has no WARNING.
+- Fix: tools/debug/kernel-fbconsole-debug-2-scroll-ioremap.patch (apply AFTER kernel-fbconsole-debug.patch, on arch/arm/kernel/setup.c): dbg_fb pointer switched to an ioremap() of 0xBDB00000 (16 MB) in an early_initcall, plus a scrolling console (always shows the newest ~35-70 lines, DBG_LINES=70) instead of the LOG_SKIP paging. Build `BOARD=p102ap MARK=1 [KEEPWDT=1] ./cascadia build`; ssh root@10.55.0.2 works, 2 CPUs.
+- The `if (!(addr & 0x1ffffff))` line in the first saved debug patch is NOT needed (removing it was fine).
+- STILL OPEN: the kernel WITHOUT any debug patch (clean) hangs black with no gadget. Not an iBoot-busy timing issue (spin delay at stext did not help), not prepare_page_table PMD clearing. Next: apply only the fb ioremap console (no head.S/compressed stamps, no idmap hunk) and see if it boots; then add hunks back.
+- KEEPWDT=1 arms a 90 s watchdog reset: fine for hands-free debug cycles, but a healthy boot is reset after 90 s; build without KEEPWDT for normal work.

@@ -1,0 +1,99 @@
+diff --git a/arch/arm/kernel/setup.c b/arch/arm/kernel/setup.c
+--- a/arch/arm/kernel/setup.c
++++ b/arch/arm/kernel/setup.c
+@@ -1108,8 +1108,10 @@
+ #define DBG_X0 640
+ #define DBG_Y0 100
+ #define DBG_COLS 88
+-#define DBG_LINES 77
++#define DBG_LINES 70
+ static unsigned int dbg_cx, dbg_total, dbg_skip;
++/* Identity map (swapper_pg_dir only) until vmalloc is up; then a real kernel mapping, valid in every mm. */
++static unsigned long dbg_fb = 0xBDB00000UL;
+ static void notrace dbg_glyph(unsigned long x, unsigned long y, int ch)
+ {
+ 	unsigned int r, c, dy, dx;
+@@ -1120,7 +1122,7 @@
+ 	g = &font8x8[(ch - FONT8_FIRST) * FONT8_H];
+ 	for (r = 0; r < 8; r++)
+ 		for (dy = 0; dy < 2; dy++) {
+-			volatile unsigned int *p = (volatile unsigned int *)(0xBDB00000UL + (y + r * 2 + dy) * 8192UL + x * 4);
++			volatile unsigned int *p = (volatile unsigned int *)(dbg_fb + (y + r * 2 + dy) * 8192UL + x * 4);
+ 
+ 			for (c = 0; c < 8; c++)
+ 				for (dx = 0; dx < 2; dx++)
+@@ -1128,9 +1130,27 @@
+ 		}
+ }
+ 
+-static bool notrace dbg_visible(void)
++static unsigned int dbg_row;
++
++/* Page full: move the newest half of the lines up, clear the bottom half (always shows the latest lines). */
++static void notrace dbg_scroll(void)
+ {
+-	return dbg_total >= dbg_skip && dbg_total < dbg_skip + DBG_LINES;
++	unsigned int half = DBG_LINES / 2, y, x, keep = (DBG_LINES - half) * 20;
++
++	for (y = 0; y < keep; y++) {
++		volatile unsigned int *d = (volatile unsigned int *)(dbg_fb + (DBG_Y0 + y) * 8192UL + DBG_X0 * 4);
++		volatile unsigned int *s = (volatile unsigned int *)(dbg_fb + (DBG_Y0 + half * 20 + y) * 8192UL + DBG_X0 * 4);
++
++		for (x = 0; x < DBG_COLS * 16; x++)
++			d[x] = s[x];
++	}
++	for (y = keep; y < DBG_LINES * 20; y++) {
++		volatile unsigned int *d = (volatile unsigned int *)(dbg_fb + (DBG_Y0 + y) * 8192UL + DBG_X0 * 4);
++
++		for (x = 0; x < DBG_COLS * 16; x++)
++			d[x] = 0xFF000000u;
++	}
++	dbg_row -= half;
+ }
+ 
+ void notrace dbg_putc(char ch)
+@@ -1140,14 +1160,25 @@
+ 	if (ch == '\n' || dbg_cx >= DBG_COLS) {
+ 		dbg_cx = 0;
+ 		dbg_total++;
++		if (++dbg_row >= DBG_LINES)
++			dbg_scroll();
+ 		if (ch == '\n')
+ 			return;
+ 	}
+-	if (dbg_visible())
+-		dbg_glyph(DBG_X0 + dbg_cx * 16, DBG_Y0 + (dbg_total - dbg_skip) * 20, ch);
++	dbg_glyph(DBG_X0 + dbg_cx * 16, DBG_Y0 + dbg_row * 20, ch);
+ 	dbg_cx++;
+ }
+ 
++static int __init dbg_fb_remap(void)
++{
++	void __iomem *m = ioremap(0xBDB00000UL, 0x01000000);
++
++	if (m)
++		dbg_fb = (unsigned long)m;
++	return 0;
++}
++early_initcall(dbg_fb_remap);
++
+ void notrace dbg_msg(const char *s, unsigned int val, int hex)
+ {
+ 	int k;
+@@ -1182,7 +1213,7 @@
+ 
+ void notrace dbg_stamp(unsigned int row, unsigned int color)
+ {
+-	volatile unsigned int *fb = (volatile unsigned int *)(0xBDB00000UL + row * 8192UL);
++	volatile unsigned int *fb = (volatile unsigned int *)(dbg_fb + row * 8192UL);
+ 	unsigned int i;
+ 
+ 	for (i = 0; i < 8192; i++) {
+@@ -1241,6 +1272,7 @@
+ 
+ 		if (v) {
+ 			dbg_skip = v[7];
++			(void)dbg_skip;
+ 			early_iounmap((void *)v, 32);
+ 		}
+ 	}
