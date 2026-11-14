@@ -73,3 +73,9 @@ User note: the iPad only boots into the kDFU chain after tapping the Home button
 ## 2026-11-14 11:45 -- console cleanup
 - tools/debug/kernel-fbconsole-debug-3-quiet-after-fbcon.patch (apply after -2): dbgfb stays registered (keep_bootcon stays in bootargs) but dbg_con_write returns after a late_initcall sets dbg_quiet. Boots fine; screen shows only the rotated fbcon, no landscape overlay. Unregistering the console (dropping keep_bootcon) hangs the boot, see the entry above.
 - The red keyboard on screen is fbkeyboard from initramfs/sbin/p105-stage2 (starts because /dev/input/event0 exists); it does nothing until Z2 delivers touches.
+
+## 2026-11-14 11:45 -- clean console, logo kept, no fbkeyboard on iPad 4
+- tools/debug/kernel-fbconsole-debug-3-quiet-after-fbcon.patch (apply after -2) now: dbg_quiet is set in an fs_initcall (before simplefb/fbcon bind), dbg_putc and dbg_stamp return early when quiet, and the 16 MB framebuffer mapping is blanked with memset_io. dbgfb stays registered (keep_bootcon stays; unregistering hangs boot). Stale early-boot pixels (debug text, loader stripes) are not repainted by fbcon, so the blank has to be explicit.
+- fbcon draws one Tux per online CPU and protects it with vc_top=logo_lines; verified by dumping /dev/fb0 after 150 lines of scrolling: both penguins stay, nothing else on the glass.
+- Dumping the framebuffer to check the screen without a camera: `head -c 12582912 /dev/fb0` over ssh (2048x1536 BGRX, stride 8192). Keep stdout clean of other text or the offset shifts.
+- initramfs/sbin/p105-stage2 skips fbkeyboard when /proc/device-tree/compatible contains ipad3,5 (no touch input yet).
