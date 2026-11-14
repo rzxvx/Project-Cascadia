@@ -65,3 +65,7 @@ User note: the iPad only boots into the kDFU chain after tapping the Home button
 - Calibration address: the Z2F13,3 personality in the kernelcache has cal-dl-addr 0x1000c000 and fll-mval 0x189c (z2-boot defaults are 0x10009000 / 0x17c9).
 - z2-boot.c new options: -1 (one reset), -y ms (post-boot delay), -C cal addr, -E exec addr, -Z (skip EXECUTE). Static ARM build: tools/p102/z2-boot-p102.
 - OPEN: after EXECUTE every read returns `4f 81` (not the iOS-trace answers like `e2 14 01 98 07`); EXECUTE changes the first reply (4ad1 vs 4879), but the chip then reports nothing useful. Tried EXECUTE at several addresses (no difference). Next: find the real execute address / post-boot protocol in the AppleMultitouchSPI kext (0x796000 in /tmp/kc/kernel.bin), or compare with an iOS mtlog trace on this device.
+
+## 2026-11-14 11:20 -- removing keep_bootcon hangs the A6X boot
+- Dropping `keep_bootcon` from the p102ap bootargs (so dbgfb/earlycon unregister when tty0 registers) hung the kernel right after "printk: legacy bootconsole [dbgfb0] disabled" (t=0.0077 s, after "console [tty0] enabled"). No USB gadget, iPad stayed in Recovery (05ac:1281), no KEEPWDT so no reset; needed manual Power+Home. The last screen was landscape only: fbcon never drew.
+- With keep_bootcon the boot works but dbgfb keeps drawing landscape over the rotated fbcon. So the boot appears to depend on something dbgfb does (or on a boot console staying registered). Same symptom family as the clean-kernel black-screen regression -- treat them as one bisect. Not yet determined which.
