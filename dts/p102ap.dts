@@ -80,6 +80,12 @@
 		};
 	};
 
+	refclk24mhz: refclk24mhz {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+
 	soc: soc@30000000 {
 		compatible = "simple-bus";
 		#address-cells = <1>;
@@ -96,17 +102,61 @@
 		};
 		
 		gpio: gpio@fa00000 {
-			compatible = "apple,s5l8940x-gpio", "apple,s5l8940x-gpio", "apple,s5l8940x-gpio";
-			device_type = "interrupt-controller";
-			reg = <0xfa00000 0x1000>;
+			compatible = "apple,s5l8940x-gpio";
+			reg = <0xfa00000 0x100000>;
 			interrupt-parent = <&aic>;
 			interrupts = <119>;
+			gpio-controller;
+			#gpio-cells = <2>;
 			interrupt-controller;
 			#interrupt-cells = <2>;
 			#address-cells = <0>;
-			#gpio-ports = <31>;
-			#interrupt-groups = <8>;
+			/* ADT #gpio-ports = 31, eight pins each */
+			pin-count = <248>;
+			status = "okay";
 		};
+
+		/* I2C0 (power-state reg 0x3f101118, already on after iBoot) and the D2018 PMU on it. */
+		i2c0: i2c@3200000 {
+			compatible = "apple,s5l8940x-i2c";
+			reg = <0x3200000 0x1000>;
+			clock-frequency = <100000>;
+			interrupt-parent = <&aic>;
+			interrupts = <10>;
+			clocks = <&refclk24mhz>;
+			clock-names = "i2c";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			pmu: pmu@3c {
+				compatible = "apple,pmu-d2018";
+				reg = <0x3c>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				/* ADT multi-touch function-power_ldo = <pmu Lump 0x0200>: flags 0x02, LDO 0.
+				 * AppleD2018PMU LDO table entry 0: enable register 0x24, bit 0x80. */
+				touch_ldo: touch_ldo@24 {
+					compatible = "apple,pmu-pwrsw";
+					reg = <0x24>;
+					mask = <0x80>;
+					enable = <0x80>;
+				};
+
+				/* ADT multi-touch function-clock_enable = <pmu GPIO pin 0 ...>: PMU GPIO0, whose
+				 * config register is 0x68 + n on the D2018 (AppleD2018PMU setGPIO function:
+				 * 17 pins, 0x68..0x78; GPIO0 reads 0x11, like iOS leaves it on the mini).  Bit 1 is the
+				 * output level, as on the D1946's 0x11 -> 0x13. */
+				touch_clk_en: touch_clk_en@68 {
+					compatible = "apple,pmu-pwrsw";
+					reg = <0x68>;
+					mask = <0x02>;
+					enable = <0x02>;
+				};
+			};
+		};
+
 		
 		pmgr: pmgr@f100000 {
 			compatible = "apple,s5l8940x-pmgr", "apple,s5l8940x-pmgr";
@@ -163,31 +213,53 @@
 			spi-version = <1>;
 		};
 		
+		/* SPI3 (clock-gates id 29 -> power-state reg 0x3f1010f0), the digitizer's bus. */
+		spi3_ps: spi3-ps@f1010f0 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf1010f0 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "spi3_ps";
+		};
+
+		/* The digitizer's 32 kHz comes from PMU GPIO0 (touch_clk_en), not a SoC clock; this is
+		 * only the handle apple-z2 wants. */
+		touchclk: touchclk {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <32768>;
+			clock-output-names = "touchclk";
+		};
+
 		spi3: spi3@2300000 {
-			compatible = "apple,s5l8940x-spi-1";
-			device_type = "spi";
+			compatible = "apple,s5l8940x-spi";
 			reg = <0x2300000 0x1000>;
 			interrupt-parent = <&aic>;
 			interrupts = <31>;
+			clocks = <&spi3_ps>;
 			#address-cells = <1>;
-			#size-cells = <7>;
-			clock-gates = <29>;
-			clock-ids = <295 310>;
-			dma-channels = [11 00 00 00 10 00 30 32 01 00 01 00 06 00 00 00 12 00 00 00 20 00 40 32 01 00 01 00 07 00 00 00];
-			dma-coherent = <1>;
-			dma-parent = <301989888>;
-			spi-version = <1>;
-			multi_touch: multi_touch@0 {
-				compatible = "multi-touch,j1";
-				device_type = "multi-touch";
-				reg = <0x0 0x7c 0x8010000 0x1388 0x2710 0x0 0x0 0x0>;
-				interrupt-parent = <&gpio>;
-				interrupts = <203 0>;
-				multi-touch-calibration = "syscfg/MtCl/0x400,zeroes/0x400";
+			#size-cells = <0>;
+			status = "okay";
+
+			/* ADT multi-touch@0 (multi-touch,j1, AppleMultitouchZ2SPI, Z2F13,3).
+			 * GPIO numbers are port*8+pin from the ADT's (pin, port) bytes:
+			 * function-reset 07 1c -> 231, function-enable_cs 03 1c -> 227 (also spi3's cs0),
+			 * function-enable_download 06 1c -> 230; ATTN interrupt 203. */
+			touch@0 {
+				compatible = "apple,z2-multitouch";
+				reg = <0>;
+				spi-max-frequency = <5000000>;
+				generation = <2>;
+				hv-supply = <&touch_ldo>;
+				core-supply = <&touch_ldo>;
+				pmuclk-supply = <&touch_clk_en>;
+				reset-gpios = <&gpio 231 0>;
+				cs-gpios = <&gpio 227 1>;
+				irq-gpios = <&gpio 203 1>;
+				clocks = <&touchclk>;
 			};
-			
 		};
-		
+
 		uart4: uart4@2900000 {
 			compatible = "apple,s5l8940x-uart-1";
 			device_type = "uart";

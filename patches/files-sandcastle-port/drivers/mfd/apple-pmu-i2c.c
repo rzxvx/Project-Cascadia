@@ -26,6 +26,8 @@ struct apple_pmu_i2c_info {
 
 static const struct apple_pmu_i2c_info apple_pmu_i2c_d2333_info = { .reg_bits = 16, .val_bits = 8 };
 static const struct apple_pmu_i2c_info apple_pmu_i2c_chestnut_info = { .reg_bits = 8, .val_bits = 8 };
+/* A6X (iPad 4): 8-bit registers like the D1946; LDO enables live at 0x24..0x27 (docs: MEMORY.md 2026-11-14). */
+static const struct apple_pmu_i2c_info apple_pmu_i2c_d2018_info = { .reg_bits = 8, .val_bits = 8 };
 /*
  * The PMU on this board is a D1946 -- the ADT node is "pmu,d1946" and the only
  * PMU driver in the 12H321 cache is AppleD1946PMU -- and it takes an 8-bit
@@ -203,6 +205,7 @@ static const struct of_device_id apple_pmu_i2c_of_match[] = {
     { .compatible = "apple,pmu-d1946", .data = &apple_pmu_i2c_d1946_info },
     { .compatible = "apple,pmu-d2333", .data = &apple_pmu_i2c_d2333_info },
     { .compatible = "apple,pmu-chestnut", .data = &apple_pmu_i2c_chestnut_info },
+    { .compatible = "apple,pmu-d2018", .data = &apple_pmu_i2c_d2018_info },
     { },
 };
 
