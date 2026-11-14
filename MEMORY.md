@@ -69,3 +69,7 @@ User note: the iPad only boots into the kDFU chain after tapping the Home button
 ## 2026-11-14 11:20 -- removing keep_bootcon hangs the A6X boot
 - Dropping `keep_bootcon` from the p102ap bootargs (so dbgfb/earlycon unregister when tty0 registers) hung the kernel right after "printk: legacy bootconsole [dbgfb0] disabled" (t=0.0077 s, after "console [tty0] enabled"). No USB gadget, iPad stayed in Recovery (05ac:1281), no KEEPWDT so no reset; needed manual Power+Home. The last screen was landscape only: fbcon never drew.
 - With keep_bootcon the boot works but dbgfb keeps drawing landscape over the rotated fbcon. So the boot appears to depend on something dbgfb does (or on a boot console staying registered). Same symptom family as the clean-kernel black-screen regression -- treat them as one bisect. Not yet determined which.
+
+## 2026-11-14 11:45 -- console cleanup
+- tools/debug/kernel-fbconsole-debug-3-quiet-after-fbcon.patch (apply after -2): dbgfb stays registered (keep_bootcon stays in bootargs) but dbg_con_write returns after a late_initcall sets dbg_quiet. Boots fine; screen shows only the rotated fbcon, no landscape overlay. Unregistering the console (dropping keep_bootcon) hangs the boot, see the entry above.
+- The red keyboard on screen is fbkeyboard from initramfs/sbin/p105-stage2 (starts because /dev/input/event0 exists); it does nothing until Z2 delivers touches.

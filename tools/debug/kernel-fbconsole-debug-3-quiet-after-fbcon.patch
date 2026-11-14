@@ -1,0 +1,23 @@
+--- a/arch/arm/kernel/setup.c	2026-11-14 11:22:08.544275452 -0300
++++ b/arch/arm/kernel/setup.c	2026-11-14 11:22:08.553796932 -0300
+@@ -1197,8 +1197,20 @@
+ 	asm volatile("mcr p15, 0, %0, c7, c10, 4" : : "r"(0) : "memory");
+ }
+ 
++/* Set late: fbcon (rotated, simplefb) owns the screen from then on, stop drawing raw landscape text. */
++static bool dbg_quiet;
++
++static int __init dbg_quiet_init(void)
++{
++	dbg_quiet = true;
++	return 0;
++}
++late_initcall(dbg_quiet_init);
++
+ static void dbg_con_write(struct console *co, const char *s, unsigned int n)
+ {
++	if (dbg_quiet)
++		return;
+ 	while (n--)
+ 		dbg_putc(*s++);
+ 	asm volatile("mcr p15, 0, %0, c7, c10, 4" : : "r"(0) : "memory");
