@@ -7,4 +7,4 @@ S="ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o UserK
 $S 'cat > /tmp/P102.mtprops' < ~/Code/scratch/ipad4_hardware_dump/P102.mtprops 2>/dev/null
 $S 'cat > /tmp/mtcal.bin' < ~/Code/scratch/ipad4_hardware_dump/mtcal_p102.bin 2>/dev/null
 $S 'cat > /tmp/pmu && chmod +x /tmp/pmu' < tools/p102/pmu 2>/dev/null
-$S "cd /tmp; timeout 40 /sbin/z2-boot $* -c /tmp/mtcal.bin -N -p 3 /tmp/P102.mtprops > /tmp/zb.txt 2>&1; grep -E 'HBPP check|idle transfer|boot ATTN|ack |ATTN after' /tmp/zb.txt | head -6 | tr -s ' '; dmesg | grep -E 'controller up' | tail -1" </dev/null 2>&1 | grep -v Warning
+$S "cd /tmp; timeout 40 /sbin/z2-boot $* -c /tmp/mtcal.bin -N -p 3 /tmp/P102.mtprops > /tmp/zb.txt 2>&1; sed -n 1,40p /tmp/zb.txt | tr -s ' '; dmesg | grep -E 'controller up' | tail -1" </dev/null 2>&1 | grep -v Warning

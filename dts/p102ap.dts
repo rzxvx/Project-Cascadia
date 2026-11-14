@@ -114,6 +114,15 @@
 			/* ADT #gpio-ports = 31, eight pins each */
 			pin-count = <248>;
 			status = "okay";
+
+			/* ADT multi-touch function-enable_download (07 -> pin 6, port 0x1c: 230).  The Z2 only
+			 * talks (HBPP status words on MISO) with it LOW at reset; iBoot leaves it high. */
+			touch_download {
+				gpio-hog;
+				gpios = <230 0>;
+				output-low;
+				line-name = "touch-enable-download";
+			};
 		};
 
 		/* I2C0 (power-state reg 0x3f101118, already on after iBoot) and the D2018 PMU on it. */
@@ -256,7 +265,7 @@
 				core-supply = <&touch_ldo>;
 				pmuclk-supply = <&touch_clk_en>;
 				reset-gpios = <&gpio 231 0>;
-				cs-gpios = <&gpio 227 1>;
+				cs-gpios = <&gpio 227 0>;
 				irq-gpios = <&gpio 203 1>;
 				clocks = <&touchclk>;
 			};

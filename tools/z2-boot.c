@@ -864,6 +864,9 @@ static void poll_frames(int secs)
     printf("  ATTN pin low in %u of %u samples, now %c\n", nlow, nsamp, attn_level());
 }
 
+static int one_reset, post_boot_ms, no_exec;
+static uint32_t cal_addr = 0x10009000, exec_addr = 0x10003400;
+
 int main(int argc, char **argv)
 {
     const char *mtprops = "/lib/firmware/P105.mtprops", *calpath = NULL, *proxpath = NULL;
@@ -876,8 +879,13 @@ int main(int argc, char **argv)
     struct hxt_metrics m = { 0, 0, 0, 0 };
     unsigned i;
 
-    while((opt = getopt(argc, argv, "c:F:G:P:Ro:BnAWXNSDM:p:t:")) != -1) {
+    while((opt = getopt(argc, argv, "c:F:G:P:Ro:BnAWXNSDM:p:t:1y:C:E:Z")) != -1) {
         switch(opt) {
+        case '1': one_reset = 1; break;
+        case 'Z': no_exec = 1; break;
+        case 'C': cal_addr = strtoul(optarg, NULL, 0); break;
+        case 'E': exec_addr = strtoul(optarg, NULL, 0); break;
+        case 'y': post_boot_ms = atoi(optarg); break;
         case 'c': calpath = optarg; break;
         case 'P': proxpath = optarg; break;
         case 'B': noscan = 1; break;
@@ -980,9 +988,11 @@ int main(int argc, char **argv)
         hex("idle transfer ->", res, 4);
     usleep(1000);
     arm_attn();
-    if(ioctl(fd, HXT_IOC_RESET) < 0)
+    if(!one_reset && ioctl(fd, HXT_IOC_RESET) < 0)
         perror("RESET");
     printf("  boot ATTN: %s\n", wait_attn(500) ? "yes" : "NO (500 ms)");
+    if(post_boot_ms)
+        usleep(post_boot_ms * 1000);
     if(wake) {
         c[0] = 0x19; c[1] = 0xc1;
         xfer(c, res, 2);
@@ -1005,7 +1015,7 @@ int main(int argc, char **argv)
         printf("== calibration (MTSPIBootloader_Z2: prox first, then the panel's)\n");
         if(prox && download("prox calibration", 0x10009600, prox, proxlen))
             return 1;
-        if(cal && download("calibration", 0x10009000, cal, callen))
+        if(cal && download("calibration", cal_addr, cal, callen))
             return 1;
     }
 
@@ -1032,7 +1042,10 @@ int main(int argc, char **argv)
 
     printf("== execute\n");
     arm_attn();
-    execute(0x10003400);
+    if(!no_exec)
+        execute(exec_addr);
+    else
+        printf("  (no EXECUTE, -Z)\n");
     usleep(40000);
     printf("  ATTN after execute: %s\n", wait_attn(200) ? "yes" : "no");
 
