@@ -1,0 +1,27 @@
+
+## 2026-11-14 A6X (iPad 4, p102ap): SMP works, no PMU
+
+- Linux 6.12 boots to userspace on the iPad 4 with both Swift cores. CPU1 start is the A5 recipe unchanged: trampoline at physical 0 (an alias of 0x80000000, verified with /dev/mem), core mask 2 written to PMGR+0x1214 then +0x1220 (PMGR at 0x3F100000). CPU1's MPIDR is 0x80000001, ACTLR stays 0, no SCU/CBAR (CBAR reads 0): the A9 SCU/errata code in headsmp.S is skipped when MIDR implementer is 0x61. Reset page is a plain `reserved-memory` node (NOT no-map: no-map at 0x80000000 splits RAM and prepare_page_table() wipes the kernel mapping); platsmp.c memremap()s it and flushes the dcache around every write.
+- Cross-core coherency is fine without touching ACTLR (atomics + 20000-round data ping-pong both directions, tools/smptest in the session, pass).
+- The AIC timer's alias window (0x2000) is per-accessing-CPU: the clockevent must be registered per CPU via the cpuhp STARTING callback even when the alias window (not the 0x5000+cpu<<7 windows) won the probe. With "CPU0 only" CPU1 has only dummy_timer and the workqueue/RCU stall.
+- CPU1 idles the XNU way (cpu_suspend, L1 clean, WFI, PMGR powers it off, an interrupt brings it back through the reset vector -> apple_s5l_cpu_resume). Measured: plain WFI (apple_smp.idle=2) hangs the system within seconds; idle=0 (power-down) survived thousands of cycles, hotplug off/on, and load. idle=1 is poll (never WFI). All runtime-tunable under /sys/module/apple_smp/parameters.
+- Swift has NO architectural PMU: ID_DFR0=0x00011404 (PerfMon=0); PMCR/PMCNTENSET/PMCCNTR read 0 and ignore writes; PMUSERENR/PMINTENSET/PMCEID1 are UNDEF. So there is no cycle counter: apple.c skips pmccntr/PMU tick on implementer 0x61; CPU frequency is not measurable (ADT says cpu clock-frequency 600 MHz at boot, timebase 24 MHz). Perf events beyond software ones are not available.
+- DTS gotchas that cost hours: aic node compatible must be "aic,1", wdt node must be "apple,s5l8940x-wdt-timer" (the code matches only those). Without them NR_IRQS=16, no AIC, no clocksource, no tick.
+- Do not write the watchdog CUR_TIME (0x3F103020): it is the system clocksource; zeroing it caused a 127 s RCU stall. To reset the machine from Linux set BITE_TIME (0x3F103024) = CUR+N and CTRL(0x3F10302C)=4. reboot -f hangs: the A6X has no working restart handler yet.
+- Swift startup in headsmp.S: apple_s5l_swift_startup reads the ACTLR-set knob at 0x80000f80 and leaves MPIDR/ACTLR footprints at 0x80000f84/88.
+
+## 2026-11-14 A6X restart handler (reboot/panic return to iOS with no hands)
+
+- apple.c now sets mdesc->restart = apple_s5l_restart: apple_s5l_cpus_stop() (platsmp.c: PMGR+0x1210 CORE_STOP for the other core) then apple_s5l_wdt_reset() (apple_wdt_clkevt.c: BITE_TIME = CUR_TIME + 24000, CTRL = RESET_EN; CUR_TIME is never written). Before this reboot/panic hung the machine (no handler) and needed Power+Home.
+- Stopping the other core first is REQUIRED: after a panic the other core spins (ARM's crash stop loop, no WFI) and a watchdog reset with it still powered left iBoot stuck on the Apple logo every time (3/3); with CORE_STOP first, 3/3 panics came back to iOS in 32-33 s (10 s panic=10 + ~22 s iBoot). Clean `reboot` and sysrq-b return in ~22 s.
+- initramfs/sbin/p105-stage2: TERM (busybox `reboot`) now runs `reboot -f` instead of powering off; USR2 still powers off. (The A6X has no power-off handler: poweroff hangs.)
+- tools/dbg-cycle.sh: if Linux is up (USB 0525:a4aa) it SSHes `reboot` first (LINUX_SSH, default root@10.55.0.2), so a debug iteration (upload -> look -> next) needs no hands. ~2 minutes per cycle. Host side needs 10.55.0.1/24 on the gadget interface (nmcli con mod "Wired connection N" ipv4.method manual ipv4.addresses 10.55.0.1/24).
+- The A5 (p105ap) uses the same restart code path; the WDT reset itself is documented working on A5 in apple_wdt_clkevt.c but this restart handler has not been run on A5 hardware.
+
+## 2026-11-14 01:15 -- clean-kernel boot regression (OPEN, bisect later)
+- Working: kernel tree + tools/debug/kernel-fbconsole-debug.patch (apply with `git apply` in build/linux AFTER a normal build has applied the Cascadia patch), built with `BOARD=p102ap MARK=1 ./cascadia build`. Boots to userspace, USB gadget + ssh root@10.55.0.2. Keep this as the dev baseline.
+- Failing (black screen, no gadget, needs Power+Home): the same tree WITHOUT the debug patch, with or without MARK=1; also clean + 0x4000000-iteration spin at stext (not an iBoot-still-busy race); also clean + `if (!(addr & 0x1ffffff))` in prepare_page_table (PMD clearing is not the cause).
+- Debug patch with the `!(addr & 0x1ffffff)` line REMOVED from prepare_page_table (fb PMD skip kept) reaches at least the apple-aic1 init (~line 77 of the on-screen log; the 77-line console cannot show later lines), then no gadget. Debug patch with the fb PMD skip also removed dies right after `pt:loop3done` because dbg_msg draws via the identity-mapped fb (console artifact, not a kernel bug).
+- Debug patch with LOG_SKIP=0x2e (mkvariant word 7) stopped before line 46: timing sensitive.
+- Untested split: debug patch with dbg_putc turned into a no-op (build was made, never run).
+- Next bisect ideas: run /tmp/b_debug_good-like bundle with dbg_putc no-op; then drop head.S/compressed head.S stamps; check Swift cache/page-table-walker coherency (TTBR flags 0x6A SMP/shareable) and whether uncached fb writes act as a side effect.

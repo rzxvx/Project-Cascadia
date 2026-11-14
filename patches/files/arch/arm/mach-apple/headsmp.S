@@ -45,18 +45,48 @@ apple_s5l_a9_errata:
 
 /* First start of a secondary: __v7_ca9mp_setup cleans its L1 itself. */
 ENTRY(apple_s5l_secondary_startup)
+	mrc	p15, 0, r0, c0, c0, 0		@ MIDR
+	lsr	r0, r0, #24
+	cmp	r0, #0x61			@ Apple (Swift, A6/A6X): no A9 SCU/errata
+	beq	apple_s5l_swift_startup
 	bl	apple_s5l_a9_errata
 	bl	apple_s5l_scu_inv_self
 	b	secondary_startup
 ENDPROC(apple_s5l_secondary_startup)
 
 /*
+ * Swift: nothing A9 about it.  Knobs the boot CPU left in the reset page
+ * (platsmp.c, runtime-tunable through /sys/module/apple_smp/parameters):
+ *   0x80000f80  ACTLR bits to set before anything else
+ * and a footprint for the boot CPU to read back:
+ *   0x80000f84  MPIDR as seen by this core
+ *   0x80000f88  ACTLR after the knob
+ */
+apple_s5l_swift_startup:
+	ldr	r4, =0x80000f80
+	mrc	p15, 0, r1, c0, c0, 5		@ MPIDR
+	str	r1, [r4, #4]
+	ldr	r2, [r4]
+	mrc	p15, 0, r0, c1, c0, 1		@ ACTLR
+	orr	r0, r0, r2
+	mcr	p15, 0, r0, c1, c0, 1
+	isb
+	mrc	p15, 0, r0, c1, c0, 1
+	str	r0, [r4, #8]
+	dsb
+	b	secondary_startup
+
+/*
  * Back from power-down idle: L1 holds garbage (an A9's L1 is not cleared by
  * reset), so invalidate it before cpu_resume turns SMP and the caches on.
  */
 ENTRY(apple_s5l_cpu_resume)
-	bl	apple_s5l_a9_errata
+	mrc	p15, 0, r7, c0, c0, 0		@ MIDR
+	lsr	r7, r7, #24
+	cmp	r7, #0x61			@ Swift: no A9 errata, no SCU
+	blne	apple_s5l_a9_errata
 	bl	v7_invalidate_l1
-	bl	apple_s5l_scu_inv_self
+	cmp	r7, #0x61
+	blne	apple_s5l_scu_inv_self
 	b	cpu_resume
 ENDPROC(apple_s5l_cpu_resume)

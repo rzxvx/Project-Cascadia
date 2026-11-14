@@ -6,6 +6,22 @@
 	.equ	WDT_BASE,	0x0F103020
 	.equ	PL310_BASE,	0x3e000000
 
+
+#ifdef CASCADIA_MARK
+/* Debug: paint rows [row, row+340) of the A6X scanout (0xBDB00000, stride 8192). 250 rows. Clobbers r1-r3. */
+	.macro	MARK row, color
+	ldr	r1, =0xBDB00000 + (\row * 8192)
+	ldr	r2, =(16 * 8192 / 4)
+	ldr	r3, =\color
+1:	str	r3, [r1], #4
+	subs	r2, r2, #1
+	bne	1b
+	.endm
+#else
+	.macro	MARK row, color
+	.endm
+#endif
+
 	.section .text.start, "ax"
 	.global	_start
 	.global	main
@@ -14,6 +30,18 @@ _start:
 	cpsid	if
 	msr	cpsr_c, #0xd3
 
+	ldr	sp, =0x8000F000
+
+#ifdef CASCADIA_A6X
+	.include "staging-generated.inc"
+	MARK	0, 0xFFFF0000	/* red: loader entered */
+#ifdef CASCADIA_MARK
+	ldr	r3, =0xBFF231CC	/* iBEC clean+invalidate D-cache, so the mark reaches DRAM */
+	blx	r3
+#endif
+	ldr	r0, =DTB_PHYS
+	b	linux_boot_jump
+#else
 	ldr	r0, =WDT_BASE
 	mov	r1, #0
 	str	r1, [r0, #0x00]
@@ -21,10 +49,10 @@ _start:
 	str	r1, [r0, #0x08]
 	str	r1, [r0, #0x0C]
 
-	ldr	sp, =0x8000F000
 	bl	main
 	/* main returns DTB phys in r0 */
 	b	linux_boot_jump
+#endif
 
 /*
  * r0 = DTB physical address
@@ -34,8 +62,10 @@ _start:
 linux_boot_jump:
 	mov	r4, r0			/* save DTB */
 
+#ifndef CASCADIA_A6X
 	bl	v7_flush_dcache_all
 	bl	l2x0_flush_all
+#endif
 
 	mrc	p15, 0, r0, c1, c0, 0
 	bic	r0, r0, #(1 << 0)	/* MMU */
@@ -51,6 +81,27 @@ linux_boot_jump:
 	mcr	p15, 0, r0, c8, c7, 0
 	dsb
 	isb
+
+#ifdef CASCADIA_A6X
+	MARK	20, 0xFFFFFF00	/* yellow: MMU+caches off */
+	/* Disable hardware watchdog now that MMU is off (physical addressing) */
+	ldr	r0, =0x3F103020
+	mov	r1, #0
+#ifdef CASCADIA_KEEPWDT	/* debug: arm a 90 s reset (CUR=0, BITE=90*24MHz, CTRL.RESET_EN) so a hung kernel self-resets */
+	str	r1, [r0, #0x0C]
+	str	r1, [r0, #0x00]
+	ldr	r2, =2160000000
+	str	r2, [r0, #0x04]
+	mov	r2, #4
+	str	r2, [r0, #0x0C]
+#else
+	str	r1, [r0, #0x00]
+	str	r1, [r0, #0x04]
+	str	r1, [r0, #0x08]
+	str	r1, [r0, #0x0C]
+#endif
+	MARK	40, 0xFF00FF00	/* green: torn down, jumping to kernel */
+#endif
 
 	mov	r0, #0
 	mvn	r1, #0

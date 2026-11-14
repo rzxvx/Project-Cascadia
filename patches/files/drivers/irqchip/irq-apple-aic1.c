@@ -1032,14 +1032,13 @@ static int __init aic1_timer_init(void)
 
 	aic1_tmr_registered = true;
 	aic1_tmr_percpu = aic1_tmr_win != AIC1_ALIAS_WINDOW;
-	if (aic1_tmr_percpu) {
-		cpuhp_setup_state(CPUHP_AP_IRQ_APPLE_AIC_STARTING,
-				  "irqchip/apple-aic1/timer:starting",
-				  aic1_tmr_cpu_starting, aic1_tmr_cpu_dying);
-	} else {
-		/* The alias fired: one timer, CPU0's. */
-		aic1_tmr_cpu_starting(0);
-	}
+	/* Either way every CPU gets a clockevent of its own through the STARTING
+	 * callback.  If the alias window fired, each CPU reaches its own timer
+	 * through the same alias (it decodes by the accessing CPU); without a
+	 * clockevent on CPU1 its tick never ran (A6X: workqueue lockup, RCU stall). */
+	cpuhp_setup_state(CPUHP_AP_IRQ_APPLE_AIC_STARTING,
+			  "irqchip/apple-aic1/timer:starting",
+			  aic1_tmr_cpu_starting, aic1_tmr_cpu_dying);
 #ifdef CONFIG_ARCH_APPLE_S5L
 	{
 		/* Tell the USB SOF fallback it is not needed, before dwc2 builds
@@ -1050,7 +1049,7 @@ static int __init aic1_timer_init(void)
 	}
 #endif
 	pr_err("AIC-TIMER: PASS -- clockevent registered at 24 MHz, %s. The tick no longer needs a USB host.\n",
-	       aic1_tmr_percpu ? "one per CPU" : "CPU0 only");
+	       aic1_tmr_percpu ? "one per CPU (own windows)" : "one per CPU (alias)");
 	return 0;
 }
 early_initcall(aic1_timer_init);

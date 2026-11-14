@@ -36,6 +36,7 @@
 
 #define pr_fmt(fmt) "apple-wdt: " fmt
 
+#include <linux/bitops.h>
 #include <linux/clocksource.h>
 #include <linux/init.h>
 #include <linux/io.h>
@@ -46,10 +47,15 @@
 #include <linux/printk.h>
 #include <linux/sched_clock.h>
 
+#include <asm/cputype.h>
 #include <asm/delay.h>
 #include <linux/processor.h>
 
 #define WDT_CUR_TIME		0x00
+#define WDT_BITE_TIME		0x04
+#define WDT_CTRL		0x0c
+#define WDT_CTRL_RESET_EN	BIT(2)
+#define WDT_PHYS		0x3F103020UL
 #define APPLE_WDT_REF_HZ	24000000UL
 
 static inline u32 apple_pmccntr(void)
@@ -149,6 +155,11 @@ unsigned long __init apple_s5l_calibrate_cpu_hz(void)
 		return 0;
 	}
 
+	if (read_cpuid_implementor() == 0x61) {
+		pr_info("CALIB: Swift has no PMU cycle counter, CPU rate not measured\n");
+		return 0;
+	}
+
 	/* ~50 ms of reference ticks is plenty and costs nothing at boot. */
 	w0 = readl_relaxed(wdt_base + WDT_CUR_TIME);
 	c0 = apple_pmccntr();
@@ -172,4 +183,30 @@ unsigned long __init apple_s5l_calibrate_cpu_hz(void)
 	       cd, wd, hz);
 
 	return (unsigned long)hz;
+}
+
+/**
+ * apple_s5l_wdt_reset - restart the machine (mdesc->restart)
+ *
+ * Arms the comparator a millisecond ahead of the free-running counter with
+ * RESET_EN set.  The counter itself is NOT written: it is the clocksource, and
+ * zeroing it makes timekeeping jump (seen as a 127 s RCU stall).  The reset
+ * path of this watchdog is the one half that is proven to work on A5 and A6X.
+ * Callable with interrupts off and from any CPU; the mapping is already there
+ * unless the counter was never set up, in which case the fixed physical
+ * address (ADT wdt reg 0x0F103020 + arm-io offset 0x30000000) is mapped.
+ */
+void apple_s5l_wdt_reset(void)
+{
+	void __iomem *b = wdt_base;
+
+	if (!b)
+		b = ioremap(WDT_PHYS, 0x10);
+	if (!b)
+		return;
+	writel_relaxed(readl_relaxed(b + WDT_CUR_TIME) + APPLE_WDT_REF_HZ / 1000,
+		       b + WDT_BITE_TIME);
+	writel(WDT_CTRL_RESET_EN, b + WDT_CTRL);
+	for (;;)
+		cpu_relax();
 }

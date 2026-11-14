@@ -4,6 +4,7 @@
  */
 
 #include <linux/init.h>
+#include <linux/reboot.h>
 #include <linux/io.h>
 #include <linux/irqchip.h>
 #include <linux/sizes.h>
@@ -46,6 +47,12 @@ bool apple_aic1_early_irq_escape = true;
 void __init apple_s5l_pmccntr_enable_counter(void);
 void __init apple_s5l_pmccntr_init(unsigned long rate);
 unsigned long __init apple_s5l_calibrate_cpu_hz(void);
+void apple_s5l_wdt_reset(void);
+#ifdef CONFIG_SMP
+void apple_s5l_cpus_stop(void);
+#else
+static inline void apple_s5l_cpus_stop(void) { }
+#endif
 void __init apple_s5l_wdt_clocksource_init(void);
 void __init apple_s5l_pmu_clkevt_init(unsigned long cpu_hz);
 
@@ -405,6 +412,15 @@ static void __init apple_s5l_init_time(void)
 	 * rate used to be a hardcoded 1 GHz guess, which made all wall-clock time
 	 * wrong.  The same measured figure is what the PMU tick is scaled by. */
 	p105_fb_dbg("pmccntr_init");
+	if (read_cpuid_implementor() == 0x61) {
+		/* Swift (A6/A6X): ID_DFR0.PerfMon = 0.  The c9 PMU registers read as
+		 * zero and ignore writes, so there is no cycle counter to enable,
+		 * no CPU rate to measure and no PMU overflow tick.  The 24 MHz
+		 * watchdog counter is the clocksource and the AIC timer the tick. */
+		apple_s5l_calibrate_cpu_hz();	/* only maps the counter */
+		apple_s5l_wdt_clocksource_init();
+		return;
+	}
 	apple_s5l_pmccntr_enable_counter();
 	cpu_hz = apple_s5l_calibrate_cpu_hz();
 
@@ -421,9 +437,18 @@ static void __init apple_s5l_init_time(void)
 	p105_fb_dbg("pmccntr_done");
 }
 
+/* reboot/halt: the watchdog's RESET_EN path.  Without this the machine hangs. */
+static void apple_s5l_restart(enum reboot_mode mode, const char *cmd)
+{
+	apple_s5l_cpus_stop();
+	apple_s5l_wdt_reset();
+}
+
 static const char * const apple_s5l_dt_compat[] __initconst = {
 	"apple,s5l8940x",
 	"apple,s5l8942x",
+	"apple,s5l8950x",
+	"apple,s5l8955x",
 	NULL
 };
 
@@ -434,6 +459,7 @@ DT_MACHINE_START(APPLE_S5L, "Apple S5L (Device Tree)")
 	.init_early	= apple_s5l_init_early,
 	.init_irq	= apple_s5l_init_irq,
 	.init_time	= apple_s5l_init_time,
+	.restart	= apple_s5l_restart,
 	/* Keep iBoot's AUX (16 x 64 KB); a mask at all is what makes
 	 * init_IRQ() bring the PL310 up from the DT (dts: cache-controller). */
 	.l2c_aux_val	= 0,

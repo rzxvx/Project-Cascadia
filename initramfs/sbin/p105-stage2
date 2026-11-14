@@ -279,8 +279,10 @@ fi
 # would: TERM everyone else, KILL whoever is left, sync, then ask the kernel,
 # which powers off through the PMU the way iOS does (apple-pmu-i2c.c).  Hold
 # starts the iPad again, into iOS.  The RAM busybox when there is one, so a
-# dead NFS root cannot hang the way down.  There is no restart yet: the PMU's
-# restart register is not understood, so reboot powers off too, and says so.
+# dead NFS root cannot hang the way down.  reboot restarts through the
+# watchdog's RESET_EN path (apple_s5l_wdt_reset in the kernel): the chip resets,
+# iBoot starts and, with no key held, boots iOS.  That is what makes the
+# test loop (tools/dbg-cycle.sh) need no hands.
 p105_down() {
     B=/bin/busybox
     [ -x "$RESCUE/busybox" ] && B="$RESCUE/busybox"
@@ -292,7 +294,7 @@ p105_down() {
     "$B" "$2" -f
 }
 trap 'p105_down "powering off" poweroff' USR2
-trap 'p105_down "no restart on this iPad yet -- powering off instead" poweroff' TERM
+trap 'p105_down "restarting" reboot' TERM
 trap 'p105_down "halt" halt' USR1
 
 msg "P105: stage2 done, shell on tty0"
