@@ -237,6 +237,8 @@
 			interrupt-parent = <&aic>;
 			interrupts = <31>;
 			clocks = <&spi3_ps>;
+			apple,spi-config = <0x4018>;	/* 0x4000 | mode bits 4:3 (CPHA/CPOL); tuned for the Z2 */
+			apple,clkdiv = <4>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "okay";
