@@ -866,6 +866,8 @@ static void poll_frames(int secs)
 
 static int one_reset, post_boot_ms, no_exec, qprobe, postexec_ms, z2mode;
 static const char *post_cfg, *post_div;
+static int post_reset_ms;
+static long dl_pre = -1, dl_post = -1;   /* GPIO 230 (enable_download) config word before / after EXECUTE */
 
 static void sysfs_param(const char *name, const char *val)
 {
@@ -893,9 +895,12 @@ int main(int argc, char **argv)
     struct hxt_metrics m = { 0, 0, 0, 0 };
     unsigned i;
 
-    while((opt = getopt(argc, argv, "c:F:G:P:Ro:BnAWXNSDM:p:t:1y:C:E:Zq:w:zm:d:")) != -1) {
+    while((opt = getopt(argc, argv, "c:F:G:P:Ro:BnAWXNSDM:p:t:1y:C:E:Zq:w:zm:d:H:h:r:")) != -1) {
         switch(opt) {
         case '1': one_reset = 1; break;
+        case 'r': post_reset_ms = atoi(optarg); break;
+        case 'H': dl_pre = strtoul(optarg, NULL, 0); break;
+        case 'h': dl_post = strtoul(optarg, NULL, 0); break;
         case 'm': post_cfg = optarg; break;
         case 'd': post_div = optarg; break;
         case 'z': z2mode = 1; break;
@@ -1076,10 +1081,27 @@ int main(int argc, char **argv)
 
     printf("== execute\n");
     arm_attn();
+    attn_level();   /* maps the GPIO page */
+    if(dl_pre >= 0 && gpio) {
+        gpio[230] = dl_pre;
+        printf("  GPIO230 <- %#lx before EXECUTE (reads %#x)\n", dl_pre, gpio[230]);
+        usleep(5000);
+    }
     if(!no_exec)
         execute(exec_addr);
     else
         printf("  (no EXECUTE, -Z)\n");
+    if(dl_post >= 0 && gpio) {
+        gpio[230] = dl_post;
+        printf("  GPIO230 <- %#lx after EXECUTE (reads %#x)\n", dl_post, gpio[230]);
+    }
+    if(post_reset_ms) {
+        arm_attn();
+        if(ioctl(fd, HXT_IOC_RESET) < 0)
+            perror("RESET");
+        printf("  reset after EXECUTE, waiting %d ms; ATTN %s\n", post_reset_ms,
+               wait_attn(post_reset_ms) ? "yes" : "no");
+    }
     usleep(40000);
     printf("  ATTN after execute: %s\n", wait_attn(200) ? "yes" : "no");
 
@@ -1102,6 +1124,13 @@ int main(int argc, char **argv)
             printf("  [%d] ATTN %c  ", qi, attn_level());
             hex("eb ->", rr, 16);
             usleep(200000);
+        }
+        printf("  HBPP check after execute:\n");
+        hbpp_check();
+        {
+            uint32_t st2;
+            if(atn_ack(&st2) == 0)
+                printf("  ATN_ACK after execute: %04x\n", st2);
         }
     }
     printf("== post-boot (iOS, logs/ios-mtlog1.txt)\n");
