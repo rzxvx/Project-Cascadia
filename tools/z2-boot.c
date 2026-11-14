@@ -865,6 +865,20 @@ static void poll_frames(int secs)
 }
 
 static int one_reset, post_boot_ms, no_exec, qprobe, postexec_ms, z2mode;
+static const char *post_cfg, *post_div;
+
+static void sysfs_param(const char *name, const char *val)
+{
+    char path[128];
+    FILE *f;
+
+    snprintf(path, sizeof path, "/sys/module/spi_s5l8940x/parameters/%s", name);
+    f = fopen(path, "w");
+    if(!f) { perror(path); return; }
+    fprintf(f, "%s\n", val);
+    fclose(f);
+    printf("  %s <- %s\n", name, val);
+}
 static uint32_t cal_addr = 0x10009000, exec_addr = 0x10003400;
 
 int main(int argc, char **argv)
@@ -879,9 +893,11 @@ int main(int argc, char **argv)
     struct hxt_metrics m = { 0, 0, 0, 0 };
     unsigned i;
 
-    while((opt = getopt(argc, argv, "c:F:G:P:Ro:BnAWXNSDM:p:t:1y:C:E:Zq:w:z")) != -1) {
+    while((opt = getopt(argc, argv, "c:F:G:P:Ro:BnAWXNSDM:p:t:1y:C:E:Zq:w:zm:d:")) != -1) {
         switch(opt) {
         case '1': one_reset = 1; break;
+        case 'm': post_cfg = optarg; break;
+        case 'd': post_div = optarg; break;
         case 'z': z2mode = 1; break;
         case 'q': qprobe = atoi(optarg); break;
         case 'w': postexec_ms = atoi(optarg); break;
@@ -1071,6 +1087,10 @@ int main(int argc, char **argv)
     printf("  ATTN level after execute: %c\n", attn_level());
     if(postexec_ms)
         usleep(postexec_ms * 1000);
+    if(post_cfg)
+        sysfs_param("cfg_override", post_cfg);
+    if(post_div)
+        sysfs_param("div_override", post_div);
     if(qprobe) {
         int qi;
         printf("== eb query probe (the kernel driver's frame read)\n");

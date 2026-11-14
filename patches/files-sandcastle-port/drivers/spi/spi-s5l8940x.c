@@ -175,6 +175,13 @@ static void hx_spi_set_cs(struct spi_device *spid, int enable)
  * setup at 0x33500300 -- none of which ever made SPI1 answer.  The wrong PMGR
  * gate address was the real problem; see docs/research/p105-pmgr-gates.md.
  */
+/* Debug: change the SPI mode word / clock divider at run time
+ * (/sys/module/spi_s5l8940x/parameters/{cfg_override,div_override}).  0 / ~0 = use the DT values. */
+static unsigned int hx_cfg_override;
+static unsigned int hx_div_override = ~0u;
+module_param_named(cfg_override, hx_cfg_override, uint, 0644);
+module_param_named(div_override, hx_div_override, uint, 0644);
+
 static void hx_spi_hw_init(struct hx_spi *spi)
 {
     /* clear any latched status, arm the FIFO thresholds (XNU writes this exact
@@ -252,6 +259,7 @@ static int hx_spi_transfer_one_message(struct spi_controller *master, struct spi
     struct spi_device *spid = m->spi;
     unsigned int speed = spid->max_speed_hz;
     struct spi_transfer *t = NULL;
+    u32 cfg;
     int status = 0;
 
     list_for_each_entry(t, &m->transfers, transfer_list)
@@ -281,13 +289,16 @@ static int hx_spi_transfer_one_message(struct spi_controller *master, struct spi
          * transfer is what AppleSamsungSPIController does, and bits 2,3 reset
          * the TX/RX FIFOs, so no stale words survive into this transfer.  We
          * used to do this once in hw_init only. */
+        cfg = hx_cfg_override ? hx_cfg_override : spi->config;
+        if(hx_div_override != ~0u)
+            writel(hx_div_override, spi->base + REG_CLKDIV);
         writel(REG_CLKCFG_ENABLE, spi->base + REG_CLKCFG);
         writel(REG_STATUS_COMPL | 0xf, spi->base + REG_STATUS);
 
         /* program the packet counts, then start PIO. */
         writel(t->len, spi->base + REG_RXCNT);
         writel(t->len, spi->base + REG_TXCNT);
-        writel(spi->config | REG_CONFIG_PIOEN, spi->base + REG_CONFIG);
+        writel(cfg | REG_CONFIG_PIOEN, spi->base + REG_CONFIG);
 
         deadline = jiffies + msecs_to_jiffies(TIMEOUT_MS);
         for(;;) {
@@ -321,7 +332,7 @@ static int hx_spi_transfer_one_message(struct spi_controller *master, struct spi
         }
 
         /* stop the channel and clear latched status */
-        writel(spi->config, spi->base + REG_CONFIG);
+        writel(cfg, spi->base + REG_CONFIG);
         writel(REG_STATUS_COMPL | REG_STATUS_TXEMPTY | REG_STATUS_RXRDY, spi->base + REG_STATUS);
 
         if(status)
