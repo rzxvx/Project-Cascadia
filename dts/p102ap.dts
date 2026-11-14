@@ -51,14 +51,21 @@
 
 	};
 
-	framebuffer0: framebuffer@bdb00000 {
+	/* The scanout buffer iBoot leaves is 2048x1536 at 0xBDC00000, 128 rows
+	 * (1 MB) above the start of the reserved region; the first 128 rows are not
+	 * on the glass.  Do NOT add memory-region back: simple-framebuffer then uses
+	 * the region's start and the picture shifts 128 rows (measured with a ruler
+	 * pattern).  The region above stays reserved so nothing else takes it.
+	 * iBoot scans out a LANDSCAPE buffer (stride 8192 = 2048 px); the panel shows
+	 * it rotated 90 degrees counter-clockwise when the iPad is held upright, and
+	 * fbcon=rotate:1 on the command line undoes that. */
+	framebuffer0: framebuffer@bdc00000 {
 		compatible = "simple-framebuffer";
-		reg = <0xbdb00000 0x1000000>;
+		reg = <0xbdc00000 0x00c00000>;
 		width = <2048>;
 		height = <1536>;
 		stride = <8192>;
 		format = "a8r8g8b8";
-		memory-region = <&fb_region>;
 		status = "okay";
 	};
 

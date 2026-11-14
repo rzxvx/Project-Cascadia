@@ -79,3 +79,7 @@ User note: the iPad only boots into the kDFU chain after tapping the Home button
 - fbcon draws one Tux per online CPU and protects it with vc_top=logo_lines; verified by dumping /dev/fb0 after 150 lines of scrolling: both penguins stay, nothing else on the glass.
 - Dumping the framebuffer to check the screen without a camera: `head -c 12582912 /dev/fb0` over ssh (2048x1536 BGRX, stride 8192). Keep stdout clean of other text or the offset shifts.
 - initramfs/sbin/p105-stage2 skips fbkeyboard when /proc/device-tree/compatible contains ipad3,5 (no touch input yet).
+
+## 2026-11-14 11:55 -- framebuffer node restored (left edge was clipped)
+- dts/p102ap.dts framebuffer is again framebuffer@bdc00000, reg <0xbdc00000 0x00c00000>, no memory-region (the bisect had reverted it to bdb00000, which clipped 128 buffer rows = 16 console cells off the logical left). Verified by photo: LEFT-EDGE ruler lines complete.
+- ESC[2J on tty0 also erases the fbcon logo (drawn once at fbcon bind); reboot to get it back.
