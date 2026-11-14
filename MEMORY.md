@@ -83,3 +83,13 @@ User note: the iPad only boots into the kDFU chain after tapping the Home button
 ## 2026-11-14 11:55 -- framebuffer node restored (left edge was clipped)
 - dts/p102ap.dts framebuffer is again framebuffer@bdc00000, reg <0xbdc00000 0x00c00000>, no memory-region (the bisect had reverted it to bdb00000, which clipped 128 buffer rows = 16 console cells off the logical left). Verified by photo: LEFT-EDGE ruler lines complete.
 - ESC[2J on tty0 also erases the fbcon logo (drawn once at fbcon bind); reboot to get it back.
+
+## 2026-11-14 12:30 -- A6X Z2: the real bootloader flow (from the 12H321 AppleMultitouchSPIZ2F13 kext)
+- Static reading of MTSPIBootloader_Z2 (kext in /tmp/kc/kernel.bin at file 0x796000, vm 0x807de000; regenerate from the IPSW kernelcache): Z2 is not the N1 flow z2-boot used.
+  - Object defaults (constructor 0x807e87d4): fll-mval 0x16e4 (personality Z2F13,3: 0x189c), fll-mval-addr 0x10001c04, cal-dl-addr 0x400200 (personality 0x1000c000), fw-execute-addr 0x10001800 (NOT 0x10003400), prox-cal-addr 0x400180.
+  - performCalibSeq (0x807e7a94): read 0x10008ffc; if it is not 0x5a020028 (ours reads 0x5a02002a) write (addr,value,mask): 0x10001c04<-fll mask 0x1fff, 0x10001c08<-0x840000 mask 0xff0000, 0x1000300c<-5 mask 0x85, 0x1000304c<-0x20 mask 0xffffffff; then 1f 01, 65 ms, ATN_ACK. bootloadDevice ends with a 40 ms wait.
+  - EXECUTE (0x807e8460): 1d 53 <addr LE halves> 01 00 | csum, addr from fw-execute-addr.
+  - Post-boot: MT_SPI_Z2_WAKE_CMD is `ee 00 .. ee 00` (16 bytes, csum in [14..15]) then 2 ms. Z2 commands are two-stage ("control read Short Stage 1/2", "device info stage 1/2"), unlike N1.
+- z2-boot.c: new -z (Z2 calibration sequence), -E exec addr, -C cal addr, -q n (eb query probe), -w ms (wait after EXECUTE), -Z, -1, -y. Firmware loads at chip address 0 (first data packet, 12472 words).
+- RESULT so far: with -z -C 0x1000c000 -E 0x10001800 -F 0x189c everything up to EXECUTE is acked (4bc1/4ad1/4969), EXECUTE acks 4ad1, then every transfer returns 4f81 and ATTN stays low. 4f81 is not one of the HBPP status words the kext knows (1f01 4879 4969 4ad1 4bc1), so it is probably an HBPP error: the chip is still in the bootloader or the firmware died. Tried without effect: PMU GPIO0 (0x68) 0x10/0x11/0x12/0x13/0x1b, waiting 1.5 s and 5 s after EXECUTE.
+- Next: the two-stage command format (device info stage 1/2, 0x807e6652 / 0x807e66d2), SPI mode/speed switch after boot (ADT reg of multi-touch@0 holds 0x1388 and 0x2710), other PMU rails, iOS mtlog trace.

@@ -864,7 +864,7 @@ static void poll_frames(int secs)
     printf("  ATTN pin low in %u of %u samples, now %c\n", nlow, nsamp, attn_level());
 }
 
-static int one_reset, post_boot_ms, no_exec;
+static int one_reset, post_boot_ms, no_exec, qprobe, postexec_ms, z2mode;
 static uint32_t cal_addr = 0x10009000, exec_addr = 0x10003400;
 
 int main(int argc, char **argv)
@@ -879,9 +879,12 @@ int main(int argc, char **argv)
     struct hxt_metrics m = { 0, 0, 0, 0 };
     unsigned i;
 
-    while((opt = getopt(argc, argv, "c:F:G:P:Ro:BnAWXNSDM:p:t:1y:C:E:Z")) != -1) {
+    while((opt = getopt(argc, argv, "c:F:G:P:Ro:BnAWXNSDM:p:t:1y:C:E:Zq:w:z")) != -1) {
         switch(opt) {
         case '1': one_reset = 1; break;
+        case 'z': z2mode = 1; break;
+        case 'q': qprobe = atoi(optarg); break;
+        case 'w': postexec_ms = atoi(optarg); break;
         case 'Z': no_exec = 1; break;
         case 'C': cal_addr = strtoul(optarg, NULL, 0); break;
         case 'E': exec_addr = strtoul(optarg, NULL, 0); break;
@@ -1020,6 +1023,20 @@ int main(int argc, char **argv)
     }
 
     if(!nocal) {
+        if(z2mode) {
+            /* MTSPIBootloader_Z2::performCalibSeq, from the 12H321 AppleMultitouchSPIZ2F13 kext
+             * (0x807e7a94): when the version word at 0x10008ffc is not 0x5a020028 write
+             * fll-mval (default 0x16e4, personality Z2F13,3: 0x189c) to fll-mval-addr
+             * 0x10001c04 with mask 0x1fff, then three fixed registers, then request calibration. */
+            printf("== performCalibSeq (MTSPIBootloader_Z2)\n");
+            reg_read(0x10008ffc, &ver);
+            if(ver != 0x5a020028) {
+                reg_write(0x10001c04, fll, 0x1fff);
+                reg_write(0x10001c08, 0x840000, 0xff0000);
+                reg_write(0x1000300c, 5, 0x85);
+                reg_write(0x1000304c, 0x20, 0xffffffff);
+            }
+        } else {
         printf("== performCalibSeq (MTSPIBootloader_N1)\n");
         reg_read(0x10008ffc, &ver);
         reg_write(0x10003060, fll, 0xffffffff);             /* fll-mval */
@@ -1030,6 +1047,7 @@ int main(int argc, char **argv)
             reg_write(0x10003000, ver == 0x434d11a0 ? 2 : 3, 0xffffffff); /* const-cal, N1 default */
         reg_write(0x10003518, 1, 0xffffffff);               /* clk32-clock-enable */
         reg_read(0x10003800, &v);                           /* SPI_APU_EN */
+        }
         c[0] = 0x1f; c[1] = 0x01;
         arm_attn();
         xfer(c, res, 2);
@@ -1050,6 +1068,22 @@ int main(int argc, char **argv)
     printf("  ATTN after execute: %s\n", wait_attn(200) ? "yes" : "no");
 
     stamp("executed");
+    printf("  ATTN level after execute: %c\n", attn_level());
+    if(postexec_ms)
+        usleep(postexec_ms * 1000);
+    if(qprobe) {
+        int qi;
+        printf("== eb query probe (the kernel driver's frame read)\n");
+        for(qi = 0; qi < qprobe; qi++) {
+            uint8_t q[16] = { 0xeb, 1 }, rr[16];
+            uint16_t qs = sum16(q, 14);
+            q[14] = qs; q[15] = qs >> 8;
+            xfer(q, rr, 16);
+            printf("  [%d] ATTN %c  ", qi, attn_level());
+            hex("eb ->", rr, 16);
+            usleep(200000);
+        }
+    }
     printf("== post-boot (iOS, logs/ios-mtlog1.txt)\n");
     memset(c, 0, 16); c[0] = 0xee;
     z2_cmd(c, res);
