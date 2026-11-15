@@ -274,6 +274,12 @@
 				reset-gpios = <&gpio 231 0>;
 				cs-gpios = <&gpio 227 0>;
 				irq-gpios = <&gpio 203 1>;
+				/* Held upright (Home at the bottom) raw x grows left to right and raw y
+				 * bottom to top (corners TL 330,18900 / BR 14000,300).  The framebuffer is
+				 * landscape, upright top = buffer right edge (square test 2026-11-15), so the
+				 * input must be in buffer orientation: ABS_X = raw y, ABS_Y = raw x. */
+				apple,panel-size = <14400 19200>;
+				touchscreen-swapped-x-y;
 				clocks = <&touchclk>;
 			};
 		};
