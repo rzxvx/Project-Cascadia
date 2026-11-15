@@ -56,6 +56,14 @@ if grep -q @ROOT@ /etc/motd 2>/dev/null; then
         && cat /run/motd > /etc/motd
 fi
 
+# CPU governor tuning (iPad 4 / A6X, apple_cpufreq).  ondemand's default up_threshold of 95 never holds the top
+# clock for a desktop that keeps one core ~70% busy (it picked 1008/1200 MHz half the time during a drag).  30 holds
+# 1392 MHz while there is real work and still falls back to 600 MHz when idle.  The tunable is global or per policy
+# depending on the kernel, so try both.
+for u in /sys/devices/system/cpu/cpufreq/ondemand/up_threshold /sys/devices/system/cpu/cpufreq/policy*/ondemand/up_threshold; do
+    [ -w "$u" ] && echo 30 > "$u" && msg "P102: ondemand up_threshold=30 ($u)"
+done
+
 # ------------------------------------------------------- ACM console (tty) --
 # getty, not a bare shell: it takes the tty as its controlling terminal and
 # exits on hangup, so there is exactly one reader on /dev/ttyGS0 at a time.
