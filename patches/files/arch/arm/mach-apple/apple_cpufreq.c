@@ -16,8 +16,15 @@
  *   index 3 1008 MHz 1000 mV     index 5  1392 MHz  1150 mV
  *
  * There is one clock for both cores, so one policy covers them.  The PMGR
- * hardware's own DVC/DPSM machinery and the memory-controller writes iOS does
- * around a change are not used.  The driver registers as a cooling device
+ * hardware's own DVC/DPSM machinery is not used.
+ *
+ * Memory controller (AMC): iOS writes two AMC registers (0x20c and 0x438, ADT
+ * properties amc-optmradjen and amc-pwrmntparam) before it leaves the lowest
+ * state and puts iBoot's values back before it returns to it.  Doing the same
+ * is worth about +4% read bandwidth and -3% DRAM latency (MEMORY.md, 2026-11-15
+ * A/B test); the meaning of the fields is not known.  The values come from the
+ * "apple,amc-values" property, the second reg window is the AMC page, and the
+ * "amc" parameter (sysfs, default on) switches it off again at the next change.  The driver registers as a cooling device
  * (CPUFREQ_IS_COOLING_DEV) so the passive trip of the thermal zones lowers the
  * clock; the critical trip still powers the board off.
  */
@@ -29,6 +36,7 @@
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/ktime.h>
+#include <linux/moduleparam.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -50,7 +58,17 @@ static struct cpufreq_frequency_table apple_cf_table[] = {
 	{ .frequency = CPUFREQ_TABLE_END },
 };
 
+#define AMC_REG_A	0x20c		/* amc-optmradjen */
+#define AMC_REG_B	0x438		/* amc-pwrmntparam */
+
 static void __iomem *sel;
+static void __iomem *amc;		/* AMC window, base is physical 0x3f800200 */
+static u32 amc_base_off;
+static u32 amc_ios[2];			/* the ADT values iOS uses above the lowest state */
+static u32 amc_boot[2];			/* what iBoot left, restored at the lowest state */
+static bool amc_have;
+static bool amc_on = true;
+static bool amc_applied;
 static DEFINE_MUTEX(apple_cf_lock);
 static u32 worst_busy_us;
 
@@ -66,6 +84,18 @@ static int apple_cf_wait_idle(void)
 	return 0;
 }
 
+/* iOS order: 0x20c, then 0x438, before the selector write. */
+static void apple_cf_amc(bool above_lowest)
+{
+	bool want = above_lowest && amc_on;
+
+	if (!amc_have || want == amc_applied)
+		return;
+	writel(want ? amc_ios[0] : amc_boot[0], amc + AMC_REG_A - amc_base_off);
+	writel(want ? amc_ios[1] : amc_boot[1], amc + AMC_REG_B - amc_base_off);
+	amc_applied = want;
+}
+
 static int apple_cf_set_idx(unsigned int idx)
 {
 	ktime_t t0 = ktime_get();
@@ -75,6 +105,7 @@ static int apple_cf_set_idx(unsigned int idx)
 	ret = apple_cf_wait_idle();
 	if (ret)
 		return ret;
+	apple_cf_amc(idx != IDX_FIRST);
 	v = readl(sel);
 	v = (v | SEL_REQ_ALL) & ~SEL_CPU_MASK;
 	v |= SEL_FIELDS(idx);
@@ -150,13 +181,57 @@ static int apple_cf_reboot(struct notifier_block *nb, unsigned long ev, void *p)
 
 static struct notifier_block apple_cf_reboot_nb = { .notifier_call = apple_cf_reboot };
 
+/* amc=0/1 at run time: applies at once, according to the state the CPU is in. */
+static int apple_cf_amc_set(const char *val, const struct kernel_param *kp)
+{
+	bool on;
+	int ret = kstrtobool(val, &on);
+
+	if (ret)
+		return ret;
+	mutex_lock(&apple_cf_lock);
+	amc_on = on;
+	if (sel && amc_have)
+		apple_cf_amc(SEL_IDX(readl(sel)) != IDX_FIRST);
+	mutex_unlock(&apple_cf_lock);
+	return 0;
+}
+
+static const struct kernel_param_ops apple_cf_amc_ops = {
+	.set = apple_cf_amc_set,
+	.get = param_get_bool,
+};
+module_param_cb(amc, &apple_cf_amc_ops, &amc_on, 0644);
+MODULE_PARM_DESC(amc, "apply iOS's AMC register values above the lowest CPU state (default on)");
+
 static int apple_cf_probe(struct platform_device *pdev)
 {
+	struct resource res;
 	int ret;
 
 	sel = of_iomap(pdev->dev.of_node, 0);
 	if (!sel)
 		return -ENOMEM;
+
+	/* optional: the AMC page and the two values; without them the driver only does the clock */
+	if (!of_address_to_resource(pdev->dev.of_node, 1, &res) &&
+	    !of_property_read_u32_array(pdev->dev.of_node, "apple,amc-values", amc_ios, 2)) {
+		u32 off = res.start & 0xfff;
+
+		/* the window must cover both registers */
+		if (resource_size(&res) + off > AMC_REG_B + 4 && off <= AMC_REG_A) {
+			amc = of_iomap(pdev->dev.of_node, 1);
+		}
+		if (amc) {
+			amc_base_off = off;
+			amc_boot[0] = readl(amc + AMC_REG_A - off);
+			amc_boot[1] = readl(amc + AMC_REG_B - off);
+			amc_have = true;
+			dev_info(&pdev->dev, "AMC 0x20c %08x (iOS %08x), 0x438 %08x (iOS %08x), %s\n",
+				 amc_boot[0], amc_ios[0], amc_boot[1], amc_ios[1],
+				 amc_on ? "applied above the lowest state" : "off");
+		}
+	}
 
 	ret = cpufreq_register_driver(&apple_cf_driver);
 	if (ret) {

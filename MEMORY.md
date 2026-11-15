@@ -231,3 +231,10 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
 - DRAM latency (16 MB chase) 143.5 -> 139.0 ns (-3%); 2 MB 122.4 -> 118.8 ns. L1/L2 unchanged.
 - No instability, restore verified (devmem readback) each time. Effect is small: these registers are not a hidden big memory speed knob.
 - Not made permanent: iOS applies them only above the lowest CPU state; doing the same needs a hook in apple_cpufreq (hardware write).
+
+## 2026-11-15 AMC values applied by apple_cpufreq (committed; user approved the ~4% gain)
+- apple_cpufreq.c writes AMC 0x20c then 0x438 (DT `apple,amc-values` = <0x20400100 0x100010ff>, AMC window = second reg <0xf800200 0x240>)
+  before every selector write above the lowest index, and restores iBoot's saved values before going back to index 2 (iOS order).
+- Runtime switch: /sys/module/apple_cpufreq/parameters/amc (default Y; `echo 0` restores iBoot's values at once). Boot line: "AMC 0x20c ... applied".
+- Verified after a reboot: idle 600 MHz -> 20400064/03001000, under load 1392 MHz -> 20400100/100010ff, toggling works, read bandwidth
+  4.12 vs 3.98 GB/s (1 core), 6.32 vs 6.08 GB/s (2 cores). stage2 also set ondemand up_threshold=30 on the fresh boot.

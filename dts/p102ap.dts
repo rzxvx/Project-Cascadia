@@ -702,7 +702,10 @@
 		
 		cpufreq: cpufreq@f101700 {
 			compatible = "apple,s5l8955x-cpufreq";
-			reg = <0xf101700 0x4>;
+			/* PMGR performance-state selector; the AMC (ADT 0x0f800000) page from offset 0x200 */
+			reg = <0xf101700 0x4>, <0xf800200 0x240>;
+			/* iOS's AMC 0x20c / 0x438 values above the lowest CPU state (ADT amc-optmradjen, amc-pwrmntparam) */
+			apple,amc-values = <0x20400100 0x100010ff>;
 		};
 
 		tempsensor: tempsensor@f10c000 {
