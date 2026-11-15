@@ -276,3 +276,18 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
 - Cost: idle die temperature +0.5 C (40.5 -> 41.0 C over 90 s at 600 MHz); power not measured.  Stability: ~15 min of idle/burst soak with no stall/lockup in dmesg.
   Pipe round trip other cpu 64 -> 43 us.  `echo 0 > /sys/module/apple_smp/parameters/idle` restores the power-down idle.
 - Not done: vDSO clock_gettime (needs a user-visible counter), the 23 us mmap/munmap (TLB maintenance cost?), remaining ~28 us of cross-cpu pipe latency.
+
+## 2026-11-15 kernel latency audit: coherency handoff, MMIO read cost, clock cost (simple -> hard; nothing to fix cheaply)
+- Cache-line ping-pong between the two cores (tools/p102/userlat.c, 200k rounds): round trip 1.6 us, i.e. ~0.8 us per cache-line handoff
+  (a typical ARM dual core is 0.1-0.2 us).  Coherency is functionally correct (ACTLR stays 0, smptest passes) but every cross-CPU lock /
+  wakeup / pipe pays ~0.8 us per shared line: this is the likely bulk of the ~28 us extra in the cross-CPU pipe round trip (43 us other cpu vs 14 us same cpu).
+  Cause unknown (hardware, or an ACTLR/c15 knob iOS sets; iOS's get/set_actlr helpers are at vm 0x800b469c / 0x800b46a4, callers not found, not pursued).
+- mmap / touch / munmap of one page: 7.8 / 6.0 / 10.4 us; a 2nd thread spinning on the other core changes nothing (no TLB-shootdown problem).
+  perf works in the chroot (apk add perf; echo 0 > /proc/sys/kernel/kptr_restrict; echo -1 > /proc/sys/kernel/perf_event_paranoid;
+  perf record -e cpu-clock -F 4000): flat profile (memset/clear_page 7.6%, v7wbi_flush_user_tlb_range 6.2%, maple tree ~20%, no hot spot).
+  cpu-clock sampling skids to irq-enable points (finish_task_switch, _raw_spin_unlock_irqrestore), so its context-switch share is not trustworthy.
+- Device (MMIO) reads are slow everywhere: 335 ns per 32-bit read from /dev/mem for the watchdog counter, AIC, PMGR and temp sensor alike
+  (tools/p102/memlat.c); in-kernel readl of the 24 MHz counter 392 ns, ktime_get_ns() 471 ns (kbench time).  So clock_gettime 835 ns = syscall + one counter read;
+  a vDSO (user-mapped read-only counter page + arch hook) could reach ~420 ns at best.  Not built: ~2x on one call that costs <1 us.
+  Every IRQ pays several such reads in the AIC handler, and sched_clock/ktime reads are ~0.4 us each in the scheduler: this explains part of the general kernel slowness.
+- Kernel build flags: no -mtune for CPU_V7 (generic); not tried (expected a few %).

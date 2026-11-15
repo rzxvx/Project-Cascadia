@@ -9,6 +9,7 @@
 #include <linux/delay.h>
 #include <linux/gfp.h>
 #include <linux/highmem.h>
+#include <linux/io.h>
 #include <linux/ktime.h>
 #include <linux/mm.h>
 #include <linux/string.h>
@@ -310,6 +311,28 @@ static int kbench_set(const char *val, const struct kernel_param *kp)
 	void *vbuf;
 	int i, high = 0, ret;
 
+	if (!strncmp(val, "time", 4)) {
+		/* cost of reading the clock: ktime_get_ns() (clocksource MMIO read inside) and a bare readl of the 24 MHz counter */
+		void __iomem *c = ioremap(0x3f103020, 4);
+		u64 t0, t1, t2, acc = 0;
+		u32 x = 0;
+
+		if (!c)
+			return -ENOMEM;
+		preempt_disable();
+		t0 = ktime_get_ns();
+		for (i = 0; i < 100000; i++)
+			acc += ktime_get_ns();
+		t1 = ktime_get_ns();
+		for (i = 0; i < 100000; i++)
+			x += readl(c);
+		t2 = ktime_get_ns();
+		preempt_enable();
+		pr_info("kbench: ktime_get_ns %llu ns/call, readl(24MHz counter) %llu ns/call (%llx %x)\n",
+			div_u64(t1 - t0, 100000), div_u64(t2 - t1, 100000), acc, x);
+		iounmap(c);
+		return 0;
+	}
 	if (!strncmp(val, "ipi", 3)) {
 		/* IPI round trip to the other CPU: smp_call_function_single(wait=1), avg and min over 2000 */
 		u64 sum = 0, min = ~0ULL;
