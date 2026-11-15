@@ -211,3 +211,16 @@ TODO: DTS/driver: (a) touch_clk_en must write PMU 0x68 |= 0x40; (b) apple-z2 dri
   DVFS table: voltage-states0/1 are CPU-ish (1 = CPU 600/1008/1200/1392 MHz, freq code = 65536000/MHz); firmware-m-perf-states
   2,3,4,5 and amc-pwrmntparam ff100010 / amc-optmradjen 00014020 are AMC knobs, undecoded. Live AMC clock not read directly.
 - Unexplored and possibly relevant to memory: iOS's AMC bridge writes (0x20c, 0x438) around state changes and PMGR 0x1604 enable bit.
+
+## 2026-11-15 AMC register pair decoded from the iOS 8.4.1 perf controller (read-only, nothing written)
+- AppleS5L8950XPerformanceController maps ADT pmgr `reg` index 0 (phys 0x3f100000, "_pcBase", vtable +0x494 read32 / +0x498 write32)
+  and index 1 (ADT 0x0f800000 = phys 0x3f800000, size 0x1000, the AMC, vtable +0x49c read32 / +0x4a0 write32).
+- start() saves AMC 0x20c and 0x438 (iBoot's values) and overrides the second set with the ADT properties
+  amc-optmradjen = 0x20400100 (for 0x20c) and amc-pwrmntparam = 0x100010ff (for 0x438). Virtual method +0x490
+  (vm 0x80da4ad0, index 0/1) writes 0x20c/0x438 with the saved (0) or ADT (1) values. It is called from the perf-state
+  setter (vm 0x80da3d2c) with index = (state-after-lowest != 0): iOS applies the ADT AMC values whenever the CPU runs above
+  the lowest state and restores iBoot's at the lowest.  The selector written there is 0x1700 = (idx+2) * 0x111000.
+- Live Linux values (CPU at 1392 MHz, never applied): AMC 0x20c = 0x20400064 (ADT 0x20400100), AMC 0x438 = 0x03001000 (ADT 0x100010ff),
+  PMGR 0x168 = 0xa0000001 (iOS ORs 0x02000000), PMGR 0x264 = 0xa0000002, PMGR 0x20c = 0x80000001, 0x438 = 0, 0x1604 = 0.
+- Meaning of the AMC fields is unknown ("optmradjen"/"pwrmntparam" = memory read-adjust enable / power-monitor param, a guess).
+  A test would be: write the two ADT values, rerun tools/p102/membw + lat, revert. Needs the user's sign-off (hardware write).
