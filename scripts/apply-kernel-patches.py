@@ -42,6 +42,7 @@ NEW_FILES = [
     "arch/arm/mach-apple/apple_wdt_clkevt.c",
     "arch/arm/mach-apple/apple_probe.c",
     "arch/arm/mach-apple/apple_tempsensor.c",
+    "arch/arm/mach-apple/apple_cpufreq.c",
     "arch/arm/mach-apple/apple_pmu_clkevt.c",
     "arch/arm/mach-apple/apple_sof_clkevt.c",
     "arch/arm/mach-apple/p105_fb_dbg.c",

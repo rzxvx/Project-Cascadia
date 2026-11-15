@@ -78,12 +78,14 @@
 			compatible = "apple,swift";
 			reg = <0>;
 			enable-method = "apple,pmgr-core";
+			#cooling-cells = <2>;
 		};
 		cpu1: cpu@1 {
 			device_type = "cpu";
 			compatible = "apple,swift";
 			reg = <1>;
 			enable-method = "apple,pmgr-core";
+			#cooling-cells = <2>;
 		};
 	};
 
@@ -123,6 +125,12 @@
 					type = "critical";
 				};
 			};
+			cooling-maps {
+				map0 {
+					trip = <&die0_passive>;
+					cooling-device = <&cpu0 0xffffffff 0xffffffff>;
+				};
+			};
 		};
 		soc-die1 {
 			polling-delay = <1000>;
@@ -138,6 +146,12 @@
 					temperature = <90000>;
 					hysteresis = <0>;
 					type = "critical";
+				};
+			};
+			cooling-maps {
+				map1 {
+					trip = <&die1_passive>;
+					cooling-device = <&cpu0 0xffffffff 0xffffffff>;
 				};
 			};
 		};
@@ -686,6 +700,11 @@
 			slope = <11801>;
 		};
 		
+		cpufreq: cpufreq@f101700 {
+			compatible = "apple,s5l8955x-cpufreq";
+			reg = <0xf101700 0x4>;
+		};
+
 		tempsensor: tempsensor@f10c000 {
 			compatible = "apple,s5l8955x-tempsensor";
 			reg = <0xf10c000 0x80>;
