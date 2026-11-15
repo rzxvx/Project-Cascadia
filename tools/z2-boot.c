@@ -818,11 +818,13 @@ static void poll_frames(int secs)
             next = time(NULL) + 2;
         }
         arm_attn();
-        attn = wait_attn(50);
+        attn = wait_attn(skip_ee ? 200 : 50);
         nattn += attn;
         lvl = attn_level();
         nsamp++;
         nlow += lvl == '0';
+        if(skip_ee && !attn && lvl == '1')
+            continue;           /* iOS reads only on an interrupt */
         memset(q, 0, 16);
         q[0] = 0xeb; q[1] = seq;
         s = sum16(q, 14); q[14] = s; q[15] = s >> 8;
@@ -1172,7 +1174,11 @@ int main(int argc, char **argv)
         set_report(0xab, op, 1);
     }
     if(!noscan) {
-        static const uint8_t bf[4] = { 0x9f, 0x0b, 0x0b, 0x02 }, af[1] = { 0 };
+        static uint8_t bf[4] = { 0x9f, 0x0b, 0x0b, 0x02 }, af[1] = { 0 };
+        if(getenv("Z2_BF"))
+            sscanf(getenv("Z2_BF"), "%hhx,%hhx,%hhx,%hhx", bf, bf + 1, bf + 2, bf + 3);
+        if(getenv("Z2_AF"))
+            af[0] = strtoul(getenv("Z2_AF"), NULL, 16);
         printf("  bf = 9f 0b 0b 02, af = 00, twice (userspace, what starts the scan)\n");
         set_report(0xbf, bf, 4);
         set_report(0xaf, af, 1);

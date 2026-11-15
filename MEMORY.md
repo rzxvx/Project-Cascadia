@@ -135,3 +135,10 @@ TODO: DTS/driver: (a) touch_clk_en must write PMU 0x68 |= 0x40; (b) apple-z2 dri
 - Ideas left: HV/analog rail (LDO0 voltage code at PMU 0x34 is 0x24 as iBoot left it; iOS may program another value -- the 'Lump' function args `00 02 00 00` are not decoded), scan synced to the display (frames come at exactly the 60 Hz display rate), the unlogged 9D write in iOS (SET 9D length 8; report 9d does not exist in the chip's list, so probably host-side), the second bf (`9d 09 09 00` at +1 s).
 - iOS firmware reports (-R) worth reading: f9 (counter), dd, 91, 90, f7 (dump of firmware vectors).
 - TODO kernel side: touch_clk_en must set PMU 0x68 bit 0x40; pin 230 high after EXECUTE; the kernel driver needs the iOS flow above.
+
+## 2026-11-14 18:00 -- scan still silent; what was ruled out (iOS comparison attempt)
+- iOS 8.4.1 on the iPad 4 has no /dev/mem or /dev/kmem; tfp0 was closed on the earlier TaiG 8.4.1 test (kmemprobe notes), so GPIO/PMU state cannot be read from iOS this way.
+- D2018 LDO table (kext 0x7ec4, 12-byte entries: min mV u16, step, count, mask, group(0x82 bit), vreg, ereg, emask): LDO0 = 2500 mV + 50*code (code = reg 0x34 & 0x1f, iBoot left 4 = 2.7 V; codes 0, 10, 16, 20 = 2.5/3.0/3.3/3.5 V tried: no change in scan). LDO12-15 are the 5.0 V+ rails (ereg 0x26 bits 0x08/0x10/0x20/0x40, vreg 0x87/0x88/0x89/0x40, 5000 mV + 50*code); 0x26 bit 0x40 is already on. ADT Lump args: touch `00 02 00 00`, camera ISP `0a 03 00 00` (byte0 = LDO index).
+- SET 9D (length 8) in the iOS trace is a host-side failure: setReport first calls getReportInfo; the chip has no report 9d, so no SPI transfer happens. Host-side ids 0x30/0x31 set driver fields only.
+- PMU 0x68 values 0x40/0x41/0x50/0x51 all give a running firmware and no frames. Firmware status report 0x41 reads 0x17 ~1 s after EXECUTE and 0x04 ~5 s later (the init finishes by itself); dd[4..7] and f9 are counters.
+- GPIO scan (tools/p102/gscan, 6 kHz sampling) found only pin 161 toggling; a 60 Hz display-sync pad would need a faster/latched probe.
