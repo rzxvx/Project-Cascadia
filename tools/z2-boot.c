@@ -72,7 +72,7 @@
  *   GET d1 d3 d0 a1 d9          e6 id 00 len / e6 id 01 len (short) or
  *                               e7 .. with the answer len + 5 long (long);
  *                               csum = e6|e7 + id + len, stage byte left out
- *   SET bf = 9b 0b 0b 02        e4 id len data.., then e1 00 for its status;
+ *   SET bf = 9f 0b 0b 02        e4 id len data.., then e1 00 for its status;
  *   SET af = 00                 set by userspace (MultitouchSupport), and
  *   SET bf, SET af again        what starts the scan: the frames follow
  *
@@ -164,6 +164,7 @@ struct hxt_metrics { int left, right, top, bottom; };
 #define CHUNK   16384
 
 static int fd = -1;
+static int skip_ee;
 static uint8_t scratch[CHUNK];
 
 static void hex(const char *tag, const uint8_t *p, size_t n)
@@ -219,7 +220,7 @@ static void arm_attn(void)
 {
     if(safe) {
         gpio[GPIO_STATUS0] = ATTN_BIT;
-        seen_high = gpio[22] & 1;
+        seen_high = gpio[203] & 1;
         return;
     }
     ioctl(fd, HXT_IOC_SETUP_IRQ);
@@ -245,7 +246,7 @@ static char attn_level(void)
             return '?';
         }
     }
-    return gpio[22] & 1 ? '1' : '0';
+    return gpio[203] & 1 ? '1' : '0';
 }
 
 /* grape-clk on GPIO 63, measured from the pad for 100 ms. */
@@ -437,7 +438,7 @@ static int wait_attn(unsigned ms)
             gpio[GPIO_STATUS0] = ATTN_BIT;
             return 1;
         }
-        if(gpio[22] & 1)
+        if(gpio[203] & 1)
             seen_high = 1;
         else if(seen_high)
             return 1;
@@ -709,7 +710,7 @@ static int z2_cmd(const uint8_t *in, uint8_t *res)
 
     if(z2_quiet(in, r))
         return -1;
-    printf("  cmd %02x %02x ->", in[0], in[1]);
+    printf("  [L%c] cmd %02x %02x ->", attn_level(), in[0], in[1]);
     hex("", r, 16);
     if(res)
         memcpy(res, r, 16);
@@ -772,7 +773,7 @@ static void ios_get(uint8_t id, unsigned len, int lng)
         return;
     if(id == 0xd9)
         memcpy(d9, a, n);
-    printf("  GET %02x ->", id);
+    printf("  [L%c] GET %02x ->", attn_level(), id);
     hex("", a, n);
     if(n > 16)
         hex("     ...", a + 16, n - 16);
@@ -802,7 +803,7 @@ static void set_report(uint8_t id, const uint8_t *data, uint8_t len)
 static void poll_frames(int secs)
 {
     uint8_t q[16], r[16], last[16] = { 0 }, lastfr[32] = { 0 }, pkt[2048], fr[2048];
-    unsigned seq = 1, nattn = 0, nframes = 0, nres = 0, nlow = 0, nsamp = 0, lines = 0, len, n;
+    unsigned seq = skip_ee ? 2 : 1, nattn = 0, nframes = 0, nres = 0, nlow = 0, nsamp = 0, lines = 0, len, n;
     time_t end = time(NULL) + secs;
     uint16_t s;
     int attn, good;
@@ -841,7 +842,8 @@ static void poll_frames(int secs)
                 break;
             if(fr[0] == 0xea || fr[0] == 0xeb) {
                 nframes++;
-                seq = seq == 1 ? 2 : 1;
+                if(!skip_ee)
+                    seq = seq == 1 ? 2 : 1;
             }
             if((attn || memcmp(fr, lastfr, n < 32 ? n : 32)) && lines++ < 60) {
                 printf("  %s L%c len %-4u", attn ? "ATTN" : "    ", lvl, len);
@@ -859,6 +861,8 @@ static void poll_frames(int secs)
             }
         }
         memcpy(last, r, 16);
+        if(skip_ee)
+            seq = seq == 1 ? 2 : 1;     /* iOS toggles per interrupt read, empty or not */
     }
     printf("  %u ATTN, %u results read, %u of them frames (ea/eb), in %d s\n", nattn, nres, nframes, secs);
     printf("  ATTN pin low in %u of %u samples, now %c\n", nlow, nsamp, attn_level());
@@ -895,9 +899,10 @@ int main(int argc, char **argv)
     struct hxt_metrics m = { 0, 0, 0, 0 };
     unsigned i;
 
-    while((opt = getopt(argc, argv, "c:F:G:P:Ro:BnAWXNSDM:p:t:1y:C:E:Zq:w:zm:d:H:h:r:")) != -1) {
+    while((opt = getopt(argc, argv, "c:F:G:P:Ro:BnAWXNSDM:p:t:1y:C:E:Zq:w:zm:d:H:h:r:e")) != -1) {
         switch(opt) {
         case '1': one_reset = 1; break;
+        case 'e': skip_ee = 1; break;
         case 'r': post_reset_ms = atoi(optarg); break;
         case 'H': dl_pre = strtoul(optarg, NULL, 0); break;
         case 'h': dl_post = strtoul(optarg, NULL, 0); break;
@@ -1135,8 +1140,10 @@ int main(int argc, char **argv)
     }
     printf("== post-boot (iOS, logs/ios-mtlog1.txt)\n");
     memset(c, 0, 16); c[0] = 0xee;
-    z2_cmd(c, res);
-    usleep(2000);
+    if(!skip_ee) {
+        z2_cmd(c, res);
+        usleep(2000);
+    }
     memset(c, 0, 16); c[0] = 0xe2;
     z2_cmd(c, res);
     z2_cmd(c, res);
@@ -1145,15 +1152,28 @@ int main(int argc, char **argv)
     ios_get(0xd3, 12, 1);
     ios_get(0xd0, 8, 0);
     ios_get(0xa1, 6, 0);
-    ios_get(0xd9, 16, 1);
+    if(skip_ee)
+        ios_get(0xd9, 8, 0);        /* the 12H321 driver: short, 8 bytes (the long form is answered with status 14) */
+    else
+        ios_get(0xd9, 16, 1);
+    if(skip_ee) {
+        /* iOS: 'host interrupt' after the last GET, then a frame read (eb 01) before the SETs */
+        uint8_t q[16] = { 0xeb, 1 }, rr[16];
+        uint16_t qs = sum16(q, 14);
+        q[14] = qs; q[15] = qs >> 8;
+        printf("  [L%c] before the eb 01 read\n", attn_level());
+        xfer(q, rr, 16);
+        printf("  [L%c] eb 01 ->", attn_level());
+        hex("", rr, 16);
+    }
     if(opmode) {
         static const uint8_t op[1] = { 0 };
         printf("  operating mode: report ab = 00 (the driver, once, at start)\n");
         set_report(0xab, op, 1);
     }
     if(!noscan) {
-        static const uint8_t bf[4] = { 0x9b, 0x0b, 0x0b, 0x02 }, af[1] = { 0 };
-        printf("  bf = 9b 0b 0b 02, af = 00, twice (userspace, what starts the scan)\n");
+        static const uint8_t bf[4] = { 0x9f, 0x0b, 0x0b, 0x02 }, af[1] = { 0 };
+        printf("  bf = 9f 0b 0b 02, af = 00, twice (userspace, what starts the scan)\n");
         set_report(0xbf, bf, 4);
         set_report(0xaf, af, 1);
         set_report(0xbf, bf, 4);
