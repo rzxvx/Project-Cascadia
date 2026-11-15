@@ -224,3 +224,10 @@ TODO: DTS/driver: (a) touch_clk_en must write PMU 0x68 |= 0x40; (b) apple-z2 dri
   PMGR 0x168 = 0xa0000001 (iOS ORs 0x02000000), PMGR 0x264 = 0xa0000002, PMGR 0x20c = 0x80000001, 0x438 = 0, 0x1604 = 0.
 - Meaning of the AMC fields is unknown ("optmradjen"/"pwrmntparam" = memory read-adjust enable / power-monitor param, a guess).
   A test would be: write the two ADT values, rerun tools/p102/membw + lat, revert. Needs the user's sign-off (hardware write).
+
+## 2026-11-15 AMC A/B test (user-approved hardware write, reverted every time; governor pinned to performance, 1392 MHz)
+Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot's 0x20400064 / 0x03001000, both run orders:
+- read 1 core 3.75 -> 3.90 GB/s (+4%), read 2 cores 6.08 -> 6.36 GB/s (+4.6%), write unchanged (4.04 / 8.06 GB/s), copy unchanged.
+- DRAM latency (16 MB chase) 143.5 -> 139.0 ns (-3%); 2 MB 122.4 -> 118.8 ns. L1/L2 unchanged.
+- No instability, restore verified (devmem readback) each time. Effect is small: these registers are not a hidden big memory speed knob.
+- Not made permanent: iOS applies them only above the lowest CPU state; doing the same needs a hook in apple_cpufreq (hardware write).
