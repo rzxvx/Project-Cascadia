@@ -45,6 +45,8 @@ def hk_w(uc,access,addr,size,val,ud):
     watch[(addr,uc.reg_read(UC_ARM_REG_PC),access)]+=1
 mu.hook_add(UC_HOOK_MEM_READ|UC_HOOK_MEM_WRITE,hk_w,None,0x1000c46c,0x1000c46f)
 mu.hook_add(UC_HOOK_MEM_READ|UC_HOOK_MEM_WRITE,hk_w,None,0x1000c474,0x1000c477)
+mu.hook_add(UC_HOOK_MEM_WRITE,hk_w,None,0x4000f7,0x4000f7)
+mu.hook_add(UC_HOOK_MEM_WRITE,hk_w,None,0x407c30,0x407c33)
 calls=[]
 STUB={0xa2e8:'afe_w',0xa2b2:'afe_r',0xa458:'afe_x'}
 def hk_stub(uc,addr,size,ud):
@@ -99,6 +101,10 @@ def hk_f(uc,addr,size,ud):
     fhits[addr]+=1
     if len(order)<400 and (not order or order[-1]!=addr): order.append(addr)
 for f in _funcs: mu.hook_add(UC_HOOK_CODE,hk_f,None,f,f)
+import os
+for kv in os.environ.get('FORCE','').split(','):
+    if kv:
+        a,v=kv.split('='); mu.mem_write(int(a,16),bytes([int(v,16)]))
 VEC=0xfffff030
 
 def irq(handler):
@@ -113,7 +119,7 @@ def irq(handler):
     mu.reg_write(UC_ARM_REG_CPSR,cur)
     mu.reg_write(UC_ARM_REG_PC,pc|((cur>>5)&1))
     return True
-H={'tick':0x9b50,'sync37':0x9af0,'sync3b':0x9aa0,'sync3d':0x9a74,'i22':0xa0b8,'i24':0xa0d8,'i25':0x9870,'i31':0x8ae0,'i32':0x8d5c,'i33':0x8dd0,'i34':0x8e94,'i35':0x8ec8}
+H={'i23':0xba54,'tick':0x9b50,'sync37':0x9af0,'sync3b':0x9aa0,'sync3d':0x9a74,'i22':0xa0b8,'i24':0xa0d8,'i25':0x9870,'i31':0x8ae0,'i32':0x8d5c,'i33':0x8dd0,'i34':0x8e94,'i35':0x8ec8}
 sched=sys.argv[4].split(',') if len(sys.argv)>4 else ['tick']
 period={'tick':2000}
 cur_pc=pc
@@ -147,3 +153,4 @@ def dump(a,n):
 print('table1',dump(0x408bf4,14)); print('table2',dump(0x408c28,8))
 print('sm1 idx',hex(struct.unpack('<I',mu.mem_read(0x400124,4))[0]),'sm2 idx',mu.mem_read(0x400130,2).hex())
 print('0x4000f4..',mu.mem_read(0x4000f4,16).hex())
+print('hits',{hex(a):n for a,n in sorted(fhits.items())})
