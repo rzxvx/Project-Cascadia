@@ -148,3 +148,8 @@ TODO: DTS/driver: (a) touch_clk_en must write PMU 0x68 |= 0x40; (b) apple-z2 dri
 - dts/p102ap.dts touch_clk_en now writes PMU 0x68 mask/enable 0x40 (kernel boots with 0x68 = 0x51, which is what the D2018 function-2 setting gives). Verified on the iPad: /sbin/z2-boot -J reaches device info family 0x13 / max packet 4066 on the new bundle.
 - Display-sync probe: gpscan (tools/p102/gscan, gpin) at ~430 kHz per 4 pins sees no GPIO input pulse train (pin 161 toggled once, not periodic). Inconclusive for an output-driven sync pad.
 - Open: no scan frames (see the sections above).
+
+## 2026-11-14 20:30 -- iOS live PMU dump (the A5 method) vs ours: identical, so the PMU is not the missing piece
+- A5 lesson (docs/research/p105-z2-boot.md): the mini only scanned once the PMU matched iOS's live registers (AppleRegisterDump on class AppleARMPMUCharger / IOPMPowerSource, not in ioreg, asked by name). Built the same on the iPad 4: tools/mtdump/ipad-build/pmudump.c + build-pmudump.sh (links on the iPad like mtlog); `/tmp/lk/pmudump [class]` prints 0x00..0x7f. Capture while unlocked and touching: logs/ios-pmu-touch-active.txt (20 samples, 2 s apart).
+- Result: with the touch chip powered iOS has 0x24 = ff (LDO0 on), 0x68 = 51 (GPIO0 clock), 0x25 e7, 0x26 c6, 0x27 ac, 0x82 00, 0x34 24 -- exactly what Linux has after z2-boot -J (PMU 0x24 = ff, 0x68 = 51). Only 0x03 (00 -> 40), 0x0f (40 -> 46) and measurement registers (0x0d, 0x49, 0x4d, 0x5e, 0x64 ...) differ, and those look like status/ADC. So the A6X has no hidden 5 V LDO to add like the mini's 0x22 bit 0x02.
+- Also tried: forcing pad 227 (SPI3 CS / enable_cs) high during the scan wait (devmem 0x3fa0038c 0xa03): no frames.
