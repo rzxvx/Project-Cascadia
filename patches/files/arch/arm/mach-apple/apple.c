@@ -16,6 +16,8 @@
 #include <linux/sched.h>
 #include <linux/sched/task.h>
 #include <asm/cputype.h>
+#include <asm/outercache.h>
+#include <asm/barrier.h>
 #include <asm/barrier.h>
 #include <asm/thread_info.h>
 #include <asm/exception.h>
@@ -360,11 +362,49 @@ static void __init apple_s5l_a9_errata(void)
 
 extern void apple_s5l_swift_tune(void);
 
+/*
+ * Swift's L2 as an outer cache.  The ARM cache-by-address operations only reach L1 here: with the L2
+ * on (headsmp.S), USB DMA data was read stale out of it -- 22% of received TCP segments failed their
+ * checksum and a bulk transfer from the host stalled (2026-11-15).  iOS's kernel keeps the L2 coherent
+ * with two whole-cache operations after its L1 loops (xnu 0x800a8704 and 0x800a8758): c15,c10,2 cleans
+ * the L2, c15,c14,2 cleans and invalidates it.  No range version exists, so every outer-cache call is the
+ * whole cache; an invalidate has to be a clean+invalidate, since a dirty line would otherwise be lost.
+ */
+static void swift_l2_clean(unsigned long start, unsigned long end)
+{
+	dsb(sy);
+	asm volatile("mcr p15, 0, %0, c15, c10, 2" : : "r" (0) : "memory");
+	dsb(sy);
+}
+
+static void swift_l2_flush(unsigned long start, unsigned long end)
+{
+	dsb(sy);
+	asm volatile("mcr p15, 0, %0, c15, c14, 2" : : "r" (0) : "memory");
+	dsb(sy);
+}
+
+static void swift_l2_flush_all(void)
+{
+	swift_l2_flush(0, 0);
+}
+
+static void swift_l2_sync(void)
+{
+	dsb(sy);
+}
+
 static void __init apple_s5l_init_early(void)
 {
 	/* the boot CPU's share of the Swift tuning (secondary cores get theirs in headsmp.S) */
-	if (read_cpuid_implementor() == 0x61)
+	if (read_cpuid_implementor() == 0x61) {
 		apple_s5l_swift_tune();
+		outer_cache.inv_range = swift_l2_flush;
+		outer_cache.clean_range = swift_l2_clean;
+		outer_cache.flush_range = swift_l2_flush;
+		outer_cache.flush_all = swift_l2_flush_all;
+		outer_cache.sync = swift_l2_sync;
+	}
 	p105_fb_dbg("init_early");
 	apple_s5l_a9_errata();
 }

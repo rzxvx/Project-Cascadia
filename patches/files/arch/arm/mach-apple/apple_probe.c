@@ -174,6 +174,14 @@ static void swift_tune_cpu(void *info)
 		RD("c15,1,c0,3", p15, 1, c15, c0, 3);
 		return;
 	}
+	if (mask & BIT(9)) {		/* back to iBoot's value: L2 off again, for A/B tests */
+		u32 v = 0xff0f0002;
+
+		asm volatile("mcr p15, 1, %0, c15, c2, 0" :: "r"(v));
+		isb();
+		pr_info("cpu%d: p15,1,c15,c2,0 = %08x (iBoot's)\n", smp_processor_id(), v);
+		return;
+	}
 	SW_RMW(0, mask, 3, c15, c0, 3, 0x08000000);
 	SW_RMW(1, mask, 1, c15, c0, 2, 0x00000800);
 	SW_RMW(2, mask, 1, c15, c0, 1, 0x00000001);
