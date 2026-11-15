@@ -238,3 +238,17 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
 - Runtime switch: /sys/module/apple_cpufreq/parameters/amc (default Y; `echo 0` restores iBoot's values at once). Boot line: "AMC 0x20c ... applied".
 - Verified after a reboot: idle 600 MHz -> 20400064/03001000, under load 1392 MHz -> 20400100/100010ff, toggling works, read bandwidth
   4.12 vs 3.98 GB/s (1 core), 6.32 vs 6.08 GB/s (2 cores). stage2 also set ondemand up_threshold=30 on the fresh boot.
+
+## 2026-11-15 NEON memcpy/memset shootout (tools/p102/memcpy_bench.c) -- CORRECTS the memcpy lines of the memory/cache audit entry
+- CORRECTION: "musl memcpy only reaches ~1.3 GB/s, NEON ~1.6x" was wrong. tools/p102/membench was built with the cross toolchain's
+  *glibc* (whose ARM memcpy already has a NEON path), not musl, and its 1.3 GB/s was not comparable.  Numbers below are copies of
+  aligned 4 KB-page buffers at 1392 MHz, GB/s of copied bytes; musl = built inside the Alpine chroot, glibc = static cross build.
+- memcpy 16 KB / 256 KB / 32 MB:  glibc(NEON) 5.5 / 4.6 / 2.55;  musl 3.4 / 2.2 / 2.0;  my NEON 128 B + pld 1536: 3.5 / 3.0 / 2.8;  ARM ldm+pld: 3.1 / 2.3 / 2.1.
+  src misaligned by 1 byte: musl 2.4 / 2.3 / 1.8 (256 B: 1.6), glibc 5.7 / 5.0 / 2.5, NEON 3.5 / 3.2 / 2.8.
+- memset at DRAM size (32 MB): musl 5.2, glibc 3.9, NEON vst1q 8.0 GB/s (one core).  (the 20+ GB/s small-size NEON memset numbers in the
+  run are not trustworthy: repeated identical stores, likely elided.)
+- Best loop for big copies is 128 B per iteration with pld 1536 ahead; pld distance matters (+10%).
+- bionic (primary source, libc/arch-arm/dynamic_function_dispatch.cpp, main): picks memcpy/memmove/memset variants from /dev/cpu_variant:arm;
+  its list has no Apple CPU, so a Swift core gets the default Cortex-A15 variants (memcpy_a15 / memset_a15). Not benchmarked here.
+- Kernel copy path (dd, page cache -> user, 64 MB, bs 1M): read ~1.0 GB/s, tmpfs write ~0.5-0.6 GB/s: half of a user-space copy of the same data
+  (2.0-2.8 GB/s). Not investigated yet (copy_template.S pld distance, per-page overhead, CONFIG_UACCESS_WITH_MEMCPY).
