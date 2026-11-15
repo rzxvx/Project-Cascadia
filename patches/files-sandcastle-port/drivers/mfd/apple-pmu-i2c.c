@@ -22,12 +22,13 @@
 
 struct apple_pmu_i2c_info {
     unsigned reg_bits, val_bits;
+    unsigned gpio_cfg;      /* first GPIO configuration register, 0 = no GPIO chip */
 };
 
 static const struct apple_pmu_i2c_info apple_pmu_i2c_d2333_info = { .reg_bits = 16, .val_bits = 8 };
 static const struct apple_pmu_i2c_info apple_pmu_i2c_chestnut_info = { .reg_bits = 8, .val_bits = 8 };
 /* A6X (iPad 4): 8-bit registers like the D1946; LDO enables live at 0x24..0x27 (docs: MEMORY.md 2026-11-14). */
-static const struct apple_pmu_i2c_info apple_pmu_i2c_d2018_info = { .reg_bits = 8, .val_bits = 8 };
+static const struct apple_pmu_i2c_info apple_pmu_i2c_d2018_info = { .reg_bits = 8, .val_bits = 8, .gpio_cfg = 0x68 };
 /*
  * The PMU on this board is a D1946 -- the ADT node is "pmu,d1946" and the only
  * PMU driver in the 12H321 cache is AppleD1946PMU -- and it takes an 8-bit
@@ -46,7 +47,7 @@ static const struct apple_pmu_i2c_info apple_pmu_i2c_d2018_info = { .reg_bits = 
  * at all but flags 0x02 plus an index -- LDO 12 and LDO 19, both inside
  * _setLDO's bounds check of 0x16.
  */
-static const struct apple_pmu_i2c_info apple_pmu_i2c_d1946_info = { .reg_bits = 8, .val_bits = 8 };
+static const struct apple_pmu_i2c_info apple_pmu_i2c_d1946_info = { .reg_bits = 8, .val_bits = 8, .gpio_cfg = 0x61 };
 /*
  * Power-off, the way AppleD1946PMU::_shutdownGated does it (kernelcache
  * 12H321, 0x80ecec80; vtable slot 0x3a4).  In order:
@@ -130,11 +131,18 @@ static int apple_pmu_d1946_power_off(struct sys_off_data *data)
 #define D1946_GPIO_IS_INPUT(cfg)    ((cfg) >= 0x60)
 #define D1946_GPIO_LEVEL            0x02
 
+/* the gpio chip's data: the PMU and where its pin registers start (0x61 on the
+ * D1946, 0x68 on the A6X's D2018) */
+struct apple_pmu_gpio {
+    struct apple_pmu_i2c *pmu;
+    unsigned int cfg;
+};
+
 static int apple_pmu_gpio_cfg(struct gpio_chip *gc, unsigned int n, unsigned int *cfg)
 {
-    struct apple_pmu_i2c *pmu = gpiochip_get_data(gc);
+    struct apple_pmu_gpio *g = gpiochip_get_data(gc);
 
-    return regmap_read(pmu->regmap, D1946_GPIO_CFG + n, cfg);
+    return regmap_read(g->pmu->regmap, g->cfg + n, cfg);
 }
 
 static int apple_pmu_gpio_get_direction(struct gpio_chip *gc, unsigned int n)
@@ -157,9 +165,9 @@ static int apple_pmu_gpio_get(struct gpio_chip *gc, unsigned int n)
 
 static void apple_pmu_gpio_set(struct gpio_chip *gc, unsigned int n, int val)
 {
-    struct apple_pmu_i2c *pmu = gpiochip_get_data(gc);
+    struct apple_pmu_gpio *g = gpiochip_get_data(gc);
 
-    regmap_update_bits(pmu->regmap, D1946_GPIO_CFG + n, D1946_GPIO_LEVEL,
+    regmap_update_bits(g->pmu->regmap, g->cfg + n, D1946_GPIO_LEVEL,
                        val ? D1946_GPIO_LEVEL : 0);
 }
 
@@ -181,12 +189,15 @@ static int apple_pmu_gpio_direction_input(struct gpio_chip *gc, unsigned int n)
     return apple_pmu_gpio_get_direction(gc, n) == GPIO_LINE_DIRECTION_IN ? 0 : -EPERM;
 }
 
-static int apple_pmu_gpio_register(struct apple_pmu_i2c *pmu)
+static int apple_pmu_gpio_register(struct apple_pmu_i2c *pmu, unsigned int cfg)
 {
     struct gpio_chip *gc = devm_kzalloc(pmu->dev, sizeof(*gc), GFP_KERNEL);
+    struct apple_pmu_gpio *g = devm_kzalloc(pmu->dev, sizeof(*g), GFP_KERNEL);
 
-    if (!gc)
+    if (!gc || !g)
         return -ENOMEM;
+    g->pmu = pmu;
+    g->cfg = cfg;
     gc->label = "apple-pmu-gpio";
     gc->parent = pmu->dev;
     gc->owner = THIS_MODULE;
@@ -198,7 +209,7 @@ static int apple_pmu_gpio_register(struct apple_pmu_i2c *pmu)
     gc->direction_output = apple_pmu_gpio_direction_output;
     gc->get = apple_pmu_gpio_get;
     gc->set = apple_pmu_gpio_set;
-    return devm_gpiochip_add_data(pmu->dev, gc, pmu);
+    return devm_gpiochip_add_data(pmu->dev, gc, g);
 }
 
 static const struct of_device_id apple_pmu_i2c_of_match[] = {
@@ -286,8 +297,8 @@ static int apple_pmu_i2c_probe(struct i2c_client *i2c)
             dev_warn(&i2c->dev, "no power-off: %d\n", ret);
     }
 
-    if (info == &apple_pmu_i2c_d1946_info && of_property_read_bool(node, "gpio-controller")) {
-        ret = apple_pmu_gpio_register(pmu);
+    if (info->gpio_cfg && of_property_read_bool(node, "gpio-controller")) {
+        ret = apple_pmu_gpio_register(pmu, info->gpio_cfg);
         if (ret)
             dev_warn(&i2c->dev, "no GPIOs: %d\n", ret);
     }

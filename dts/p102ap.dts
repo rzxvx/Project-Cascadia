@@ -87,6 +87,13 @@
 		};
 	};
 
+	/* The UART's clock as the samsung_tty driver sees it: a fixed 24 MHz placeholder. */
+	uart_clk: clock-24000000 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+
 	refclk24mhz: refclk24mhz {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
@@ -122,6 +129,13 @@
 			pin-count = <248>;
 			status = "okay";
 
+			/* UART3, the Bluetooth chip's: TX 96, RX 97, RTS 98, CTS 99 (the ADT's uart3 function-tx is
+			 * pin 0 / port 0x0c = 96, function-rts pin 2 / port 0x0c = 98). */
+			uart3_pins: uart3-pins {
+				pins = "gpio96", "gpio97", "gpio98", "gpio99";
+				function = "periph";
+			};
+
 			/* ADT multi-touch function-enable_download (07 -> pin 6, port 0x1c: 230).  The Z2 only
 			 * talks (HBPP status words on MISO) with it LOW at reset; iBoot leaves it high. */
 			touch_download {
@@ -148,6 +162,8 @@
 			pmu: pmu@3c {
 				compatible = "apple,pmu-d2018";
 				reg = <0x3c>;
+				gpio-controller;
+				#gpio-cells = <2>;
 				#address-cells = <1>;
 				#size-cells = <0>;
 
@@ -302,6 +318,29 @@
 				apple,panel-size = <14400 19200>;
 				touchscreen-swapped-x-y;
 				clocks = <&touchclk>;
+			};
+		};
+
+		/* UART3: the BCM4334's Bluetooth half (ADT uart3/bluetooth, "bluetooth,n88", transport-speed
+		 * 0x2dc6c0 = 3 Mbaud, product-id 0x129f).  24 MHz / 16 is 1.5 Mbaud, so that is max-speed.
+		 * From the ADT: function-power_enable = PMU GPIO 2 (D2018 register 0x6a), function-bt_wake =
+		 * SoC GPIO 5.  The ADT's local-mac-address is iBoot's to fill and reads zero here. */
+		uart3: serial@2800000 {
+			compatible = "apple,s5l8940x-uart", "apple,s5l-uart", "samsung,s3c6400-uart";
+			reg = <0x2800000 0x1000>;
+			interrupts = <24>;
+			clocks = <&uart_clk>, <&uart_clk>;
+			clock-names = "uart", "clk_uart_baud0";
+			pinctrl-names = "default";
+			pinctrl-0 = <&uart3_pins>;
+			status = "okay";
+
+			bluetooth {
+				compatible = "brcm,bcm4334-bt";
+				shutdown-gpios = <&pmu 2 0>;
+				device-wakeup-gpios = <&gpio 5 0>;
+				max-speed = <1500000>;
+				local-bd-address = [3d 08 ba e3 b8 98];
 			};
 		};
 
