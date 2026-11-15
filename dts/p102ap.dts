@@ -171,6 +171,17 @@
 					enable = <0x40>;
 				};
 
+				/* The Wi-Fi chip's REG_ON: ADT wlan function-device_reset = PMU GPIO 3, whose config
+				 * register is 0x68 + 3 on the D2018.  Linux leaves 0x09, iOS with Wi-Fi up has 0x0b
+				 * (logs/ios-pmu-touch-active.txt): bit 1 is the output level.  The host PHY takes
+				 * it as hsic-supply. */
+				wlan_reg_on: wlan_reg_on@6b {
+					compatible = "apple,pmu-pwrsw";
+					reg = <0x6b>;
+					mask = <0x02>;
+					enable = <0x02>;
+				};
+
 				/* Backlight: the D2018's WLED block is the D1946's moved up by 8 (live PMU dump after iBoot:
 				 * 0xd8/0xd9 = 0xd2/0x06 = 1686, the ADT backlight-level 1687; 0xdc = 0x3f = wled-enables;
 				 * 0xd0..0xd2 are zero).  Verified on hardware: writing 0xd8 dims the panel.  apple-pmu-wled.c. */
@@ -327,11 +338,16 @@
 			
 		};
 		
+		/* The usb-complex gates of the A6X's pmgr table are one register above the A5's (ADT
+		 * device-clocks power-state indexes OTG 0x22, EHCI 0x23, OHCI0 0x25, OHCI1 0x26), so the
+		 * PHY driver's A5 defaults would hit the wrong registers. */
 		otgphy: phy@6000000 {
 			compatible = "apple,s5l8940x-otgphy";
 			reg = <0x6000000 0x1000>,	/* otgphyctrl */
 			      <0xf108000 0x1000>;	/* usb-complex */
 			#phy-cells = <1>;
+			apple,usb-gates = <0x1088 0x108c 0x1094 0x1098>;
+			hsic-supply = <&wlan_reg_on>;
 			status = "okay";
 		};
 
@@ -349,20 +365,30 @@
 			status = "okay";
 		};
 		
-		usb_ehci0: usb_ehci0@6400000 {
-			compatible = "usb-ehci,s5l8955x", "usb-ehci,s5l8950x", "usb-synopsys_ehci,s5l8930x";
-			device_type = "usb-ehci";
+		/* EHCI is the host side, for one device: the BCM4334 Wi-Fi part on HSIC port 2 (ADT
+		 * usb-ehci0/wlan: port 2, phy-port 2, port-type 3).  Its out-of-band lines from the
+		 * ADT's wlan node: function-host_ready = GPIO 11 (pin 3, port 1), function-device_ready =
+		 * GPIO 196 (pin 4, port 0x18), function-remote_wake = GPIO 204; function-device_reset is
+		 * PMU GPIO 3 (REG_ON, wlan_reg_on).  Port n is bit n-1 of apple,hsic-ports. */
+		ehci: usb@6400000 {
+			compatible = "apple,s5l8940x-ehci", "generic-ehci";
 			reg = <0x6400000 0x10000>;
-			interrupt-parent = <&aic>;
 			interrupts = <12>;
-			bus-number = <1>;
-			clock-mask = <2>;
-			companion-id = <0>;
-			disable-park-mode;
-			location = <1>;
-			publish-criteria = <12>;
+			phys = <&otgphy 1>;
+			phy-names = "usb";
+			apple,hsic-ports = <0x2>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			wifi@2 {
+				compatible = "usba5c,bd1a";
+				reg = <2>;
+				apple,host-ready-gpios = <&gpio 11 0>;
+				apple,device-ready-gpios = <&gpio 196 0>;
+			};
 		};
-		
+
 		usb_ohci0: usb_ohci0@6500000 {
 			compatible = "usb-ohci,s5l8955x", "usb-ohci,s5l8950x", "usb-ohci,s5l8930x";
 			device_type = "usb-ohci";

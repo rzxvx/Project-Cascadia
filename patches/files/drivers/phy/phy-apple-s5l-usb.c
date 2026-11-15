@@ -117,6 +117,9 @@ struct s5l_usbphy {
 	struct regulator *lpo_supply;	/* the chip's 32 kHz sleep clock */
 	bool lpo_supply_on;
 	struct device *dev;
+	/* power-state registers of the usb-complex gates, PMGR-relative: the
+	 * A5 defaults above, or apple,usb-gates = <otg ehci ohci0 ohci1> */
+	u32 g_otg, g_ehci, g_ohci0, g_ohci1;
 	struct phy *phys[2];		/* [0] OTG, [1] host/HSIC */
 };
 
@@ -181,13 +184,13 @@ static int s5l_usbphy_init(struct phy *phy)
 	 * Logged by name and by register, because the old messages named ids
 	 * that were not the ids being written. */
 	dev_info(p->dev, "usb-complex pre: OTG(88)=0x%08x EHCI(89)=0x%08x OHCI0(90)=0x%08x OHCI1(91)=0x%08x\n",
-		 readl(p->pmgr + PMGR_USB_OTG), readl(p->pmgr + PMGR_USB_EHCI),
-		 readl(p->pmgr + PMGR_USB_OHCI0), readl(p->pmgr + PMGR_USB_OHCI1));
+		 readl(p->pmgr + p->g_otg), readl(p->pmgr + p->g_ehci),
+		 readl(p->pmgr + p->g_ohci0), readl(p->pmgr + p->g_ohci1));
 
-	s5l_pmgr_on(p, PMGR_USB_OTG);
+	s5l_pmgr_on(p, p->g_otg);
 
 	dev_info(p->dev, "usb-complex OTG(88) now 0x%08x\n",
-		 readl(p->pmgr + PMGR_USB_OTG));
+		 readl(p->pmgr + p->g_otg));
 
 	udelay(100);
 
@@ -284,15 +287,15 @@ static int s5l_hostphy_power_on(struct phy *phy)
 		msleep(10);
 	}
 
-	ret = s5l_pmgr_on(p, PMGR_USB_EHCI);
+	ret = s5l_pmgr_on(p, p->g_ehci);
 	if (ret)
 		return ret;
-	s5l_pmgr_on(p, PMGR_USB_OHCI0);
+	s5l_pmgr_on(p, p->g_ohci0);
 	if (p->usbcplx)
 		writel(readl(p->usbcplx) | USBCPLX_HSIC_EN, p->usbcplx);
 
 	dev_info(p->dev, "host PHY on: EHCI(89)=0x%08x OHCI0(90)=0x%08x usb-complex=0x%08x\n",
-		 readl(p->pmgr + PMGR_USB_EHCI), readl(p->pmgr + PMGR_USB_OHCI0),
+		 readl(p->pmgr + p->g_ehci), readl(p->pmgr + p->g_ohci0),
 		 p->usbcplx ? readl(p->usbcplx) : 0);
 	return 0;
 }
@@ -350,6 +353,17 @@ static int s5l_usbphy_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "failed to ioremap PHY regs\n");
 		return PTR_ERR(p->base);
 	}
+
+	p->g_otg = PMGR_USB_OTG;
+	p->g_ehci = PMGR_USB_EHCI;
+	p->g_ohci0 = PMGR_USB_OHCI0;
+	p->g_ohci1 = PMGR_USB_OHCI1;
+	/* The A6X's pmgr table has these four one register up: its ADT
+	 * device-clocks power-state indexes 0x22, 0x23, 0x25, 0x26. */
+	of_property_read_u32_index(pdev->dev.of_node, "apple,usb-gates", 0, &p->g_otg);
+	of_property_read_u32_index(pdev->dev.of_node, "apple,usb-gates", 1, &p->g_ehci);
+	of_property_read_u32_index(pdev->dev.of_node, "apple,usb-gates", 2, &p->g_ohci0);
+	of_property_read_u32_index(pdev->dev.of_node, "apple,usb-gates", 3, &p->g_ohci1);
 
 	p->pmgr = devm_ioremap(&pdev->dev, PMGR_BASE, 0x2000);
 	if (!p->pmgr) {
