@@ -100,6 +100,49 @@
 		clock-frequency = <24000000>;
 	};
 
+	/*
+	 * Die temperature guardrails.  The ADT's sochot node (hardware thermal
+	 * mitigation) lists sochot_temp0/1 = 105 / 115 C; these software limits
+	 * sit well below that.  passive has no cooling device yet (no cpufreq);
+	 * critical powers the board off through the PMU.
+	 */
+	thermal-zones {
+		soc-die0 {
+			polling-delay = <1000>;
+			polling-delay-passive = <1000>;
+			thermal-sensors = <&tempsensor 0>;
+			trips {
+				die0_passive: trip-passive {
+					temperature = <75000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+				die0_crit: trip-critical {
+					temperature = <90000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+		soc-die1 {
+			polling-delay = <1000>;
+			polling-delay-passive = <1000>;
+			thermal-sensors = <&tempsensor 1>;
+			trips {
+				die1_passive: trip-passive {
+					temperature = <75000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+				die1_crit: trip-critical {
+					temperature = <90000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+		};
+	};
+
 	soc: soc@30000000 {
 		compatible = "simple-bus";
 		#address-cells = <1>;
@@ -643,6 +686,12 @@
 			slope = <11801>;
 		};
 		
+		tempsensor: tempsensor@f10c000 {
+			compatible = "apple,s5l8955x-tempsensor";
+			reg = <0xf10c000 0x80>;
+			#thermal-sensor-cells = <1>;
+		};
+
 		sochot: sochot@f10d000 {
 			compatible = "sochot,s5l8955x";
 			device_type = "sochot";
