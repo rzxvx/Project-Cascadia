@@ -7,8 +7,16 @@
 #define pr_fmt(fmt) "swift-probe: " fmt
 
 #include <linux/delay.h>
+#include <linux/gfp.h>
+#include <linux/highmem.h>
+#include <linux/ktime.h>
+#include <linux/mm.h>
+#include <linux/string.h>
+#include <linux/uaccess.h>
+#include <linux/vmalloc.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
+#include <linux/math64.h>
 #include <linux/moduleparam.h>
 #include <linux/smp.h>
 #include <asm/barrier.h>
@@ -225,3 +233,117 @@ static const struct kernel_param_ops tune_ops = {
 	.get = param_get_uint,
 };
 module_param_cb(tune, &tune_ops, &tune_val, 0644);
+
+/*
+ * kbench: where does the kernel's copy speed go?  tools/p102/kbench.c mmaps a 4 MB user buffer, touches it and writes
+ * its address to /sys/module/apple_probe/parameters/kbench; the results go to dmesg.  4 MB of lowmem pages and 4 MB of
+ * GFP_HIGHUSER pages (highmem when there is any left) are copied 4 KB at a time:
+ *   mem  = memcpy page->page (raw kernel memcpy, lowmem only)
+ *   cpg  = copy_page
+ *   hmem = highmem page -> lowmem page through kmap_local_page + memcpy
+ *   ulow / uhigh = copy_to_user of 4 KB from a low / high (kmap_local) page
+ *   ubig = one copy_to_user of 4 MB from a vmalloc buffer
+ */
+#define KB_PAGES 1024
+static struct page *kb_pages[2][KB_PAGES];
+
+static u64 kb_run(int what, void __user *ub, int reps, void *vbuf)
+{
+	u64 best = ~0ULL;
+	int r, i;
+
+	for (r = 0; r < reps; r++) {
+		u64 t0 = ktime_get_ns(), t;
+
+		switch (what) {
+		case 0:
+			for (i = 0; i < KB_PAGES; i++)
+				memcpy(page_address(kb_pages[0][(i + 1) % KB_PAGES]), page_address(kb_pages[0][i]), PAGE_SIZE);
+			break;
+		case 1:
+			for (i = 0; i < KB_PAGES; i++)
+				copy_page(page_address(kb_pages[0][(i + 1) % KB_PAGES]), page_address(kb_pages[0][i]));
+			break;
+		case 2:
+			for (i = 0; i < KB_PAGES; i++) {
+				void *s = kmap_local_page(kb_pages[1][i]);
+
+				memcpy(page_address(kb_pages[0][i]), s, PAGE_SIZE);
+				kunmap_local(s);
+			}
+			break;
+		case 3:
+			for (i = 0; i < KB_PAGES; i++)
+				if (copy_to_user(ub + (size_t) i * PAGE_SIZE, page_address(kb_pages[0][i]), PAGE_SIZE))
+					return 0;
+			break;
+		case 4:
+			for (i = 0; i < KB_PAGES; i++) {
+				void *s = kmap_local_page(kb_pages[1][i]);
+				int bad = copy_to_user(ub + (size_t) i * PAGE_SIZE, s, PAGE_SIZE);
+
+				kunmap_local(s);
+				if (bad)
+					return 0;
+			}
+			break;
+		case 5:
+			if (copy_to_user(ub, vbuf, (size_t) KB_PAGES * PAGE_SIZE))
+				return 0;
+			break;
+		}
+		t = ktime_get_ns() - t0;
+		if (t < best)
+			best = t;
+	}
+	return best;
+}
+
+static int kbench_set(const char *val, const struct kernel_param *kp)
+{
+	static const char *const nm[] = { "mem  (memcpy lowmem)", "cpg  (copy_page lowmem)", "hmem (kmap highmem->low)",
+					  "ulow (copy_to_user 4K, low)", "uhigh(copy_to_user 4K, kmap high)",
+					  "ubig (copy_to_user 4 MB, vmalloc)" };
+	unsigned long uaddr;
+	void *vbuf;
+	int i, high = 0, ret = kstrtoul(val, 0, &uaddr);
+
+	if (ret)
+		return ret;
+	vbuf = vzalloc((size_t) KB_PAGES * PAGE_SIZE);
+	if (!vbuf)
+		return -ENOMEM;
+	memset(kb_pages, 0, sizeof kb_pages);
+	for (i = 0; i < KB_PAGES; i++) {
+		kb_pages[0][i] = alloc_page(GFP_KERNEL);
+		kb_pages[1][i] = alloc_page(GFP_HIGHUSER);
+		if (!kb_pages[0][i] || !kb_pages[1][i]) {
+			ret = -ENOMEM;
+			goto out;
+		}
+		if (PageHighMem(kb_pages[1][i]))
+			high++;
+		memset(page_address(kb_pages[0][i]), i, PAGE_SIZE);
+		clear_highpage(kb_pages[1][i]);
+	}
+	pr_info("kbench: %d of %d 'high' pages are really highmem\n", high, KB_PAGES);
+	for (i = 0; i < 6; i++) {
+		u64 ns = kb_run(i, (void __user *) uaddr, 8, vbuf);
+
+		pr_info("kbench: %-34s %6llu us / 4 MB = %5llu MB/s\n", nm[i], div_u64(ns, 1000),
+			ns ? div64_u64(4194304000ULL, ns) : 0);
+	}
+out:
+	for (i = 0; i < KB_PAGES; i++) {
+		if (kb_pages[0][i])
+			__free_page(kb_pages[0][i]);
+		if (kb_pages[1][i])
+			__free_page(kb_pages[1][i]);
+	}
+	vfree(vbuf);
+	return ret;
+}
+
+static const struct kernel_param_ops kbench_ops = { .set = kbench_set };
+static u32 kbench_dummy;
+module_param_cb(kbench, &kbench_ops, &kbench_dummy, 0200);

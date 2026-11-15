@@ -252,3 +252,13 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
   its list has no Apple CPU, so a Swift core gets the default Cortex-A15 variants (memcpy_a15 / memset_a15). Not benchmarked here.
 - Kernel copy path (dd, page cache -> user, 64 MB, bs 1M): read ~1.0 GB/s, tmpfs write ~0.5-0.6 GB/s: half of a user-space copy of the same data
   (2.0-2.8 GB/s). Not investigated yet (copy_template.S pld distance, per-page overhead, CONFIG_UACCESS_WITH_MEMCPY).
+
+## 2026-11-15 kernel copy path: highmem was the cost (committed with CONFIG_VMSPLIT_3G_OPT)
+- tools/p102/kbench + apple_probe.c `kbench` param (in-kernel, 4 KB at a time, 4 MB, DRAM resident): memcpy lowmem 2.7 GB/s, copy_page 2.6,
+  copy_to_user from lowmem 2.06, copy_to_user from a highmem page via kmap_local 1.45 (-30%), kernel memcpy from highmem 1.45: each kmap_local +
+  unmap costs ~1.3 us per page (TLB maintenance).  With the default 3G/1G split this iPad had ~159 MB (HighMem 0xb0000000-0xbdafffff)
+  of highmem, and page cache / user pages are allocated there first.
+- Fix: CONFIG_VMSPLIT_3G_OPT=y (PAGE_OFFSET 0xB0000000, user space 2.75 GB): all 974 MB is lowmem ("0K highmem"), boots fine, ssh/USB OK.
+  After: copy_to_user "high" pages 2.08 GB/s (= low), dd page cache -> /dev/null 64 MB ~1.0-1.3 GB/s (was ~0.9-1.0), tmpfs write 0.54-0.68 GB/s.
+  The remaining gap (raw copy_to_user 2.1 GB/s vs dd 1.2) is VFS/page-cache per-page overhead, not the copy loop.
+- Fallback bundle with the old split was /tmp/bundle-highmem-ok.bin (ephemeral).
