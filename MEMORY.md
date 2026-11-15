@@ -198,3 +198,16 @@ TODO: DTS/driver: (a) touch_clk_en must write PMU 0x68 |= 0x40; (b) apple-z2 dri
 - 2026-11-15 (p102 cpufreq sustained test, user-approved, abort limit 70 C): two cpuhz loops (2 cores at 100%) for 60 s each. 1008 MHz: die temp 40.9/40.5 C -> 44.1/43.5 C (plateau after about 40 s), 20 s cooldown to 42.1/41.8; 1392 MHz: 42.1/41.8 -> 46.9/46.0 C (plateau about 45 s), cooldown 42.9/42.5; no abort, no instability. Performance at governor=performance vs powersave: cpuhz 1389 vs 598 MHz; membench memcpy 16 KB 5484 vs 2364 MB/s, 128 KB 4565 vs 1965, 1 MB 1325 vs 941, 32 MB 1313 vs 881 MB/s; memset 4000 vs 1720 MB/s; 32 MB pointer chase 152 vs 234 ns (the memory side also gets faster with the higher perf state). The test script was tools-style /tmp/loadtest.sh (userspace governor + scaling_setspeed, restore powersave on exit).
 
 - 2026-11-15 (p102 cpufreq default governor): config/p102ap.config now makes ondemand the boot default (CPU_FREQ_DEFAULT_GOV_ONDEMAND=y, powersave/userspace built in for tests), per the user's decision. Verified after a rebuilt boot: governor ondemand, 600 MHz idle, 1392 MHz as soon as a load starts (cpuhz measured 1389 MHz), back to 600 MHz after. A governor set through sysfs is not persistent, so the fresh-boot default is what counts.
+
+## 2026-11-15 memory / cache audit (A6X iPad 4, Linux, 1392 MHz ondemand top state)
+- Caches/units on: SCTLR 10c5387d (M, C, Z branch predictor, I), CPACR 00f00000 (NEON/VFP), CLIDR shows split L1 + unified L2.
+  All 8 steps of iOS's Swift cp15 c15 tuning sequence are applied (headsmp.S apple_s5l_swift_tune), not only the L2 enable.
+- Latency (tools/p102/lat): L1 2.2 ns, L2 12 ns up to 512 KB, DRAM 122-144 ns beyond 2 MB; 4 KB-stride loads cost the same
+  as 64 B-stride loads, so TLB misses are NOT a problem (this withdraws the earlier "rotation is TLB bound" guess).
+- Bandwidth (tools/p102/membw, NEON streaming, 64 MB buffers): read 3.7 GB/s on 1 core / 6.1 on 2; write 4.0 / 8.0;
+  copy 2.1 / 3.7 GB/s (bus traffic 2x). musl's memcpy only reaches ~1.3 GB/s, so a NEON memcpy (bionic has one) is ~1.6x.
+  Writes scale exactly 2x over two cores, so DRAM is not saturated at 8 GB/s.
+- Memory clock: ADT memory-frequency 0x1f1d1680 = 522 MHz = 1044 MT/s = LPDDR2-1066 (the A6X's spec). The ADT has no memory
+  DVFS table: voltage-states0/1 are CPU-ish (1 = CPU 600/1008/1200/1392 MHz, freq code = 65536000/MHz); firmware-m-perf-states
+  2,3,4,5 and amc-pwrmntparam ff100010 / amc-optmradjen 00014020 are AMC knobs, undecoded. Live AMC clock not read directly.
+- Unexplored and possibly relevant to memory: iOS's AMC bridge writes (0x20c, 0x438) around state changes and PMGR 0x1604 enable bit.
