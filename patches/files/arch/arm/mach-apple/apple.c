@@ -5,6 +5,7 @@
 
 #include <linux/init.h>
 #include <linux/reboot.h>
+#include <linux/notifier.h>
 #include <linux/io.h>
 #include <linux/irqchip.h>
 #include <linux/sizes.h>
@@ -488,6 +489,35 @@ static void apple_s5l_restart(enum reboot_mode mode, const char *cmd)
 	apple_s5l_cpus_stop();
 	apple_s5l_wdt_reset();
 }
+
+/*
+ * Power off.  Only the D1946 PMU has a power-off handler (apple-pmu-i2c.c); on
+ * the A6X (D2018) nothing registers one, so poweroff ended in "power off not
+ * available, system halted instead" with the SoC still powered -- a thermal
+ * critical trip would then leave the board stuck hot until a forced reset.
+ * Fall back to the watchdog reset: iBoot runs and, with no key held, boots
+ * iOS, which looks after its own temperature.  Lowest priority, so a real PMU
+ * handler (default priority) wins whenever one exists.
+ */
+static int apple_s5l_power_off_fallback(struct sys_off_data *data)
+{
+	pr_emerg("apple: no PMU power-off here, restarting into iOS instead\n");
+	apple_s5l_restart(REBOOT_COLD, NULL);
+	return NOTIFY_DONE;
+}
+
+static int __init apple_s5l_power_off_init(void)
+{
+	if (!of_machine_is_compatible("apple,s5l8955x"))
+		return 0;
+	/* A failure here only means the old "halted instead" behaviour. */
+	WARN_ON(register_sys_off_handler(SYS_OFF_MODE_POWER_OFF,
+					 SYS_OFF_PRIO_LOW,
+					 apple_s5l_power_off_fallback, NULL) ?
+		true : false);
+	return 0;
+}
+arch_initcall(apple_s5l_power_off_init);
 
 static const char * const apple_s5l_dt_compat[] __initconst = {
 	"apple,s5l8940x",
