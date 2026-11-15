@@ -170,6 +170,16 @@
 					mask = <0x40>;
 					enable = <0x40>;
 				};
+
+				/* Backlight: the D2018's WLED block is the D1946's moved up by 8 (live PMU dump after iBoot:
+				 * 0xd8/0xd9 = 0xd2/0x06 = 1686, the ADT backlight-level 1687; 0xdc = 0x3f = wled-enables;
+				 * 0xd0..0xd2 are zero).  Verified on hardware: writing 0xd8 dims the panel.  apple-pmu-wled.c. */
+				backlight: wled@d8 {
+					compatible = "apple,pmu-wled";
+					reg = <0xd8>;
+					apple,enable-reg = <0xdc>;
+					apple,wled-enables = <0x3f>;
+				};
 			};
 		};
 

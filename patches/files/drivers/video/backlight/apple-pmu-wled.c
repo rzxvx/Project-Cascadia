@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * The iPad mini 1's backlight: the D1946 PMU's white-LED driver.
+ * The iPad mini 1 and iPad 4 backlight: the D1946 or D2018 PMU's white-LED driver (the D2018 has the
+ * same block eight registers up, 0xd8/0xd9/0xdc; the DT node gives the registers).
  *
  * Brightness is an 11-bit current DAC split over two registers, the high
  * eight bits in 0xd0 and the low three in 0xd1 -- AppleD1946PMU reads it back
@@ -113,5 +114,5 @@ static struct platform_driver apple_wled_driver = {
 };
 module_platform_driver(apple_wled_driver);
 
-MODULE_DESCRIPTION("D1946 PMU white-LED backlight (iPad mini 1)");
+MODULE_DESCRIPTION("D1946/D2018 PMU white-LED backlight (iPad mini 1, iPad 4)");
 MODULE_LICENSE("GPL");
