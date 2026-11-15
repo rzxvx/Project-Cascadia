@@ -9,6 +9,9 @@
 #include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
+#include <linux/moduleparam.h>
+#include <linux/smp.h>
+#include <asm/barrier.h>
 #include <asm/cputype.h>
 #include <asm/traps.h>
 
@@ -127,3 +130,90 @@ static int __init swift_probe(void)
 	return 0;
 }
 late_initcall(swift_probe);
+
+/*
+ * The Swift tuning registers iOS's kernel sets at every core's start (xnu start code at 0x800b3370 in
+ * the 12H321 kernelcache, the path for MIDR variant.revision >= 3.0): implementation-defined cp15 c15
+ * bits that iBoot does not set.  A latency test (tools/p102/lat) shows no L2 cache effect under Linux
+ * (180 ns beyond 32 KB), so this applies them one step at a time to see which one matters.
+ *
+ *   echo MASK > /sys/module/apple_probe/parameters/tune     bit n = step n, on every online CPU
+ *                                                           bit 8 = only log the registers
+ */
+#define SW_RMW(step, mask, op1, crn, crm, op2, orbits) do {						\
+	if ((mask) & BIT(step)) {									\
+		u32 o = 0xdeadbeef, n = 0xdeadbeef, v;							\
+		probe_fault = 0;									\
+		asm volatile("mrc p15, " #op1 ", %0, " #crn ", " #crm ", " #op2 : "+r"(o));		\
+		if (probe_fault) {									\
+			pr_err("cpu%d step %d: c15 %s,%s,%s,%s UNDEF\n", smp_processor_id(), step,	\
+			       #op1, #crn, #crm, #op2);							\
+		} else {										\
+			v = o | (orbits);								\
+			asm volatile("mcr p15, " #op1 ", %0, " #crn ", " #crm ", " #op2 :: "r"(v));	\
+			isb();										\
+			asm volatile("mrc p15, " #op1 ", %0, " #crn ", " #crm ", " #op2 : "+r"(n));	\
+			pr_info("cpu%d step %d: p15,%s,%s,%s,%s %08x -> %08x (or %08x)\n",		\
+				smp_processor_id(), step, #op1, #crn, #crm, #op2, o, n,		\
+				(u32)(orbits));								\
+		}											\
+	}												\
+} while (0)
+
+static void swift_tune_cpu(void *info)
+{
+	u32 mask = *(u32 *)info;
+
+	if (mask & BIT(8)) {
+		RD("c15,3,c0,3", p15, 3, c15, c0, 3);
+		RD("c15,1,c0,2", p15, 1, c15, c0, 2);
+		RD("c15,1,c0,1", p15, 1, c15, c0, 1);
+		RD("c15,1,c2,2", p15, 1, c15, c2, 2);
+		RD("c15,1,c2,0", p15, 1, c15, c2, 0);
+		RD("c15,1,c3,6", p15, 1, c15, c3, 6);
+		RD("c15,1,c0,3", p15, 1, c15, c0, 3);
+		return;
+	}
+	SW_RMW(0, mask, 3, c15, c0, 3, 0x08000000);
+	SW_RMW(1, mask, 1, c15, c0, 2, 0x00000800);
+	SW_RMW(2, mask, 1, c15, c0, 1, 0x00000001);
+	SW_RMW(3, mask, 1, c15, c2, 2, 0x0000e000);
+	if (mask & BIT(4)) {
+		u32 v = 0xff00ff01;
+
+		probe_fault = 0;
+		asm volatile("mcr p15, 1, %0, c15, c2, 0" :: "r"(v));
+		isb();
+		pr_info("cpu%d step 4: p15,1,c15,c2,0 = %08x%s\n", smp_processor_id(), v,
+			probe_fault ? " UNDEF" : "");
+	}
+	SW_RMW(5, mask, 1, c15, c0, 1, 0x01000000);
+	SW_RMW(6, mask, 1, c15, c3, 6, 0x00000004);
+	SW_RMW(7, mask, 1, c15, c0, 3, 0x81880000);
+}
+
+static u32 tune_val;
+
+static int tune_set(const char *val, const struct kernel_param *kp)
+{
+	u32 mask;
+	int ret = kstrtou32(val, 0, &mask);
+	int cpu;
+
+	if (ret)
+		return ret;
+	if (read_cpuid_implementor() != 0x61)
+		return -ENODEV;
+	register_undef_hook(&probe_hook);
+	for_each_online_cpu(cpu)
+		smp_call_function_single(cpu, swift_tune_cpu, &mask, 1);
+	unregister_undef_hook(&probe_hook);
+	tune_val = mask;
+	return 0;
+}
+
+static const struct kernel_param_ops tune_ops = {
+	.set = tune_set,
+	.get = param_get_uint,
+};
+module_param_cb(tune, &tune_ops, &tune_val, 0644);

@@ -358,8 +358,13 @@ static void __init apple_s5l_a9_errata(void)
 		variant, midr & 0xf, diag);
 }
 
+extern void apple_s5l_swift_tune(void);
+
 static void __init apple_s5l_init_early(void)
 {
+	/* the boot CPU's share of the Swift tuning (secondary cores get theirs in headsmp.S) */
+	if (read_cpuid_implementor() == 0x61)
+		apple_s5l_swift_tune();
 	p105_fb_dbg("init_early");
 	apple_s5l_a9_errata();
 }
