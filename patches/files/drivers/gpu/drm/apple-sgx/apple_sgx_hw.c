@@ -197,6 +197,24 @@ struct sgx_fw_header {
  * this+0x6d0), and the entry points into the boot program for core 0 and for
  * the others (0x80bfa068, 0x80bfa06c). */
 #define UK_START			0x1000
+
+/* The SGX554's microkernel (IMGSGX554, scripts/extract-sgx554-firmware.py,
+ * "apple/sgx554.fw"): the same design with a different build.  The code is
+ * 0x11558 bytes, the boot program 0x148, there are no tables, and the loader
+ * and setup are kext 0x80b8ae58 and 0x80b8b540.  The "data" of the file ends at
+ * the boot program. */
+#define SGX554_FW_NAME			"apple/sgx554.fw"
+#define SGX554_FW_DATA_SIZE		0x154c8
+#define SGX554_FW_CONST_SIZE		0x300
+#define UK554_CODE_OFF			0x00060
+#define UK554_CODE_SIZE			0x11558
+#define UK554_CODE2_OFF			0x115b8
+#define UK554_CODE2_SIZE		0x3dc8
+#define UK554_BOOT_OFF			0x15380
+#define UK554_BOOT_SIZE			0x148
+#define UK554_ENTRY_CORE0		0x40
+#define UK554_ENTRY_OTHERS		0x140
+#define SGX554_SLC_CTRL_VAL		0x0044ce00
 #define UK_ENTRY_CORE0			0x40
 #define UK_ENTRY_OTHERS			0x240
 
@@ -232,16 +250,33 @@ enum sgx_cmd_type {
 	SGX_CMD_NUM
 };
 
-static const struct {
+static const struct sgx_handler {
 	u32 off;
 	const char *name;
-} uk_handlers[SGX_CMD_NUM] = {
+} uk_handlers_543[SGX_CMD_NUM] = {
 	[SGX_CMD_TA]		= { 0x1fa8, "TA" },
 	[SGX_CMD_POWER]		= { 0x1bf0, "POWER" },
 	[SGX_CMD_TRANSFER]	= { 0x1e80, "TRANSFER" },
 	[SGX_CMD_RECOVER]	= { 0x21d0, "RECOVER" },
 	[SGX_CMD_HWPERF]	= { 0x21d8, "HWPERF" },
 };
+
+/* The SGX554's (kext 0x80b8b7b0: this+0x72c..0x73c are the microkernel base
+ * plus these, in the same order as the 543's: TA, POWER, TRANSFER, RECOVER,
+ * HWPERF). */
+static const struct sgx_handler uk_handlers_554[SGX_CMD_NUM] = {
+	[SGX_CMD_TA]		= { 0x1a38, "TA" },
+	[SGX_CMD_POWER]		= { 0x1680, "POWER" },
+	[SGX_CMD_TRANSFER]	= { 0x1910, "TRANSFER" },
+	[SGX_CMD_RECOVER]	= { 0x1c60, "RECOVER" },
+	[SGX_CMD_HWPERF]	= { 0x1c68, "HWPERF" },
+};
+
+static const struct sgx_handler *sgx_handler(const struct apple_sgx *sgx,
+					     enum sgx_cmd_type type)
+{
+	return (sgx->model == 554 ? uk_handlers_554 : uk_handlers_543) + type;
+}
 
 /* POWER's Data[1], and what the microkernel sets in the power status when
  * it is done. */
@@ -276,7 +311,7 @@ static const struct sgx_buf_desc {
 	u8 src;
 	u8 pte;			/* PTE_RO, PTE_SHARED or 0 */
 	u32 off;		/* into __data or __const */
-} sgx_buf_descs[B_NUM] = {
+} sgx_buf_descs_543[B_NUM] = {
 	/* 0x80bf9754, the loader */
 	[B_CODE]	= { "code 6d4",	UK_START + UK_CODE_SIZE, 0x1000, SRC_ZERO, PTE_RO },
 	[B_PDS_6D8]	= { "pds 6d8",	0x18,	0x1000, SRC_CONST, PTE_SHARED, 0x084 },
@@ -314,6 +349,50 @@ static const struct sgx_buf_desc {
 	[B_BLT_PARAM]	= { "blt param", 0x8000, SZ_1M, SRC_ZERO, PTE_CC },
 };
 
+/* The SGX554's buffers (kext 0x80b8ae58, the loader, and 0x80b8b540, the
+ * setup): the same list without the tables (tab 774/784/78c, idx 77c) and the
+ * four buffers they go with (794-7a0), a smaller code, PDS programs and
+ * control block.  The unused ones keep a page so the ids stay valid. */
+static const struct sgx_buf_desc sgx_buf_descs_554[B_NUM] = {
+	[B_CODE]	= { "code 6d4",	UK_START + UK554_CODE_SIZE, 0x1000, SRC_ZERO, PTE_RO },
+	[B_PDS_6D8]	= { "pds 6d8",	0x18,	0x1000, SRC_CONST, PTE_SHARED, 0x084 },
+	[B_PDS_6E0]	= { "pds 6e0",	0x38,	0x1000, SRC_CONST, PTE_SHARED, 0x09c },
+	[B_PDS_6E8]	= { "pds 6e8",	0x18,	0x1000, SRC_CONST, PTE_SHARED, 0x0d4 },
+	[B_PDS_6F0]	= { "pds 6f0",	0x134,	0x1000, SRC_CONST, PTE_SHARED, 0x0ec },
+	[B_PDS_6F8]	= { "pds 6f8",	0x9c,	0x1000, SRC_CONST, PTE_SHARED, 0x220 },
+	[B_CODE2]	= { "code 700",	UK554_CODE2_SIZE, 0x1000, SRC_DATA, PTE_RO, UK554_CODE2_OFF },
+	[B_PDS_704]	= { "pds 704",	0x44,	0x1000, SRC_CONST, PTE_SHARED, 0x2bc },
+	[B_TAB_784]	= { "unused",	0x1000,	0x1000, SRC_ZERO, PTE_RO },
+	[B_TAB_78C]	= { "unused",	0x1000,	0x1000, SRC_ZERO, PTE_RO },
+	[B_740]		= { "ctl 740",	0x19c,	0x1000, SRC_ZERO, PTE_SHARED },
+	[B_HOST]	= { "host 748",	0xec,	0x1000, SRC_ZERO, PTE_SHARED },
+	[B_750]		= { "750",	0x2000,	0x1000, SRC_ZERO, PTE_SHARED },
+	[B_758]		= { "758",	8,	0x1000, SRC_ZERO, PTE_SHARED },
+	[B_KICKER]	= { "kicker 760", 0x1000, 0x1000, SRC_ZERO, PTE_SHARED },
+	[B_768]		= { "768",	0x1500c, 0x1000, SRC_ZERO, PTE_SHARED },
+	[B_TAB_774]	= { "unused",	0x1000,	0x1000, SRC_ZERO, PTE_RO },
+	[B_IDX_77C]	= { "unused",	0x1000,	0x1000, SRC_ZERO, PTE_RO },
+	[B_794]		= { "unused",	0x1000,	0x1000, SRC_ZERO },
+	[B_798]		= { "unused",	0x1000,	0x1000, SRC_ZERO },
+	[B_79C]		= { "unused",	0x1000,	0x1000, SRC_ZERO },
+	[B_7A0]		= { "unused",	0x1000,	0x1000, SRC_ZERO },
+	/* the rest is the SGX543's (the queues are not decoded for the 554) */
+	[B_TQ_CTX]	= { "tq ctx",	0x24,	0x1000, SRC_ZERO, PTE_SHARED },
+	[B_TQ_CCB]	= { "tq ccb",	0x10000, 0x1000, SRC_ZERO, PTE_SHARED },
+	[B_TQ_CTL]	= { "tq ctl",	8,	0x1000, SRC_ZERO, PTE_SHARED },
+	[B_R_CTX]	= { "r ctx",	0x40,	0x1000, SRC_ZERO, PTE_SHARED },
+	[B_R_CCB]	= { "r ccb",	0x10000, 0x1000, SRC_ZERO, PTE_SHARED },
+	[B_R_CTL]	= { "r ctl",	8,	0x1000, SRC_ZERO, PTE_SHARED },
+	[B_SCRATCH]	= { "scratch",	0x1000,	0x1000, SRC_ZERO, PTE_SHARED },
+	[B_BLT_BLOCK]	= { "blt pds",	0x1000,	0x1000, SRC_ZERO, PTE_CC },
+	[B_BLT_PARAM]	= { "blt param", 0x8000, SZ_1M, SRC_ZERO, PTE_CC },
+};
+
+static const struct sgx_buf_desc *sgx_descs(const struct apple_sgx *sgx)
+{
+	return sgx->model == 554 ? sgx_buf_descs_554 : sgx_buf_descs_543;
+}
+
 /* A clock-gating mode, as iOS writes it into every 2-bit field: 1 keeps the
  * clock on, 2 lets the hardware gate it.  iOS uses 2 when auto clock gating
  * is enabled; bring-up wants 1. */
@@ -332,6 +411,12 @@ MODULE_PARM_DESC(irq, "take the SGX interrupt (AIC 49) from the next microkernel
 static bool autoboot = true;
 module_param(autoboot, bool, 0444);
 MODULE_PARM_DESC(autoboot, "start the microkernel at boot and accelerate fbcon (default on)");
+
+/* The SGX554's microkernel is new: it starts only when asked (debugfs boot)
+ * until it is known to come up on every boot. */
+static bool autoboot554;
+module_param(autoboot554, bool, 0444);
+MODULE_PARM_DESC(autoboot554, "start the SGX554 microkernel at boot (default off)");
 
 /* fbcon's fills and copies on the GPU.  Off by default: a scroll is a copy of
  * the whole screen per line (~1 ms), no faster than fbcon redrawing the text
@@ -426,7 +511,8 @@ static void sgx_init(struct apple_sgx *sgx)
 	/* Reset, with the system-level cache set up while it is held. */
 	sgx_write(sgx, SGX_MASTER_SOFT_RESET,
 		  SGX_MASTER_RESET_ALL | GENMASK(sgx->ncores - 1, 0));
-	sgx_write(sgx, SGX_MASTER_SLC_CTRL, SGX_SLC_CTRL_VAL);
+	sgx_write(sgx, SGX_MASTER_SLC_CTRL,
+		  sgx->model == 554 ? SGX554_SLC_CTRL_VAL : SGX_SLC_CTRL_VAL);
 	sgx_write(sgx, SGX_MASTER_SLC_CTRL_BYPASS, bypass);
 	sgx_write(sgx, SGX_MASTER_SOFT_RESET, 0);
 	/* The DDK waits 100 SGX clocks here: 1 us at ~100 MHz. */
@@ -491,7 +577,7 @@ void apple_sgx_mmu_unmap(struct apple_sgx *sgx, u32 va, size_t size)
 
 static int sgx_buf_alloc(struct apple_sgx *sgx, enum sgx_buf_id id)
 {
-	const struct sgx_buf_desc *d = &sgx_buf_descs[id];
+	const struct sgx_buf_desc *d = &sgx_descs(sgx)[id];
 	struct sgx_buf *b = &sgx->buf[id];
 	int ret;
 
@@ -563,7 +649,7 @@ static void sgx_uk_fill(struct apple_sgx *sgx, const u8 *data, const u8 *cnst)
 
 	/* Contents, as the loader and setup leave them. */
 	for (i = 0; i < B_NUM; i++) {
-		const struct sgx_buf_desc *d = &sgx_buf_descs[i];
+		const struct sgx_buf_desc *d = &sgx_descs(sgx)[i];
 
 		memset(b[i].cpu, 0, b[i].size);
 		if (d->src == SRC_DATA)
@@ -719,6 +805,144 @@ static void sgx_uk_fill(struct apple_sgx *sgx, const u8 *data, const u8 *cnst)
 	wmb();
 }
 
+/* The SGX554's loader and setup (kext 0x80b8ae58 .. 0x80b8c08a), as for the
+ * SGX543 above.  What the microkernel needs from the host is the same list
+ * with fewer entries: seven LIMMs instead of sixteen, six PDS programs, the
+ * control block, no tables. */
+static void sgx_uk_fill_554(struct apple_sgx *sgx, const u8 *data, const u8 *cnst)
+{
+	struct sgx_buf *b = sgx->buf;
+	u32 *code = b[B_CODE].cpu, *uk = code + UK_START / 4;
+	u32 *pds, *t, i;
+
+	for (i = 0; i < B_NUM; i++) {
+		const struct sgx_buf_desc *d = &sgx_buf_descs_554[i];
+
+		memset(b[i].cpu, 0, b[i].size);
+		if (d->src == SRC_DATA)
+			memcpy(b[i].cpu, data + d->off, d->size);
+		else if (d->src == SRC_CONST)
+			memcpy(b[i].cpu, cnst + d->off, d->size);
+	}
+	memcpy(code, data + UK554_BOOT_OFF, UK554_BOOT_SIZE);
+	memcpy(uk, data + UK554_CODE_OFF, UK554_CODE_SIZE);
+
+	/* The LIMMs (0x80b8b79e-0x80b8ba14, 0x80b8bec2-0x80b8bfbe). */
+	uk_set_limm(uk + 0x0000 / 4, 0x01001000);
+	uk_set_limm(uk + 0x0010 / 4, b[B_PDS_6E0].va >> 4);
+	uk_set_limm(uk + 0x0018 / 4, b[B_740].va);
+	uk_set_limm(uk + 0x0058 / 4, 0x00800900);
+	uk_set_limm(uk + 0x0060 / 4, b[B_PDS_6E8].va >> 4);
+	uk_set_limm(uk + 0x00c0 / 4, b[B_PDS_6F0].va & ~0xfu);
+	uk_set_limm(uk + 0x00d0 / 4, 6);
+	uk_set_limm(uk + 0x7ce8 / 4, 0x02800900);
+	uk_set_limm(uk + 0x7d00 / 4, b[B_PDS_6F8].va >> 4);
+	uk_set_limm(uk + 0x8418 / 4, 0x02800900);
+	uk_set_limm(uk + 0x8430 / 4, b[B_PDS_6F8].va >> 4);
+
+	/* The boot program: core 0 continues in the microkernel, the others in
+	 * the second code buffer (0x80b8c034, 0x80b8c06c). */
+	code[0x60 / 4] |= ((UK_START + 0x9a80) >> 3) & 0xfffff;
+	code[0x140 / 4] |= ((b[B_CODE2].va + 0x70 - b[B_CODE].va) >> 3) & 0xfffff;
+
+	/* The PDS programs (0x80b8bd32-0x80b8bffe). */
+	pds = b[B_PDS_6D8].cpu;
+	pds[0] = uk_use(sgx, uk_at(sgx, 0));
+	pds[1] = 1;
+	pds[2] = 0;
+	pds = b[B_PDS_6E0].cpu;
+	pds[0] = b[B_740].va;
+	pds[1] = 0x3f;
+	pds[2] = 0;
+	pds[4] = uk_use(sgx, uk_at(sgx, 0x90));
+	pds[5] = 1;
+	pds = b[B_PDS_6E8].cpu;
+	pds[0] = uk_use(sgx, uk_at(sgx, 0xa0));
+	pds[1] = 1;
+	pds[2] = 0;
+	pds = b[B_PDS_6F0].cpu;
+	pds[0] = 0;
+	pds[1] = 0x100;
+	pds[2] = uk_use(sgx, uk_at(sgx, 0x10640));
+	pds[3] = uk_use(sgx, uk_at(sgx, 0xca90));
+	pds[4] = 0x200;
+	pds[6] = uk_use(sgx, uk_at(sgx, 0x3dd0));
+	pds[7] = uk_use(sgx, uk_at(sgx, 0xa9b0));
+	pds[8] = 1;
+	pds[9] = 0;
+	pds[10] = uk_use(sgx, uk_at(sgx, 0xf50));
+	pds = b[B_PDS_6F8].cpu;
+	pds[0] = 0;
+	pds[1] = 0x200;
+	pds[2] = 0;
+	pds[3] = 0x8000f;
+	pds[4] = uk_use(sgx, uk_at(sgx, 0xcdb0));
+	pds[5] = 1;
+	pds[6] = 0x240100;
+	pds[7] = 0x420000;
+	pds[8] = uk_use(sgx, uk_at(sgx, 0x3fa0));
+	pds[9] = 1;
+	pds[12] = uk_use(sgx, uk_at(sgx, 0x107f0));
+	pds[13] = 1;
+	pds[16] = uk_use(sgx, uk_at(sgx, 0xaa80));
+	pds[17] = 1;
+	pds = b[B_PDS_704].cpu;
+	pds[0] = 0;
+	pds[1] = 0x100;
+	pds[2] = 0;
+	pds[4] = b[B_740].va;
+	pds[5] = 0x200;
+	pds[8] = uk_use(sgx, b[B_CODE2].va + 0x30) | 0x8000000;
+	pds[9] = 1;
+
+	/* The control block (0x80b8bb50-0x80b8bc3e): the 543's, 8 bytes
+	 * shorter from 0xac on, plus the ticks-per-timer word.  The
+	 * duty-cycle values are iOS's defaults for an ADT without them. */
+	t = b[B_740].cpu;
+	t[0] = b[B_740].va;
+	t[1] = b[B_HOST].va;
+	t[2] = b[B_758].va;
+	t[0x14 / 4] = 2;
+	t[0xac / 4] = 0x3aba40d9;
+	t[0xb0 / 4] = 0x44af0000;	/* 1400.0 */
+	t[0xb4 / 4] = 0x3f628c7a;
+	t[0xb8 / 4] = 0x42451141;
+	t[0xbc / 4] = 0x41c2f9f9;
+	t[0xc0 / 4] = 0x428c79f8;
+	t[0xc4 / 4] = 0x3a3b3ee7;	/* 1 / 1400.0 */
+	t[0xc8 / 4] = 0x3f4ccccd;
+	t[0xcc / 4] = 0x3f7f9724;
+	t[0xd0 / 4] = 0x3ad1b717;
+	t[0xd4 / 4] = 0x3e80;		/* sgx-ticks-per-timer */
+	t[0xdc / 4] = 0x10;
+	t[0xf0 / 4] = b[B_750].va;
+	t[0xf4 / 4] = lower_32_bits(sgx->pd_dma);
+	t[0x14c / 4] = b[B_768].va;
+
+	/* The queues' contexts, as for the 543 (the 554's are not decoded). */
+	t = b[B_TQ_CTX].cpu;
+	t[0] = 1;
+	t[1] = 0;
+	t[2] = lower_32_bits(sgx->pd_dma);
+	t[3] = b[B_TQ_CCB].va;
+	t[4] = b[B_TQ_CTL].va;
+	t = b[B_R_CTX].cpu;
+	t[0] = 1;
+	t[1] = 0;
+	t[2] = lower_32_bits(sgx->pd_dma);
+	t[3] = b[B_R_CCB].va;
+	t[4] = b[B_R_CTL].va;
+
+	/* Host control (0x80b8bc3a-0x80b8bce8). */
+	t = b[B_HOST].cpu;
+	t[HOST_HWR_SAMPLE_RATE] = 0x10;
+	t[HOST_UK_TIMER_CLOCK] = SGX_CLOCK_KHZ;
+	t[0x98 / 4] = 0x44af2000;
+	t[0x9c / 4] = 0x44af2000;
+
+	wmb();
+}
+
 static void sgx_uk_regs(struct apple_sgx *sgx)
 {
 	struct sgx_buf *b = sgx->buf;
@@ -761,16 +985,19 @@ static void sgx_uk_regs(struct apple_sgx *sgx)
 	sgx_write(sgx, SGX_BCAST + 0xabc, 0x4c);
 	sgx_write(sgx, SGX_BCAST + 0xaa0, 0x7fffffff);
 	sgx_write(sgx, SGX_BCAST + 0x818, 0);
-	sgx_write(sgx, SGX_BCAST + 0x804, 0x5e0);
+	sgx_write(sgx, SGX_BCAST + 0x804, sgx->model == 554 ? 0xc00 : 0x5e0);
 	sgx_write(sgx, SGX_BCAST + 0x814, 0xffff);
-	sgx_write(sgx, SGX_BCAST + 0xa74, 0x0da08200);
+	sgx_write(sgx, SGX_BCAST + 0xa74, sgx->model == 554 ? 0x11a08200 : 0x0da08200);
+	if (sgx->model == 554)
+		sgx_write(sgx, SGX_BCAST + 0xab8, 0);
 	sgx_write(sgx, SGX_BCAST + 0xb30, 0x100);
 	sgx_write(sgx, SGX_MASTER_REG_4808, 4);
 	sgx_write(sgx, SGX_MASTER_REG_4144, 1000);
 	sgx_write(sgx, SGX_MASTER_REG_414C, 0);
 	for (n = 0; n < sgx->ncores; n++) {
 		sgx_write(sgx, SGX_CORE(n) + SGX_BOOT_ENTRY,
-			  (n ? UK_ENTRY_OTHERS : UK_ENTRY_CORE0) >> 3);
+			  (sgx->model == 554 ? (n ? UK554_ENTRY_OTHERS : UK554_ENTRY_CORE0) :
+			   (n ? UK_ENTRY_OTHERS : UK_ENTRY_CORE0)) >> 3);
 		sgx_write(sgx, SGX_CORE(n) + SGX_BOOT_ENTRY + 0x14, 0);
 	}
 
@@ -791,7 +1018,8 @@ static void sgx_uk_regs(struct apple_sgx *sgx)
 	sgx_write(sgx, SGX_CORE(0) + SGX_EVENT_PDS_EXEC, b[B_PDS_6D8].va & ~0xfu);
 	sgx_write(sgx, SGX_CORE(0) + SGX_EVENT_PDS_DATA, 1);
 	sgx_write(sgx, SGX_CORE(0) + SGX_EVENT_PDS_INFO, 0x12001);
-	sgx_write(sgx, SGX_BCAST + SGX_USE_CODE_BASE(1), b[B_TAB_78C].va >> 6);
+	if (sgx->model != 554)
+		sgx_write(sgx, SGX_BCAST + SGX_USE_CODE_BASE(1), b[B_TAB_78C].va >> 6);
 	sgx_write(sgx, SGX_BCAST + SGX_EVENT_KICKER, b[B_KICKER].va);
 	sgx_write(sgx, SGX_BCAST + 0x630, 2);
 	sgx_write(sgx, SGX_CORE(0) + 0xa58, 0x2200c000);
@@ -806,21 +1034,26 @@ static int sgx_boot_ukernel(struct apple_sgx *sgx)
 	unsigned int n;
 	int ret;
 
-	ret = request_firmware(&fw, SGX_FW_NAME, sgx->dev);
+	const bool mp4 = sgx->model == 554;
+	const char *fw_name = mp4 ? SGX554_FW_NAME : SGX_FW_NAME;
+	const u32 data_size = mp4 ? SGX554_FW_DATA_SIZE : SGX_FW_DATA_SIZE;
+	const u32 const_size = mp4 ? SGX554_FW_CONST_SIZE : SGX_FW_CONST_SIZE;
+
+	ret = request_firmware(&fw, fw_name, sgx->dev);
 	if (ret) {
 		dev_err(sgx->dev, "no %s (./cascadia firmware): %d\n",
-			SGX_FW_NAME, ret);
+			fw_name, ret);
 		return ret;
 	}
 	h = (const void *)fw->data;
-	if (fw->size < sizeof(*h) || memcmp(h->magic, "SGX543FW", 8) ||
+	if (fw->size < sizeof(*h) || memcmp(h->magic, mp4 ? "SGX554FW" : "SGX543FW", 8) ||
 	    le32_to_cpu(h->version) != 1 ||
-	    le32_to_cpu(h->data_size) != SGX_FW_DATA_SIZE ||
-	    le32_to_cpu(h->const_size) != SGX_FW_CONST_SIZE ||
-	    le32_to_cpu(h->data_off) + SGX_FW_DATA_SIZE > fw->size ||
-	    le32_to_cpu(h->const_off) + SGX_FW_CONST_SIZE > fw->size ||
+	    le32_to_cpu(h->data_size) != data_size ||
+	    le32_to_cpu(h->const_size) != const_size ||
+	    le32_to_cpu(h->data_off) + data_size > fw->size ||
+	    le32_to_cpu(h->const_off) + const_size > fw->size ||
 	    strncmp(h->build, "12H321", sizeof(h->build))) {
-		dev_err(sgx->dev, "%s is not the 12H321 microkernel\n", SGX_FW_NAME);
+		dev_err(sgx->dev, "%s is not the 12H321 microkernel\n", fw_name);
 		ret = -EINVAL;
 		goto out;
 	}
@@ -844,8 +1077,8 @@ static int sgx_boot_ukernel(struct apple_sgx *sgx)
 
 	/* From a clean GPU: clocks and master reset again, then load. */
 	sgx_init(sgx);
-	sgx_uk_fill(sgx, fw->data + le32_to_cpu(h->data_off),
-		    fw->data + le32_to_cpu(h->const_off));
+	(mp4 ? sgx_uk_fill_554 : sgx_uk_fill)(sgx, fw->data + le32_to_cpu(h->data_off),
+					     fw->data + le32_to_cpu(h->const_off));
 	/* sgx_uk_regs() invalidates the MMU's caches (BIF_CTRL_INVAL): what
 	 * was mapped until now needs nothing more from the first kick */
 	atomic_set(&sgx->mmu_dirty, 0);
@@ -994,7 +1227,7 @@ static int sgx_send_cmd(struct apple_sgx *sgx, enum sgx_cmd_type type,
 
 	cmd = (struct sgx_ccb_cmd *)sgx->buf[B_750].cpu + wo;
 	memset(cmd, 0, sizeof(*cmd));
-	cmd->service = (UK_START + uk_handlers[type].off) >> 3;
+	cmd->service = (UK_START + sgx_handler(sgx, type)->off) >> 3;
 	cmd->cache_control = cache_control;
 	cmd->data[0] = data0;
 	cmd->data[1] = data1;
@@ -1015,7 +1248,7 @@ static int sgx_send_cmd(struct apple_sgx *sgx, enum sgx_cmd_type type,
 	dev_info(sgx->dev,
 		 "command %s (cc 0x%x, data 0x%x 0x%x): %s after %lld us, CCB write %u read %u, "
 		 "core0 EVENT_STATUS 0x%08x\n",
-		 uk_handlers[type].name, cache_control, data0, data1,
+		 sgx_handler(sgx, type)->name, cache_control, data0, data1,
 		 ret ? "NOT TAKEN" : "taken",
 		 ktime_us_delta(ktime_get(), start), wo, READ_ONCE(ctl[1]),
 		 sgx_read(sgx, SGX_CORE(0) + SGX_EVENT_STATUS));
@@ -2004,7 +2237,7 @@ static int sgx_regs_show(struct seq_file *s, void *unused)
 			   sgx->r_seq);
 		for (i = 0; i < B_NUM; i++)
 			seq_printf(s, "buffer %-10s va 0x%08x pa %pad size 0x%zx\n",
-				   sgx_buf_descs[i].name, sgx->buf[i].va,
+				   sgx_descs(sgx)[i].name, sgx->buf[i].va,
 				   &sgx->buf[i].dma, sgx->buf[i].size);
 		for (i = 0; i < sgx->nextra; i++)
 			seq_printf(s, "mapped            va 0x%08x pa %pad size 0x%zx\n",
@@ -2284,11 +2517,12 @@ static int apple_sgx_probe(struct platform_device *pdev)
 		debugfs_remove_recursive(sgx->debugfs);
 		return dev_err_probe(dev, ret, "render node\n");
 	}
-	/* The microkernel and the kernel's per-frame data are the SGX543's (sgx543.fw, scripts/extract-sgx-firmware.py). */
-	if (autoboot && sgx->model == 543)
+	/* The microkernel and the kernel's per-frame data: sgx543.fw (scripts/extract-sgx-firmware.py) or
+	 * sgx554.fw (scripts/extract-sgx554-firmware.py). */
+	if (autoboot && (sgx->model == 543 || autoboot554))
 		schedule_work(&sgx->boot_work);
-	else if (sgx->model != 543)
-		dev_info(dev, "SGX%u: no microkernel for this GPU yet, powered and identified only\n", sgx->model);
+	else if (sgx->model == 554)
+		dev_info(dev, "SGX554: microkernel not started (echo 1 > /sys/kernel/debug/apple-sgx/boot)\n");
 	return 0;
 }
 
@@ -2321,4 +2555,5 @@ module_platform_driver(apple_sgx_driver);
 
 MODULE_DESCRIPTION("Apple S5L8940X PowerVR SGX543MP2: microkernel, queues, render node");
 MODULE_FIRMWARE(SGX_FW_NAME);
+MODULE_FIRMWARE(SGX554_FW_NAME);
 MODULE_LICENSE("GPL");

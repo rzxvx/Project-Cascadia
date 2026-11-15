@@ -29,3 +29,24 @@ Notebook, newest at the bottom.  The iPad mini's SGX543MP2 work is in [p105-gpu.
 2. Boot it on 4 cores (MASTER_CORE/soft reset/SLC settings for the SGX554: sgx544defs.h names are what the driver already uses).
 3. The kernel's per-frame data (run IMGSGX554's kext code in the emulator like tools/sgx/mkpack.py does for the 543) and the 2D path (USSE2 code).
 4. Mesa: the draw path still needs a USSE shader compiler (p105-mesa.md); nothing there is SGX554-specific except the core count and BRNs.
+
+## 2026-11-15 (later): the SGX554MP4 microkernel boots
+
+`apple/sgx554.fw` (scripts/extract-sgx554-firmware.py, from the user's kernelcache.release.p102; keep it in build/keep/lib/firmware/apple/, not
+committed) and `echo 1 > /sys/kernel/debug/apple-sgx/boot` bring the microkernel up on all four cores: `microkernel is up: host[0] 0x00000001`, and a
+HWPERF command is taken by it in 7 us (CCB read == write, core0 EVENT_STATUS 0x20000000).  Module parameter `autoboot554` starts it at boot (default off).
+
+What differs from the SGX543 (all from IMGSGX554's loader 0x80b8ae58, setup 0x80b8b540, PDS fill 0x80b8bb50-0x80b8c08a and initSGX 0x80b84abc):
+- The firmware "data" that matters ends at 0x154c8 (the rest of __data is the kext's own pointers and differs per kernelcache): microkernel
+  0x11558 bytes at data+0x60, a second USSE code buffer 0x3dc8 at +0x115b8, boot program 0x148 at +0x15380, no tables.  PDS templates are in __const
+  at 0x84/0x18, 0x9c/0x38, 0xd4/0x18, 0xec/0x134, 0x220/0x9c, 0x2bc/0x44.
+- Buffers: the 543's list minus tab 774/784/78c, idx 77c and 794-7a0; control block 0x19c bytes (words from 0xac on are 8 bytes earlier than the 543's,
+  plus the ticks-per-timer word at 0xd4); host control block identical.
+- Seven LIMM patches in the microkernel (+0x0 0x01001000, +0x10 pds6e0>>4, +0x18 ctl block, +0x58 0x00800900, +0x60 pds6e8>>4, +0xc0 pds6f0, +0xd0 6,
+  +0x7ce8 / +0x8418 0x02800900, +0x7d00 / +0x8430 pds6f8>>4), boot program patches at +0x60 (microkernel+0x9a80) and +0x140 (code2+0x70).
+- Entry points: core 0 at boot+0x40, the others at boot+0x140.  Command handlers (microkernel offsets): TA 0x1a38, POWER 0x1680, TRANSFER 0x1910,
+  RECOVER 0x1c60, HWPERF 0x1c68.
+- Registers: SLC_CTRL 0x0044ce00 (not 0x0044c000), 0x804 = 0xc00, 0xa74 = 0x11a08200, extra 0xab8 = 0, no USE_CODE_BASE(1).
+
+Open: the 2D engine's job (a USSE2 program built for the 543's transfer queue) is not done on the 554 (lockups 1, BIF_FAULT 0): the queue contexts
+(tq/render CCB layouts) are still the 543's and are not decoded for the 554.
