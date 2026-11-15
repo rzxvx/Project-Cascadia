@@ -700,6 +700,37 @@
 			slope = <11801>;
 		};
 		
+		/* The GPU's two power states, the parents of the ADT's GPU gate (device-clocks GFX, byte 12/13 of its
+		 * entry = power-state register indices 9 and 10): the same two registers as on the A5.  Both read 0x300
+		 * (off) at boot.  apple-sgx enables them in this order. */
+		gfx_sys_ps: gfx-sys-ps@f101024 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf101024 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "gfx_sys_ps";
+		};
+
+		gfx_ps: gfx-ps@f101028 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf101028 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "gfx_ps";
+		};
+
+		/* PowerVR SGX554MP4 (ADT /arm-io/sgx, "gpu,s5l8955x", same window and IRQ 49 as the A5's).  With the two
+		 * gates on, the master bank answers CORE_ID 0x011a4301, revision 1.2.5.  The ADT's second window
+		 * (0x3f10b000) reads zero and is left out.  docs/research/p102-gpu.md. */
+		sgx: gpu@5100000 {
+			compatible = "apple,s5l8940x-sgx";
+			reg = <0x5100000 0x18000>;
+			interrupts = <49>;
+			clocks = <&gfx_sys_ps>, <&gfx_ps>;
+			clock-names = "gfx_sys", "gfx";
+			apple,cores = <4>;
+		};
+
 		cpufreq: cpufreq@f101700 {
 			compatible = "apple,s5l8955x-cpufreq";
 			/* PMGR performance-state selector; the AMC (ADT 0x0f800000) page from offset 0x200 */

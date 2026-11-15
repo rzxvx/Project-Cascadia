@@ -144,6 +144,7 @@
 #define SGX_CORE_ID_ID(v)		((v) >> 16)
 #define SGX_CORE_ID_CORES(v)		(((v) >> 8) & 0xf)
 #define SGX_ID_543			0x0119
+#define SGX_ID_554			0x011a	/* iPad 4 (A6X), SGX554MP4: brings up, no firmware yet */
 
 /* MASTER_SOFT_RESET: IPF, DPM, VDM, SLC, PTLA (0x4f0), BIF (0x100), and one
  * bit per core. */
@@ -2228,9 +2229,16 @@ static int apple_sgx_probe(struct platform_device *pdev)
 	id = sgx_read(sgx, SGX_MASTER_CORE_ID);
 	rev = sgx_read(sgx, SGX_MASTER_CORE_REVISION);
 	cores = SGX_CORE_ID_CORES(id);
-	if (SGX_CORE_ID_ID(id) != SGX_ID_543)
+	if (SGX_CORE_ID_ID(id) != SGX_ID_543 && SGX_CORE_ID_ID(id) != SGX_ID_554)
 		return dev_err_probe(dev, -ENODEV,
-				     "CORE_ID 0x%08x is not an SGX543 -- powered?\n", id);
+				     "CORE_ID 0x%08x is not an SGX543 or SGX554 -- powered?\n", id);
+	sgx->model = SGX_CORE_ID_ID(id) == SGX_ID_554 ? 554 : 543;
+	/* The SGX554's CORE_ID core-count field reads 3 on the iPad 4, an MP4; the DT says how many cores to bring up
+	 * (every core's own ID and revision are checked below, so a wrong count shows up as an error, not a hang). */
+	if (!of_property_read_u32(dev->of_node, "apple,cores", &n) && n != cores) {
+		dev_warn(dev, "CORE_ID says %u cores, the device tree says %u: using %u\n", cores, n, n);
+		cores = n;
+	}
 	if (!cores || cores > SGX_MAX_CORES || SGX_CORE(cores) > sgx->size)
 		return dev_err_probe(dev, -ENODEV,
 				     "CORE_ID 0x%08x says %u cores\n", id, cores);
@@ -2260,8 +2268,8 @@ static int apple_sgx_probe(struct platform_device *pdev)
 			return dev_err_probe(dev, ret, "interrupt %d\n", sgx->irq);
 	}
 
-	dev_info(dev, "SGX543MP%u rev %u.%u.%u, %u core(s) up, clocks %s\n",
-		 sgx->ncores, (rev >> 16) & 0xff, (rev >> 8) & 0xff, rev & 0xff,
+	dev_info(dev, "SGX%uMP%u rev %u.%u.%u, %u core(s) up, clocks %s\n",
+		 sgx->model, sgx->ncores, (rev >> 16) & 0xff, (rev >> 8) & 0xff, rev & 0xff,
 		 sgx->ncores, clock_mode == 1 ? "on" : "auto");
 
 	sgx->debugfs = debugfs_create_dir("apple-sgx", NULL);
@@ -2276,8 +2284,11 @@ static int apple_sgx_probe(struct platform_device *pdev)
 		debugfs_remove_recursive(sgx->debugfs);
 		return dev_err_probe(dev, ret, "render node\n");
 	}
-	if (autoboot)
+	/* The microkernel and the kernel's per-frame data are the SGX543's (sgx543.fw, scripts/extract-sgx-firmware.py). */
+	if (autoboot && sgx->model == 543)
 		schedule_work(&sgx->boot_work);
+	else if (sgx->model != 543)
+		dev_info(dev, "SGX%u: no microkernel for this GPU yet, powered and identified only\n", sgx->model);
 	return 0;
 }
 

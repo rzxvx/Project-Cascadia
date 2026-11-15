@@ -150,6 +150,7 @@ struct apple_sgx {
 	struct clk_bulk_data *clks;
 	int num_clks;
 	unsigned int ncores;
+	unsigned int model;		/* 543 or 554 */
 	u32 core_id, core_rev;
 	bool brn_31195;
 	struct dentry *debugfs;

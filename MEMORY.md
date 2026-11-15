@@ -291,3 +291,9 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
   a vDSO (user-mapped read-only counter page + arch hook) could reach ~420 ns at best.  Not built: ~2x on one call that costs <1 us.
   Every IRQ pays several such reads in the AIC handler, and sched_clock/ktime reads are ~0.4 us each in the scheduler: this explains part of the general kernel slowness.
 - Kernel build flags: no -mtune for CPU_V7 (generic); not tried (expected a few %).
+
+## 2026-11-15 GPU: the iPad 4's SGX554MP4 is powered and identified (docs/research/p102-gpu.md)
+- GPU was unused before: dts/p102ap.dts had no sgx node.  Now gfx-sys-ps@f101024 / gfx-ps@f101028 (same PMGR registers as the A5, found via the
+  device-clocks entry's parent-index bytes) + gpu@5100000 with `apple,cores = <4>`.  Boot: "SGX554MP4 rev 1.2.5, 4 core(s) up", CORE_ID 0x011a4301,
+  /dev/dri/card0.  Microkernel boot skipped (SGX543 firmware only).  SGX554 kext in the 12H321 kernelcache: file 0xb39000, __data 0x15574, __const 0x300.
+- Not done: the SGX554 microkernel/firmware, GPU power gating when unused (the driver leaves the GFX domains on), anything that draws.
