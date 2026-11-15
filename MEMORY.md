@@ -262,3 +262,17 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
   After: copy_to_user "high" pages 2.08 GB/s (= low), dd page cache -> /dev/null 64 MB ~1.0-1.3 GB/s (was ~0.9-1.0), tmpfs write 0.54-0.68 GB/s.
   The remaining gap (raw copy_to_user 2.1 GB/s vs dd 1.2) is VFS/page-cache per-page overhead, not the copy loop.
 - Fallback bundle with the old split was /tmp/bundle-highmem-ok.bin (ephemeral).
+
+## 2026-11-15 CPU1 idle: wake latency 233 us -> 5 us (apple_smp.idle default is now 3 = WFE)
+- osbench (tools/p102/osbench.c) at 1392 MHz, 3G_OPT kernel: null syscall 218 ns; clock_gettime 835 ns (NO vDSO: a Swift core has no user-readable
+  timer, so every call is a syscall); anon page fault 2.8 us; cached file page fault 0.86 us; mmap+touch+munmap of 1 page 23 us (high);
+  fork+exit+wait 223 us; pipe round trip same cpu 14 us, other cpu 64 us (high).
+- In-kernel IPI round trip (apple_probe kbench "ipi", tools/p102/kbench ipi 0, smp_call_function_single wait=1, target idle): CPU1 in power-down
+  idle (old default, mode 0) avg ~233 us (min 50-140 us: PMGR power-gates the core, wake goes through reset, cpu_resume); CPU0 (plain WFI) ~8.8 us.
+  Mode 1 (poll) ~8.2 us, mode 3 (WFE, interrupts unmasked) ~7.8 us, ~4.9 us with sev() in the AIC handler.
+- Mode 3: apple_s5l_idle (platsmp.c) does raw_local_irq_enable(); if (!need_resched()) wfe(); raw_local_irq_disable(). A masked IRQ does not end a WFE,
+  hence the unmask; irq-apple-aic1.c aic1_handle_irq does sev() first so an IRQ between the check and the wfe cannot be slept through.
+  The PMGR keeps the core powered in WFE (earlier note: "WFE keeps it on"), so no reset trip and no L1 flush.
+- Cost: idle die temperature +0.5 C (40.5 -> 41.0 C over 90 s at 600 MHz); power not measured.  Stability: ~15 min of idle/burst soak with no stall/lockup in dmesg.
+  Pipe round trip other cpu 64 -> 43 us.  `echo 0 > /sys/module/apple_smp/parameters/idle` restores the power-down idle.
+- Not done: vDSO clock_gettime (needs a user-visible counter), the 23 us mmap/munmap (TLB maintenance cost?), remaining ~28 us of cross-cpu pipe latency.

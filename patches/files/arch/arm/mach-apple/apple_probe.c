@@ -299,6 +299,8 @@ static u64 kb_run(int what, void __user *ub, int reps, void *vbuf)
 	return best;
 }
 
+static void kb_nop(void *info) { }
+
 static int kbench_set(const char *val, const struct kernel_param *kp)
 {
 	static const char *const nm[] = { "mem  (memcpy lowmem)", "cpg  (copy_page lowmem)", "hmem (kmap highmem->low)",
@@ -306,8 +308,28 @@ static int kbench_set(const char *val, const struct kernel_param *kp)
 					  "ubig (copy_to_user 4 MB, vmalloc)" };
 	unsigned long uaddr;
 	void *vbuf;
-	int i, high = 0, ret = kstrtoul(val, 0, &uaddr);
+	int i, high = 0, ret;
 
+	if (!strncmp(val, "ipi", 3)) {
+		/* IPI round trip to the other CPU: smp_call_function_single(wait=1), avg and min over 2000 */
+		u64 sum = 0, min = ~0ULL;
+		int cpu = get_cpu(), tgt = cpu ^ 1;
+
+		for (i = 0; i < 2000; i++) {
+			u64 t0 = ktime_get_ns(), t;
+
+			smp_call_function_single(tgt, kb_nop, NULL, 1);
+			t = ktime_get_ns() - t0;
+			sum += t;
+			if (t < min)
+				min = t;
+			udelay(200);	/* let the target go idle again between calls */
+		}
+		put_cpu();
+		pr_info("kbench: ipi round trip cpu%d -> cpu%d: avg %llu ns, min %llu ns\n", cpu, tgt, div_u64(sum, 2000), min);
+		return 0;
+	}
+	ret = kstrtoul(val, 0, &uaddr);
 	if (ret)
 		return ret;
 	vbuf = vzalloc((size_t) KB_PAGES * PAGE_SIZE);

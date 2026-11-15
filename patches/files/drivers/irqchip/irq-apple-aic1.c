@@ -36,6 +36,7 @@
 #include <linux/processor.h>
 #include <linux/slab.h>
 #include <linux/smp.h>
+#include <asm/barrier.h>
 
 #include <asm/exception.h>
 #include <asm/mach/map.h>
@@ -545,6 +546,9 @@ static void __exception_irq_entry aic1_handle_irq(struct pt_regs *regs)
 	unsigned int limit, n = 0, last_hw = ~0U, same = 0;
 	u32 event;
 
+	/* CPU1 idles in WFE with interrupts unmasked (apple_smp.idle=3, platsmp.c): an interrupt taken between its
+	 * need_resched() check and the wfe must leave the event register set, or the wfe sleeps through the wake-up. */
+	sev();
 	aic1_handler_entries++;
 
 	if (apple_aic1_early_irq_escape)

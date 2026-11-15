@@ -38,6 +38,7 @@
 #include <linux/mm.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/sched.h>
 #include <linux/smp.h>
 
 #include <asm/barrier.h>
@@ -69,8 +70,13 @@
  *   0  power down: cpu_suspend, L1 cleaned, WFI; back through reset
  *   1  poll: never WFI (for comparison -- burns the core while idle)
  *   2  plain WFI, as if the core stayed on (breaks it; for experiments)
+ *   3  WFE with interrupts unmasked (the default): the PMGR keeps the core powered in WFE, so a
+ *      wake-up is an interrupt, not a trip through reset.  Measured IPI round trip to an idle CPU1:
+ *      mode 0 ~233 us (min 50-140), mode 3 ~5 us; idle die temperature +0.5 C (41.0 vs 40.5).
+ *      aic1_handle_irq does a sev() so an interrupt that lands before the wfe is not slept through.
+ *      Mode 0 (power down) remains for power measurements: echo 0 > /sys/module/apple_smp/parameters/idle
  */
-static int idle_mode;
+static int idle_mode = 3;
 module_param_named(idle, idle_mode, int, 0644);
 
 /* Power-down idles that did power the core off, and those whose WFI fell
@@ -157,6 +163,14 @@ static void apple_s5l_idle(void)
 	/* CPU0 stays on in WFI. */
 	if (core_mask(smp_processor_id()) == BIT(0) || idle_mode == 2) {
 		cpu_do_idle();
+		return;
+	}
+	if (idle_mode == 3) {
+		/* A masked IRQ does not end a WFE (it does end a WFI), so unmask first. */
+		raw_local_irq_enable();
+		if (!need_resched())
+			wfe();
+		raw_local_irq_disable();
 		return;
 	}
 	if (idle_mode == 1 || cpu_pm_enter())
