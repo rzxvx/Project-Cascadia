@@ -758,7 +758,7 @@ static uint8_t d9[64];          /* the last answer to GET d9 */
 
 static void ios_get(uint8_t id, unsigned len, int lng)
 {
-    uint8_t c[16] = { lng ? 0xe7 : 0xe6, id, 0, len }, r[16], b[64], a[64];
+    uint8_t c[16] = { lng ? 0xe7 : 0xe6, id, 0, len }, r[16], b[256], a[256];
     uint16_t s = c[0] + id + len;
     unsigned n = lng ? len + 5 : 16;
 
@@ -775,8 +775,8 @@ static void ios_get(uint8_t id, unsigned len, int lng)
         memcpy(d9, a, n);
     printf("  [L%c] GET %02x ->", attn_level(), id);
     hex("", a, n);
-    if(n > 16)
-        hex("     ...", a + 16, n - 16);
+    for(unsigned o = 16; o < n; o += 16)
+        hex("     ...", a + o, n - o > 16 ? 16 : n - o);
 }
 
 static void set_report(uint8_t id, const uint8_t *data, uint8_t len)
@@ -823,8 +823,10 @@ static void poll_frames(int secs)
         lvl = attn_level();
         nsamp++;
         nlow += lvl == '0';
-        if(skip_ee && !attn && lvl == '1')
+        if(skip_ee && !attn && lvl == '1' && !(getenv("Z2_FORCEPOLL") && *getenv("Z2_FORCEPOLL")))
             continue;           /* iOS reads only on an interrupt */
+        if(getenv("Z2_FORCEPOLL") && *getenv("Z2_FORCEPOLL") && !attn)
+            usleep(15000);
         memset(q, 0, 16);
         q[0] = 0xeb; q[1] = seq;
         s = sum16(q, 14); q[14] = s; q[15] = s >> 8;
@@ -966,6 +968,31 @@ int main(int argc, char **argv)
         return 1;
     printf("  %zu bytes, starts", fwlen);
     hex("", fw, 16);
+    /* Z2_PATCH="addr=val,addr=val": patch single bytes of the firmware as the
+     * chip runs it (addr in the little-endian view used by the disassembly;
+     * the blob stores 16-bit swapped words after a 12-byte header). */
+    if(getenv("Z2_PATCH")) {
+        char *pp = strdup(getenv("Z2_PATCH")), *tok, *sv;
+        for(tok = strtok_r(pp, ",", &sv); tok; tok = strtok_r(NULL, ",", &sv)) {
+            unsigned a, v;
+            if(sscanf(tok, "%x=%x", &a, &v) == 2 && 12 + (a ^ 1) < fwlen) {
+                printf("  patch %05x: %02x -> %02x\n", a, fw[12 + (a ^ 1)], v);
+                fw[12 + (a ^ 1)] = v;
+            }
+        }
+        free(pp);
+        {   /* the tail is the byte sum of the body, 16-bit swapped */
+            unsigned long sum = 0;
+            size_t i;
+            for(i = 12; i < fwlen - 4; i++)
+                sum += fw[i];
+            fw[fwlen - 4] = sum >> 8;
+            fw[fwlen - 3] = sum;
+            fw[fwlen - 2] = sum >> 24;
+            fw[fwlen - 1] = sum >> 16;
+            printf("  new tail sum %08lx\n", sum & 0xffffffff);
+        }
+    }
     if(calpath) {
         cal = load_file(calpath, &callen);
         if(!cal)
@@ -1192,9 +1219,11 @@ int main(int argc, char **argv)
         static uint8_t bf[4] = { 0x9f, 0x0b, 0x0b, 0x02 }, af[1] = { 0 };
         if(getenv("Z2_BF"))
             sscanf(getenv("Z2_BF"), "%hhx,%hhx,%hhx,%hhx", bf, bf + 1, bf + 2, bf + 3);
+        if(a6x_preset)
+            af[0] = 1;              /* iOS sends af 01; 00 leaves the A6X Z2 silent */
         if(getenv("Z2_AF"))
             af[0] = strtoul(getenv("Z2_AF"), NULL, 16);
-        printf("  bf = 9f 0b 0b 02, af = 00, twice (userspace, what starts the scan)\n");
+        printf("  bf = %02x %02x %02x %02x, af = %02x, twice (userspace, what starts the scan)\n", bf[0], bf[1], bf[2], bf[3], af[0]);
         set_report(0xbf, bf, 4);
         set_report(0xaf, af, 1);
         set_report(0xbf, bf, 4);
@@ -1202,6 +1231,21 @@ int main(int argc, char **argv)
         stamp("bf/af sent");
     }
 
+    if(getenv("Z2_GET")) {      /* Z2_GET=id,id: poll GET reports every 0.5 s for 10 s */
+        int rounds;
+        for(rounds = 0; rounds < (getenv("Z2_ROUNDS") ? atoi(getenv("Z2_ROUNDS")) : 20); rounds++) {
+            char *pp = strdup(getenv("Z2_GET")), *tok, *sv;
+            { struct timespec tt; clock_gettime(CLOCK_MONOTONIC, &tt); printf("  T %ld.%06ld\n", (long)tt.tv_sec, tt.tv_nsec / 1000); }
+            for(tok = strtok_r(pp, ",", &sv); tok; tok = strtok_r(NULL, ",", &sv))
+            {
+                char *colon = strchr(tok, ':');
+                unsigned gl = colon ? strtoul(colon + 1, NULL, 16) : 8;
+                ios_get(strtoul(tok, NULL, 16), gl, gl > 8);
+            }
+            free(pp);
+            usleep(getenv("Z2_ROUND_MS") ? atoi(getenv("Z2_ROUND_MS")) * 1000 : 500000);
+        }
+    }
     if(listrep)
         list_reports();
 
