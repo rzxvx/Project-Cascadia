@@ -142,3 +142,9 @@ TODO: DTS/driver: (a) touch_clk_en must write PMU 0x68 |= 0x40; (b) apple-z2 dri
 - SET 9D (length 8) in the iOS trace is a host-side failure: setReport first calls getReportInfo; the chip has no report 9d, so no SPI transfer happens. Host-side ids 0x30/0x31 set driver fields only.
 - PMU 0x68 values 0x40/0x41/0x50/0x51 all give a running firmware and no frames. Firmware status report 0x41 reads 0x17 ~1 s after EXECUTE and 0x04 ~5 s later (the init finishes by itself); dd[4..7] and f9 are counters.
 - GPIO scan (tools/p102/gscan, 6 kHz sampling) found only pin 161 toggling; a 60 Hz display-sync pad would need a faster/latched probe.
+
+## 2026-11-14 19:30 -- kernel/image side of the A6X Z2 bring-up (touch frames still missing)
+- z2-boot -J = the A6X preset (P102.mtprops, Z2 flow, cal 0x1000c000, exec 0x10001800, fll 0x189c, enable_download high after EXECUTE, PMU 0x68 |= 0x40, pin 230 forced low at start, iOS-exact post-boot flow). The image build includes it (initramfs/sbin/p105-stage2 starts it on ipad3,5 when /lib/firmware/P102.mtprops and mtcal.bin exist; push them by hand or via build/keep/lib/firmware -- P102.mtprops is Apple's, not committed).
+- dts/p102ap.dts touch_clk_en now writes PMU 0x68 mask/enable 0x40 (kernel boots with 0x68 = 0x51, which is what the D2018 function-2 setting gives). Verified on the iPad: /sbin/z2-boot -J reaches device info family 0x13 / max packet 4066 on the new bundle.
+- Display-sync probe: gpscan (tools/p102/gscan, gpin) at ~430 kHz per 4 pins sees no GPIO input pulse train (pin 161 toggled once, not periodic). Inconclusive for an output-driven sync pad.
+- Open: no scan frames (see the sections above).

@@ -164,7 +164,7 @@ struct hxt_metrics { int left, right, top, bottom; };
 #define CHUNK   16384
 
 static int fd = -1;
-static int skip_ee;
+static int skip_ee, a6x_preset;
 static uint8_t scratch[CHUNK];
 
 static void hex(const char *tag, const uint8_t *p, size_t n)
@@ -901,10 +901,21 @@ int main(int argc, char **argv)
     struct hxt_metrics m = { 0, 0, 0, 0 };
     unsigned i;
 
-    while((opt = getopt(argc, argv, "c:F:G:P:Ro:BnAWXNSDM:p:t:1y:C:E:Zq:w:zm:d:H:h:r:e")) != -1) {
+    for(i = 1; i < (unsigned)argc; i++)
+        if(!strcmp(argv[i], "-J")) {
+            /* iPad 4 (A6X, Z2F13,3): everything the iOS trace and the kext say, see MEMORY.md 2026-11-14 */
+            mtprops = "/lib/firmware/P102.mtprops";
+            z2mode = 1; skip_ee = 1;
+            cal_addr = 0x1000c000; exec_addr = 0x10001800; fll = 0x189c;
+            dl_post = 0x603;                /* enable_download high once the firmware runs */
+            pmu_w[0][0] = 0x68; pmu_w[0][1] = 0x40; pmu_w[0][2] = 0x40; npmu_w = 1;  /* PMU GPIO0 = 32 kHz clock */
+            a6x_preset = 1;
+        }
+    while((opt = getopt(argc, argv, "c:F:G:P:Ro:BnAWXNSDM:p:t:1y:C:E:Zq:w:zm:d:H:h:r:eJ")) != -1) {
         switch(opt) {
         case '1': one_reset = 1; break;
         case 'e': skip_ee = 1; break;
+        case 'J': break;            /* the A6X preset, applied before the loop */
         case 'r': post_reset_ms = atoi(optarg); break;
         case 'H': dl_pre = strtoul(optarg, NULL, 0); break;
         case 'h': dl_post = strtoul(optarg, NULL, 0); break;
@@ -988,6 +999,10 @@ int main(int argc, char **argv)
     }
 
     stamp("opened");
+    if(a6x_preset && attn_level() != '?') {
+        gpio[230] = 0x602;          /* enable_download low: the bootloader answers (a rerun finds it high) */
+        usleep(5000);
+    }
     for(i = 0; i < npmu_w; i++) {
         int was = pmu_reg(pmu_w[i][0], -1), now;
         if(was < 0)

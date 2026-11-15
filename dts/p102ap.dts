@@ -160,15 +160,15 @@
 					enable = <0x80>;
 				};
 
-				/* ADT multi-touch function-clock_enable = <pmu GPIO pin 0 ...>: PMU GPIO0, whose
-				 * config register is 0x68 + n on the D2018 (AppleD2018PMU setGPIO function:
-				 * 17 pins, 0x68..0x78; GPIO0 reads 0x11, like iOS leaves it on the mini).  Bit 1 is the
-				 * output level, as on the D1946's 0x11 -> 0x13. */
+				/* ADT multi-touch function-clock_enable = <pmu GPIO pin 0, flags 01 01 00 02>: PMU GPIO0, whose
+				 * config register is 0x68 + n on the D2018.  AppleD2018PMU::_setGPIOFunction (kext 0x807d4aa0)
+				 * sets cfg = (cfg & 0x1d) | 0x40 for function 2 = the 32 kHz clock output (verified on
+				 * hardware: with it the Z2 firmware runs; any of 0x40..0x53 works). */
 				touch_clk_en: touch_clk_en@68 {
 					compatible = "apple,pmu-pwrsw";
 					reg = <0x68>;
-					mask = <0x02>;
-					enable = <0x02>;
+					mask = <0x40>;
+					enable = <0x40>;
 				};
 			};
 		};

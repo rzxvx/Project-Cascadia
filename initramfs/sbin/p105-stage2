@@ -207,12 +207,26 @@ fi
 # holds it: /dev/input/event0 from then on.  It needs the digitizer's firmware,
 # which ./cascadia firmware takes out of the IPSW, and a calibration: the
 # default one in initramfs/, or this iPad's own from ./cascadia mtcal.
+case "$(cat /proc/device-tree/compatible 2>/dev/null)" in
+*ipad3,5*)
+    # iPad 4 (A6X, Z2F13,3): z2-boot -J is the preset (P102.mtprops, execute 0x10001800, PMU GPIO0 clock,
+    # download pin high after execute); the firmware comes from the iPad's own P102.mtprops.
+    if [ -x /sbin/z2-boot ] && [ -s /lib/firmware/mtcal.bin ] && [ -s /lib/firmware/P102.mtprops ]; then
+        setsid /sbin/z2-boot -J -c /lib/firmware/mtcal.bin >/tmp/z2boot.log 2>&1 </dev/null &
+        msg "P102: touch -- z2-boot -J started (/tmp/z2boot.log)"
+    else
+        msg "P102: touch -- no /lib/firmware/P102.mtprops or mtcal.bin, not started"
+    fi
+    ;;
+*)
 if [ -x /sbin/z2-boot ] && [ -s /lib/firmware/mtcal.bin ] && [ -s /lib/firmware/P105.mtprops ]; then
     setsid /sbin/z2-boot -c /lib/firmware/mtcal.bin >/tmp/z2boot.log 2>&1 </dev/null &
     msg "P105: touch -- z2-boot started (/tmp/z2boot.log)"
 else
     msg "P105: touch -- no /lib/firmware/P105.mtprops or mtcal.bin, not started (./cascadia firmware)"
 fi
+    ;;
+esac
 
 # --------------------------------------------------- on-screen keyboard -----
 # fbkeyboard draws a keyboard at the bottom of the framebuffer and types into
