@@ -2499,3 +2499,32 @@ instructions; test with `glclear 1` after a fresh GPU boot):
   so B's ALU words do something the end of render needs. Their meaning, and A's
   ALU words, is not known: the PDS instruction set is not documented anywhere
   public (checked), so a program of our own needs those words found by experiment.
+
+### M37: the SGX554 and a render that loads depth (open)
+
+Loops of a run-time count: the branch's bit 20 ("all pixels alike") makes
+them run once on the 554 whatever the count; the 554 takes the branch without
+it (`glint` counts a loop for n = 0..6; `glflow` 10/10 now).
+
+`gldepth`'s `two_renders` (depth stored by one render, used by the next) is
+still wrong on the 554: the far quad of the second render is lost where the
+first drew nothing.  What the probes (`glzls`, `SGX_ZLS_W=off:value,...`,
+`SGX_ZLS_W_NOLOAD`/`_LOADONLY`, `SGX_ZLS_PAD`, `SGX_ZLS_V`,
+`SGX_ZLS_LOAD_CTL`) found:
+
+- the block's ZLS words sit where the mini's do (+0x14 base, +0x6c ZLSCTL,
+  +0x70/+0x74 load/store offsets): the kext's block for the iPad 4 depth
+  capture (rtemu554.py) has them there;
+- the second render times out and core0 faults at 0xaf000000 (BIF_INT_STAT
+  0x000d0400, flags 7: a missing page table, not a bad page) -- whatever is in
+  its ZLS words: ZLSCTL 0, a base of 0, a wild load offset change nothing, so
+  it is not the load itself;
+- one render alone, with the store, never faults; the fault needs a render
+  after it, and a different store offset in the *first* render (+0x80 or
+  more, with the buffer exactly the size we compute) makes it go away and the
+  test pass -- with the stores then running past the end of the buffer (BIF
+  faults at its end, harmless), while a buffer padded past that fails again;
+- the render's pixels are right when it times out; the 3D pass's end is not
+  signalled.
+
+Not yet explained: where 0xaf000000 comes from.

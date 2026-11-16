@@ -1314,7 +1314,8 @@ state_size(uint32_t *full, unsigned w, unsigned h)
 uint32_t
 sgx_frame_zls_size(unsigned w, unsigned h)
 {
-   return 2 * DIV_ROUND_UP(w, 64) * DIV_ROUND_UP(h, 32) * 4096;
+   return 2 * DIV_ROUND_UP(w, 64) * DIV_ROUND_UP(h, 32) * 4096 +
+          (getenv("SGX_ZLS_PAD") ? strtoul(getenv("SGX_ZLS_PAD"), NULL, 0) : 0);
 }
 
 /* ZLSCTL (register 0x480), from iOS's depth capture (0x0015100c, a store)
@@ -1339,7 +1340,14 @@ zls_ctl(const struct sgx_frame_zls *zls)
       ctl |= 0x4002 | (zls->stencil ? 0x2000 : 0);
    if (e)
       ctl = strtoul(e, NULL, 0);
-   return (ctl & ~(0x7fu << 4)) | (DIV_ROUND_UP(zls->w, 64) - 1) << 4;
+   if (zls->load && getenv("SGX_ZLS_LOAD_CTL"))
+      ctl = strtoul(getenv("SGX_ZLS_LOAD_CTL"), NULL, 0);
+   {
+      const char *v = getenv("SGX_ZLS_V");
+
+      return (ctl & ~(0x7fu << 4)) |
+             (v ? strtoul(v, NULL, 0) : DIV_ROUND_UP(zls->w, 64) - 1) << 4;
+   }
 }
 
 /* The render: the pack's TA command with the target's render target data
@@ -1421,6 +1429,21 @@ kick(struct sgx_frame *f, const struct sgx_frame_target *t, float depth,
       b[0x6c / 4] = zls ? zls_ctl(zls) : 0;
       b[0x70 / 4] = zls ? zls->bo->va - base : 0;
       b[0x74 / 4] = zls ? zls->bo->va - base : 0;
+      /* SGX_ZLS_W=off:value[,...]: words of the block set (finding the load) */
+      if (zls && (zls->load ? !getenv("SGX_ZLS_W_NOLOAD") : !getenv("SGX_ZLS_W_LOADONLY")) && getenv("SGX_ZLS_W")) {
+         char *e = getenv("SGX_ZLS_W");
+
+         while (*e) {
+            char *t;
+            unsigned o = strtoul(e, &t, 0);
+
+            if (*t != ':')
+               break;
+            b[o / 4] = strtoul(t + 1, &e, 0);
+            if (*e == ',')
+               e++;
+         }
+      }
       if (zls)
          hs[n++] = zls->bo->handle;
    }
@@ -1477,7 +1500,8 @@ kick(struct sgx_frame *f, const struct sgx_frame_target *t, float depth,
       for (unsigned i = 0; i < 0x160 / 4; i++)
          fprintf(stderr, "%s%03x:%08x", i % 8 ? " " : "\nsgx: blk ", 4 * i,
                  ((uint32_t *)(blk - 0x80))[i]);
-      fprintf(stderr, "\n");
+      fprintf(stderr, "\nsgx: target 0x%08x zls 0x%08x\n", (unsigned)to.va,
+              zls ? (unsigned)zls->bo->va : 0);
    }
    memcpy(hs + n, handles, nhandles * sizeof(uint32_t));
    n += nhandles;
