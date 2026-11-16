@@ -23,7 +23,7 @@
  *
  *   - the microkernel has written the command's completion value (it does
  *     when the TA is done, into the scratch buffer at SGX_SCRATCH_RENDER);
- *   - it has cleared the render details' word at +0x24, which it sets to
+ *   - it has cleared the render details' word at +0x24 (+0x1c on the SGX554), which it sets to
  *     the 3D register block's address when the TA starts and clears when
  *     the 3D pass ends (found for sgx2d's frame fence, p105-gpu.md M6).
  *
@@ -648,7 +648,8 @@ static enum hrtimer_restart sgx_poll(struct hrtimer *timer)
 	if (job) {
 		if (!job->ta_done && READ_ONCE(*done) == job->seq)
 			job->ta_done = true;
-		if (job->ta_done && !READ_ONCE(job->details[0x24 / 4])) {
+		if (job->ta_done &&
+		    !READ_ONCE(job->details[(sdrm->sgx->model == 554 ? 0x1c : 0x24) / 4])) {
 			fence = job->hw_fence;
 			job->hw_fence = NULL;
 			sdrm->active = NULL;
@@ -797,6 +798,9 @@ static enum drm_gpu_sched_stat sgx_job_timedout(struct drm_sched_job *sched_job)
 	drm_err(&sdrm->drm, "render %u not done after %u ms (TA %s)\n", job->seq,
 		render_timeout_ms, job->ta_done ? "done" : "not done");
 	apple_sgx_report(sdrm->sgx, "render timed out");
+	if (job->details)
+		drm_err(&sdrm->drm, "details: %*ph | %*ph | %*ph\n", 32, job->details,
+			32, (u8 *)job->details + 32, 32, (u8 *)job->details + 0x80);
 	drm_sched_increase_karma(sched_job);
 	atomic_inc(&sdrm->timed_out);
 	ret = apple_sgx_restart(sdrm->sgx);
