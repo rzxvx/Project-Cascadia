@@ -193,3 +193,29 @@ image (works with the running kernel); `apple_sgx_hw.c` `apple_sgx_render_queue`
 the 554 offsets and `apple_sgx_render_waiting` looks at details `+0x1c` for the 554
 (**driver change not yet built or booted**; `+0x9c` and the `+0x1c` fence are by analogy
 with the mini).  `tools/iosgpu/rtemu554.py` also reports what stage 2 changes in buffers.
+
+### SGX554 replay: kernel check, clear, depth (2026-11-16, evening)
+
+- **Driver offsets verified on hardware.**  The kernel built with the 554 details offsets
+  (context at details `+0x18`/`+0x9c`) boots, and `rkick` renders the triangle
+  without any pre-patched image (replayed 4 times, same pixels, no fault).  The fence
+  at details `+0x1c` (instead of the mini's `+0x24`) is still unconfirmed.
+- **Clear-only frame** (`gt_r_clear.bin`, profile `clear` in `rgen554.py`) renders: the
+  output becomes uniformly `ff330000`.
+- **New iOS captures on the iPad 4** (`gltrace depth|tmpl`, `logs/ios/ipad4/gt_d_on.bin`,
+  `gt_d_off`, `gt_t_vcolor`, `gt_t_tex`, `gt_t_texblend`).  Each has one render command
+  (`tools/sgx/r554/findrender.py DIR` extracts the 57-word payloads from the split dump).
+  The record table (`0x6c8000`-type region, entries of 0x114 bytes: `{idx, 0xa, gpu}`)
+  gives GPU addresses by index; the CPU region of each is found by content (VDM stream
+  `49xxxx0a 12022203 81c00003`, PDS buffer begins `00002000`, 3D PDS block `0000328x`,
+  code page `fa440700`).  Profile `depth554` is written from that.
+- **Depth replay does not run yet.**  The TA faults (read offset stays 0; BIF_FAULT
+  `0x9d409000` -> `0x1fff9000` once that page is mapped; later with all 16 USE code
+  bases pointed at our code page, a code fetch at base + `0x9000`).  Poking VDM `+0x1c`/`+0x70`
+  (`0x05800202`, `0x1a022201`) changes the fault address, so it follows the VDM's
+  PDS-state links.  Not yet understood; probably a buffer the draw reads that is not in the
+  window (the dump regions are only the CPU-visible ones), or a different code base than the
+  guess.  `poke.sh` (set words after the loads, report the fault) is the tool used.
+- **Quirk:** `map VA SZ` entries persist across `boot 0/1` and overlapping maps return
+  EEXIST (the later buffers then fault as unmapped): use fresh addresses (`--codebase`)
+  or reboot between profiles with different windows.
