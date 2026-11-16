@@ -398,7 +398,10 @@ sgx_resource_texture(struct sgx_screen *screen, struct sgx_resource *res,
        * t04, 0x4c020002 -- 5 twiddled of any size, 6 strided: GXM's
        * SceGxmTextureType), the format in 28:24, the size: log2 w in 19:16
        * and log2 h in 3:0, or w - 1 in 23:12 and h - 1 in 11:0 */
-      if (cube || (util_is_power_of_two_nonzero(p->width0) &&
+      /* (the SGX554's GL driver gives a texture of one level its size in full,
+       * 0x0c003003 for 4 x 4: the log2 form is the SGX543's) */
+      if (cube || ((screen->dev.model != 554 || res->tw_levels > 1) &&
+                   util_is_power_of_two_nonzero(p->width0) &&
                    util_is_power_of_two_nonzero(p->height0)))
          words[1] = (cube ? 2u << 29 : 0) | 0x0c000000 |
                     util_logbase2(res->tw_w) << 16 | util_logbase2(res->tw_h);
