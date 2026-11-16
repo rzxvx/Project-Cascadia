@@ -78,6 +78,10 @@ textured(uint32_t *out, uint32_t doutu, uint32_t temps, uint32_t iterate, const 
 #define PHAS        0xfa44070000000000ull   /* a program's start, single phase */
 #define PHAS_NEXT   0xfa44000000000000ull   /* | the next phase's code index */
 
+#define DUMMY_LOAD_0 0x488b0281a00c0000ull
+#define DUMMY_LOAD_1 0xe9a30084a0000000ull
+#define DUMMY_LOAD_2 0xf920000000000000ull
+
 /* the PDS has loaded the state words into pa0..: the dummy load every
  * program that reads them starts with, the moves to o0.., out to the tiler */
 static const uint64_t state_2[] = {
@@ -109,7 +113,7 @@ static const uint64_t vertex[] = {
 #define VERTEX_PHASE2 6
 
 unsigned
-sgx_tmpl_program(enum sgx_tmpl_prog p, uint32_t at, uint64_t *code)
+sgx_tmpl_program(enum sgx_tmpl_prog p, uint32_t at, uint64_t *code, unsigned model)
 {
    static const struct { const uint64_t *code; unsigned n; } progs[SGX_TP_N] = {
 #define P(name, a) [name] = { a, sizeof(a) / sizeof(a[0]) }
@@ -120,10 +124,20 @@ sgx_tmpl_program(enum sgx_tmpl_prog p, uint32_t at, uint64_t *code)
 #undef P
    };
 
-   memcpy(code, progs[p].code, progs[p].n * 8);
+   unsigned n = progs[p].n, phase2 = VERTEX_PHASE2;
+
+   memcpy(code, progs[p].code, n * 8);
+   /* the SGX554's programs (its GL driver's, the iPad 4 captures) have no
+    * dummy load after the first PHAS */
+   if (model == 554 && n > 4 && code[1] == DUMMY_LOAD_0 && code[2] == DUMMY_LOAD_1 &&
+       code[3] == DUMMY_LOAD_2) {
+      memmove(&code[1], &code[4], (n - 4) * 8);
+      n -= 3;
+      phase2 -= 3;
+   }
    if (p == SGX_TP_VERTEX)
-      code[0] |= at + VERTEX_PHASE2;
-   return progs[p].n;
+      code[0] |= at + phase2;
+   return n;
 }
 
 uint32_t

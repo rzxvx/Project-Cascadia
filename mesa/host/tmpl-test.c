@@ -110,7 +110,7 @@ main(int argc, char **argv)
 
    for (unsigned p = 0; p < SGX_TP_N; p++) {
       uint64_t code[SGX_TMPL_PROG_MAX];
-      unsigned n = sgx_tmpl_program(p, (t.prog[p] - CODE_BASE) / 8, code);
+      unsigned n = sgx_tmpl_program(p, (t.prog[p] - CODE_BASE) / 8, code, 543);
       char name[32];
 
       snprintf(name, sizeof(name), "program %u", p);

@@ -57,7 +57,7 @@ struct sgx_tmpl {
 /* a program's instructions (len returned), for it at code index 'at' (its
  * address less the code base, / 8): the vertex program names its second
  * phase */
-unsigned sgx_tmpl_program(enum sgx_tmpl_prog p, uint32_t at, uint64_t *code);
+unsigned sgx_tmpl_program(enum sgx_tmpl_prog p, uint32_t at, uint64_t *code, unsigned model);
 
 /* the DOUTU word for code at va */
 uint32_t sgx_tmpl_doutu(const struct sgx_tmpl *t, uint32_t va);

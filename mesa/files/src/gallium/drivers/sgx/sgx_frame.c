@@ -73,7 +73,7 @@
 #define ITER_PROG_F32   0x30
 #define VERTEX_PROGS    0x40
 #define PROGS_SIZE      0x1e0
-#define EOT_SLOT        0x58
+#define EOT_SLOT        0x70
 #define MAX_EOT         256
 #define CODE_BO_SIZE    (PROGS_SIZE + MAX_EOT * EOT_SLOT)
 /* in the EXT window after the white texture's block: the iterated-colour
@@ -826,7 +826,7 @@ build_frame(struct sgx_frame *f, const char *dir)
       unsigned n;
 
       t.prog[p] = prog->va + p * BUILT_PROG;
-      n = sgx_tmpl_program(p, (t.prog[p] - dev->code_base) / 8, code);
+      n = sgx_tmpl_program(p, (t.prog[p] - dev->code_base) / 8, code, dev->model);
       memcpy(prog->map + p * BUILT_PROG, code, n * 8);
    }
    /* until a render says, the end of tile and the frame's pixel blocks do
@@ -1378,8 +1378,9 @@ kick(struct sgx_frame *f, const struct sgx_frame_target *t, float depth,
             return -ENOMEM;
          memcpy(b, blk, SGX_TMPL_BLOCK_SIZE);
          blk = b;
-         ((uint32_t *)blk)[0x98 / 4] = o->pds;
-         ((uint32_t *)blk)[0xfc / 4] = o->pds;
+         /* (the SGX554's words are later: sgx_tmpl_block3d) */
+         ((uint32_t *)blk)[(f->dev->model == 554 ? 0x9c : 0x98) / 4] = o->pds;
+         ((uint32_t *)blk)[(f->dev->model == 554 ? 0x110 : 0xfc) / 4] = o->pds;
       }
       sgx_rt_ta_cmd(&s->rt, s->va, blk_va, cmd);
       if (o) {
@@ -1494,8 +1495,8 @@ eot_program(struct sgx_frame *f, const struct sgx_eot *want)
       f->dev->model == 554 ? 0x00108000 : 0x00110000, want->va, want->stride / 4 / 2 - 1, 0, 0,
       (want->h - 1) << 12 | (want->w - 1),
    };
-   uint64_t prog[11];
-   unsigned i, slot;
+   uint64_t prog[14];
+   unsigned i, slot, n;
 
    for (i = 0; i < MIN2(f->neot, f->max_eot); i++)
       if (!memcmp(&f->eot[i], want, sizeof(*want))) {
@@ -1511,12 +1512,30 @@ eot_program(struct sgx_frame *f, const struct sgx_eot *want)
    f->eot[slot] = *want;
    f->eot_slot = slot;
 
-   prog[0] = USSE_PHAS;
-   memcpy(&prog[1], usse_dummy_load, sizeof(usse_dummy_load));
+   n = 0;
+   prog[n++] = USSE_PHAS;
+   if (f->dev->model != 554) {
+      memcpy(&prog[n], usse_dummy_load, sizeof(usse_dummy_load));
+      n += 3;
+   }
    for (i = 0; i < 6; i++)
-      prog[4 + i] = usse_limm_r(i, pbe[i]);
-   prog[10] = USSE_EMIT_PIXEL;
-   memcpy(f->code_map + PROGS_SIZE + slot * EOT_SLOT, prog, sizeof(prog));
+      prog[n++] = usse_limm_r(i, pbe[i]);
+   prog[n++] = USSE_EMIT_PIXEL;
+   if (f->dev->model == 554) {
+      /* the iPad 4's end-of-tile program goes on after the emit with two
+       * more phases (gt_r_tri: 0x80b... code at +0xa40): the second names
+       * the third's code index */
+      uint32_t at = f->code_va + PROGS_SIZE + slot * EOT_SLOT + (n + 3) * 8;
+
+      prog[n++] = 0xfa44000000000000ull | (at - f->dev->code_base) / 8;
+      prog[n++] = 0xfca0f1c200600000ull;
+      prog[n++] = 0xfca4000200400000ull;
+      prog[n++] = USSE_PHAS;
+      prog[n++] = 0x3880152183000000ull;
+      prog[n++] = USSE_EMIT_VERTEX;
+   }
+   assert(n <= ARRAY_SIZE(prog));
+   memcpy(f->code_map + PROGS_SIZE + slot * EOT_SLOT, prog, n * 8);
    return f->code_va + PROGS_SIZE + slot * EOT_SLOT;
 }
 
