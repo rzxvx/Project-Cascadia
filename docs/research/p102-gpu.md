@@ -169,3 +169,27 @@ Captured on the iPad 4 (`gltrace render`; `logs/ios/ipad4/gt_r_clear.bin`,
   EDM breakpoints; the context creation (the 554 kext's equivalent of the mini's
   `0x80bfc860`, not found: no strings, called from the GL driver side) leaving a field the
   microkernel loads a pointer from (`ctx+0x50`, `+0x2c/+0x30` links).
+
+### SGX554 render replay: the triangle renders (2026-11-16)
+
+**Root cause of the 3D pass not starting**: the render details entry (payload w55)
+is at details `+0x18` on the 554 (the 543's is `+0x20`), and its first word is the
+hardware render context.  The driver's `rkick` wrote the context at `+0x20/+0xa4`
+(543 offsets), so the microkernel loaded a zero context pointer at the 3D start and
+faulted at page 0 (BIF_FAULT `0x00000007`).  With the context at `+0x18` (and `+0x9c`,
+the 543's `+0xa4` shifted by 8) the 3D pass runs: no fault, TA_FINISHED handled, and
+the 64x64 render target at `0x980b8000` holds the iOS result (background `ff330000`,
+triangle `ff0080ff`; same colours as the mini's replay).
+
+How it was found: poisoning one zero word at a time with a distinct unmapped pointer
+(`FILL=addr=value`, `0x70000000 + off*0x1000`) and reading the new fault address
+shows which fields the microkernel dereferences (ctx `+0x2c/+0x30` = list links,
+3D block `+0x124` and details `+0x18` = pointers).  A zero details `+0x18` was the
+null dereference.  Also found: TA command `+0x1c` bit 0 (payload byte `0xd8`) makes
+the microkernel skip the faulting 3D path (no fault, no output).
+
+Done in tree: `tools/sgx/rgen554.py` puts the context at details `+0x18/+0x9c` in the
+image (works with the running kernel); `apple_sgx_hw.c` `apple_sgx_render_queue` writes
+the 554 offsets and `apple_sgx_render_waiting` looks at details `+0x1c` for the 554
+(**driver change not yet built or booted**; `+0x9c` and the `+0x1c` fence are by analogy
+with the mini).  `tools/iosgpu/rtemu554.py` also reports what stage 2 changes in buffers.

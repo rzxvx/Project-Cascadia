@@ -173,3 +173,12 @@ if len(sys.argv) > 5:
         print('  +%03x: %s' % (i * 4, ' '.join('%08x' % x for x in blk[i:i + 8])))
     open('rt_%dx%d_payload.bin' % (W, H), 'wb').write(struct.pack('<%dI' % len(np_), *np_))
     open('rt_%dx%d_blk3d.bin' % (W, H), 'wb').write(struct.pack('<%dI' % len(blk), *blk))
+    # buffers (and the fake kernel objects) as stage 2 left them: what the submit path wrote besides the 3D block
+    for i, b in enumerate(bufs):
+        data = bytes(mu.mem_read(b['cpu'], b['size']))
+        old = open('rt_%dx%d_b%d.bin' % (W, H, i), 'rb').read() if i < len(bufs) - 1 else b''
+        open('rt_%dx%d_b%d_s2.bin' % (W, H, i), 'wb').write(data)
+        diffs = [(k, struct.unpack('<I', old[k:k+4])[0], struct.unpack('<I', data[k:k+4])[0])
+                 for k in range(0, min(len(old), len(data)), 4) if old[k:k+4] != data[k:k+4]]
+        print('buf%d gpu %#x: %d words changed by stage 2' % (i, b['gpu'], len(diffs)))
+        for k, a, c in diffs[:24]: print('   +%#x: %08x -> %08x' % (k, a, c))

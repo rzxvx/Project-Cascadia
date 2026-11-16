@@ -1648,8 +1648,17 @@ int apple_sgx_render_queue(struct apple_sgx *sgx, const u32 *src, u32 len, u32 p
 	cmd[0x64 / 4] |= 1;
 	cmd[0x68 / 4] = done_va;
 	cmd[0x6c / 4] = seq;
-	details[0x20 / 4] = cva;
-	details[0xa4 / 4] = cva;
+	if (sgx->model == 554) {
+		/* The 554's details entry (payload w55) is at +0x18, not +0x20:
+		 * the entry's first word is the hardware render context, the
+		 * microkernel dereferences it at the 3D start (a zero there
+		 * is the BIF fault at page 0). */
+		details[0x18 / 4] = cva;
+		details[0x9c / 4] = cva;
+	} else {
+		details[0x20 / 4] = cva;
+		details[0xa4 / 4] = cva;
+	}
 	ctx[6] = pb;
 	wmb();
 	WRITE_ONCE(ctl[0], (wo + size) & (SGX_TQ_CCB_SIZE - 1));
@@ -1668,7 +1677,8 @@ int apple_sgx_render_queue(struct apple_sgx *sgx, const u32 *src, u32 len, u32 p
  * it (the render details' +0x24, set when the TA starts, is 0). */
 bool apple_sgx_render_waiting(struct apple_sgx *sgx, u32 at, const u32 *details)
 {
-	return READ_ONCE(sgx->buf[B_R_CTL].cpu[1]) == at && !READ_ONCE(details[0x24 / 4]);
+	return READ_ONCE(sgx->buf[B_R_CTL].cpu[1]) == at &&
+	       !READ_ONCE(details[(sgx->model == 554 ? 0x1c : 0x24) / 4]);
 }
 
 /* TA again for the render queue.  Now and then the microkernel takes the
@@ -2176,6 +2186,23 @@ static void sgx_fbcon_hook(struct apple_sgx *sgx)
 	dev_info(sgx->dev, "fbcon: fills and copies on the GPU\n");
 }
 
+/* Back to the CPU's fills and copies (A/B measurements). */
+static void sgx_fbcon_unhook(struct apple_sgx *sgx)
+{
+	struct fb_info *info = registered_fb[0];
+
+	if (!sgx->fb_hooked || !info)
+		return;
+	console_lock();
+	info->fbops = sgx_fbcon_cpu;
+	info->flags &= ~(FBINFO_HWACCEL_COPYAREA | FBINFO_HWACCEL_FILLRECT);
+	if (vc_cons[fg_console].d)
+		redraw_screen(vc_cons[fg_console].d, 0);
+	console_unlock();
+	sgx->fb_hooked = false;
+	dev_info(sgx->dev, "fbcon: back on the CPU\n");
+}
+
 /* "bench N": N fills of 64x64 in the top-left corner, timed */
 static int sgx_fb_bench(struct apple_sgx *sgx, u32 n)
 {
@@ -2457,6 +2484,10 @@ static ssize_t sgx_cmd_write(struct file *file, const char __user *ubuf,
 		ret = sgx_fb_copy(sgx, arg, arg2, a[0], a[1], a[2], a[3]);
 	else if (!strcmp(word, "bench"))
 		ret = sgx_fb_bench(sgx, arg);
+	else if (!strcmp(word, "unfbcon")) {
+		sgx_fbcon_unhook(sgx);
+		ret = 0;
+	}
 	else if (!strcmp(word, "fbcon")) {
 		ret = sgx->boot_result == 1 ? 0 : -ENODEV;
 		if (!ret)

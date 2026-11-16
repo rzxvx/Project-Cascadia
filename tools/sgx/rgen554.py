@@ -40,6 +40,7 @@ import os, struct, sys
 
 TA_BASE = 0x87800000
 RT_VA, PB_VA, CMD_VA = 0x87900000, 0x88000000, 0x87b00000
+R_CTX_VA = 0x80053000    # the driver's render context (buffer 'r ctx')
 # the parameter buffer: descriptor, page table (+0x10000), then blocks of a
 # header page and data pages (offset, bytes) -- iOS grows PB0 up to 8 MiB;
 # too small a buffer forces partial renders mid-frame
@@ -101,6 +102,13 @@ def rt_image(rtdir):
         img[b['gpu'] - va:b['gpu'] - va + len(data)] = data
     blk = open(rt_name(rtdir, 'blk3d'), 'rb').read()
     img[blk_va - va:blk_va - va + len(blk)] = blk
+    # The render details' entry (payload w55 = details + 0x18) starts with the
+    # hardware render context; the microkernel dereferences it at the 3D start
+    # (a zero there is a BIF fault at page 0 and the 3D pass never runs).  The
+    # driver's rkick writes it at +0x20 (the 543's entry), so put it here.
+    det = words(open(rt_name(rtdir, 'payload'), 'rb').read())[54 - 2] - va
+    for off in (0x18, 0x9c):
+        img[det + off:det + off + 4] = struct.pack('<I', R_CTX_VA)
     return img
 
 # Per capture: the GL buffers' window (GPU base, size), {GPU: CPU region},
