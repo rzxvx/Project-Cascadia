@@ -557,6 +557,19 @@ sgx_buffer_bo(struct sgx_context *ctx, struct sgx_resource *res, uint32_t read_l
    struct sgx_bo *bo;
    uint32_t lo, hi;
 
+   /* The SGX554: a buffer written while the gathered draws read its old
+    * copy (the copy kept for them, below) leaves the microkernel not taking
+    * the render's TA command -- glvtx's "a buffer written again between
+    * draws", M38; a flush before the write does not (glFlush, glFinish).
+    * So the draws go first. */
+   if (screen->dev.model == 554 && !getenv("SGX_NO_BUFFER_FLUSH")) {
+      simple_mtx_lock(&res->dirty_lock);
+      bo = res->bo;
+      lo = bo && res->dirty_lo < res->dirty_hi && res->dirty_sync && sgx_batch_reads(ctx, bo);
+      simple_mtx_unlock(&res->dirty_lock);
+      if (lo)
+         sgx_batch_flush(ctx);
+   }
    simple_mtx_lock(&res->dirty_lock);
    /* mapped while it is drawn from: what the draw reads, as it is (glthread
     * writes its uploads on and on, before the draws that read them) */

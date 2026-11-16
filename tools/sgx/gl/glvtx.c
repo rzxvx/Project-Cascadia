@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define W 128
 #define H 128
@@ -362,7 +363,17 @@ int main(void)
 				for (int j = 0; j < 4; j++)
 					v[k][2 + j] = c[j] / 255.0f;
 			}
-			if (!round)
+			/* GLVTX_S4=data: glBufferData every time; finish: glFinish before the write;
+			 * draws: no draw in the first round (finding the wedge) */
+			if (round && getenv("GLVTX_S4") && !strcmp(getenv("GLVTX_S4"), "finish"))
+				glFinish();
+			if (round && getenv("GLVTX_S4") && !strcmp(getenv("GLVTX_S4"), "flush"))
+				glFlush();
+			if (round && getenv("GLVTX_S4") && !strcmp(getenv("GLVTX_S4"), "sleep")) {
+				glFlush();
+				usleep(300000);
+			}
+			if (!round || (getenv("GLVTX_S4") && !strcmp(getenv("GLVTX_S4"), "data")))
 				glBufferData(GL_ARRAY_BUFFER, sizeof(v), v, GL_DYNAMIC_DRAW);
 			else
 				glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(v), v);

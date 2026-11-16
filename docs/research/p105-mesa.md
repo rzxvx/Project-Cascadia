@@ -2545,3 +2545,17 @@ fault is logged.  The cases after the wedge read stale pixels, which can make a
 case look right (`GLVTX_LATE`'s "late bytes").  Not yet explained; the next
 step would be the microkernel's own state at the wedge (its PC through the
 core's debug registers).
+
+M38, later: a `glFlush` (or `glFinish`, or a sleep after it) before the second
+write of `glvtx`'s section 4 ends the wedge (`GLVTX_S4=flush|finish|sleep`);
+rewriting the buffer with `glBufferData` instead of `glBufferSubData` wedges
+the same.  So it is the copy kept for gathered draws that read the old
+content (`sgx_buffer_bo`: the old bo goes, a new one is filled) that the
+554's microkernel does not take, not the order of the writes.  Workaround
+for the 554 (`SGX_NO_BUFFER_FLUSH=1` turns it off): the gathered draws are
+rendered before such a write.  `glvtx` 12 of 12.  Cost: a render per rewrite
+of a buffer a gathered draw reads (SDL's streaming does it a draw); the cause
+is still open.  Not the render count: `glpipe` (renders kicked with
+`glFlush`, no read back) is right at 3, 10 and 30 in flight.
+The EVENT_STATUS `0x24142600` of the wedge is the value after any healthy
+render (read after `gltri`), so it says nothing.
