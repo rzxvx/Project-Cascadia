@@ -2559,3 +2559,20 @@ is still open.  Not the render count: `glpipe` (renders kicked with
 `glFlush`, no read back) is right at 3, 10 and 30 in flight.
 The EVENT_STATUS `0x24142600` of the wedge is the value after any healthy
 render (read after `gltri`), so it says nothing.
+
+### M39: the SGX554 and the faults at addresses that are no address (open)
+
+Three failures so far show the same kind of fault: a render that draws right
+(or nearly) but is never done, core0 BIF_INT_STAT `0x000d0400` or
+`0x00090400` (a page directory entry missing) and a BIF_FAULT whose address is
+no address anyone gave it, flags 7: `0xaf000007` (depth read by a second
+render, M37), `0x4dfb8007` (glvary, 1 varying, once in a run), `0x00000007`
+(the earlier null context).  A fault like that is the microkernel following a
+pointer out of a structure that holds something else -- the render details,
+the context or the render target data.
+`glvary`'s "whole numbers through a varying" and "a uniform bool's select,
+false" fail after such timeouts in the same process (the select program drawn
+alone, `glsel`, is right for n = 0 and 1; the first program after the
+timeouts comes out as the one before it: 173 is the div case's colour).
+`SGX_RT_REFILL=1` (the render target data filled again before each render)
+changes nothing.  Tools: `glsel`, `glpipe`, `GLVARY_MAXV`, `GLVARY_SWAP`.

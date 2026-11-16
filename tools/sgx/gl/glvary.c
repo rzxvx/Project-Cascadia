@@ -305,7 +305,7 @@ main(int argc, char **argv)
 	glEnableVertexAttribArray(0);
 	glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, pos);
 
-	for (int n = 1; n <= 8; n++) {
+	for (int n = 1; n <= (getenv("GLVARY_MAXV") ? atoi(getenv("GLVARY_MAXV")) : 8); n++) {
 		varyings(n, 0);
 		if (n > 1)
 			varyings(n, n - 1);
@@ -376,7 +376,10 @@ main(int argc, char **argv)
 	}
 
 	/* a select on a uniform bool (dEQP's loops' select_iteration_count) */
-	for (int t = 0; t < 2; t++) {
+	if (getenv("GLVARY_NOATTR5"))
+		glDisableVertexAttribArray(5);
+	for (int t0 = 0; t0 < 2; t0++) {
+		int t = getenv("GLVARY_SWAP") ? 1 - t0 : t0;
 		GLuint p = program("attribute vec4 a_position;\n"
 		                   "void main() { gl_Position = a_position; }\n",
 		                   "precision mediump float; uniform bool u_t;\n"

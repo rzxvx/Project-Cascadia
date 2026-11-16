@@ -1242,6 +1242,21 @@ rt_set(struct sgx_frame *f, unsigned w, unsigned h)
 
       if (t->bo && t->rt.w == w && t->rt.h == h) {
          t->used = ++f->rt_clock;
+         /* SGX_RT_REFILL=1: the buffers as new, once the renders that use
+          * them are done (the microkernel leaves state in them: the faults at
+          * addresses that are no address -- M39) */
+         if (getenv("SGX_RT_REFILL") && blk && t->bo->map) {
+            uint32_t base = t->va[0];
+
+            if (t->fence)
+               sgx_fence_wait(t->fence, OS_TIMEOUT_INFINITE);
+            memset(t->bo->map, 0, t->blk_va - base);
+            sgx_rt_fill(&t->rt, t->va, (uint32_t *)(t->bo->map + (t->va[SGX_RT_DETAILS] - base)),
+                        (uint32_t *)(t->bo->map + (t->va[SGX_RT_STATE] - base)));
+            memset(t->bo->map + (t->blk_va - base), 0, BLOCK_SIZE);
+            memcpy(t->bo->map + (t->blk_va - base), blk, f->built ? SGX_TMPL_BLOCK_SIZE : BLOCK_SIZE);
+            sgx_rt_block3d(&t->rt, t->va, (uint32_t *)(t->bo->map + (t->blk_va - base)));
+         }
          return t;
       }
       if (!s || (s->bo && (!t->bo || t->used < s->used)))
