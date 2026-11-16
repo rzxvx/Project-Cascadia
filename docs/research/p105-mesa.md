@@ -2453,3 +2453,29 @@ Device results (fresh GPU boot each): gltri 11/11, glblend 14/14, glsize
 wrong (44 ms). Failing: textures (gltex, glwrap, glmip: the texture state / PDS
 texture fetch), uniform arrays and loops (glldr, glfs, glflow), glvary's 7-8
 varyings, glvtx cases; some time out and restart the microkernel.
+
+### M36: textures, and the persistent image
+
+- Mesa, its three runtime libraries (libdrm, wayland-libs-client, libstdc++ in
+  scripts/add-base-packages.sh) and the 554's event program are in the image:
+  `./cascadia mesa` leaves a stripped tree in build/mesa/image (16 MB), `./cascadia
+  build` copies it in and cuts the event program from logs/ios/ipad4/gt_r_tri.bin
+  (scripts/extract-sgx554-event.py, not committed). After a reboot `sgx-gl gltri`
+  works with nothing installed (checked: 11/11 on a fresh boot).
+- Texture state on the SGX554 (iPad 4 captures: the background and the quad's
+  texture in the 3D PDS block; mip layout from the glGenerateMipmap transfers, the
+  same 0x4000, 0x5000, 0x5400... chain as the mini): word 1 gives the size in full,
+  type | 0x0c000000 | (w - 1) << 12 | (h - 1), for every texture (type 2 for a cube
+  map, 5 for a size that is not a power of two); word 0 has bit 26 set, word 3 is
+  0x2000. The mini's log2 form draws nothing on the 554; without bit 26 and
+  0x2000 a mipmapped texture faults and a cube map reads nothing.
+- Scoreboard on the iPad 4 (fresh GPU boot for each test): gltri 11/11, glblend
+  14/14, glsize 15/15, glcull 21/21, gltex 14/14, glwrap 9/9, gldiscard 6/6, glmip
+  15/17 (cube map levels, a 6 x 6 cube), glvary 37/39, glfs 37/40, gldepth 10/12,
+  glstencil 12/14, glvtx 8/12, glldr 6/15, glflow 2/10; glchurn and glseam draw
+  their programs' colours (3000/3000 for glseam).
+- Open: control flow (loops, if on uniforms: glflow, glfs loop_*), uniform arrays
+  indexed at run time (glldr), depth and stencil kept between two renders (the
+  second render's tiles the first did not draw in), byte indices from memory
+  and strips (glvtx: the microkernel stops taking TA after the render before
+  them, no fault), short colours, 64 draws a render.
