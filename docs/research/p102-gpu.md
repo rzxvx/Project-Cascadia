@@ -91,3 +91,48 @@ What the capture showed, against our driver (copied from the mini):
   pixels written per tile: 0x80 on the 554 (0x100 on the mini).  r1 = address, r2 = stride/2 - 1, r3 = 0, r4 = 0, r5 = (h-1)<<12 | (w-1) as before.
 - With r0 = 0x00108000 (driver: `emit[4]`, model 554) the 2D engine draws: `fill` and `copy` give exact rectangles (inside pixels right, pixels one outside
   untouched), 1024x768 fills work, 88 us per 64x64 fill.  With the mini's r0 on the 554 a job also finished (BIF_FAULT 0) but wrote nothing visible in the framebuffer.
+
+## SGX554 render path (3D) from an iOS capture (2026-11-16)
+
+Captured on the iPad 4 (`gltrace render`; `logs/ios/ipad4/gt_r_clear.bin`,
+`gt_r_tri.bin`, the same dump format as the mini's).  What is known:
+
+- **Render payload**: type 1, `0xe4` bytes = 57 words (the mini: 55).  The kernel
+  copies `0xdc` bytes from word 2 on.  Words 2 on the mini map to 4 here for the
+  later fields: 3D block w53 (mini w51), details base/entry w54/w55, TA regs
+  `0x204` = w39 (w38), `0x250` = w38 (w37), frame size w46/w47 (w44/w45), the
+  rest (w2 VDM, w4-w11, w12/13 PDS block, w18-20 background, w27-29 regions)
+  unchanged.
+- **Kernel-built data** (`tools/iosgpu/rtemu554.py`): the 554 kext's render
+  target init (`0x80b88cdc`, same signature and params as the mini's) and
+  per-submit 3D block builder (`0x80b87240`) run under unicorn with the mini's
+  stubs (alloc `0x80b8f558`, bzero `0x80b8f918`, memcpy `0x80b8f988`).  4 cores.
+- **TA command** (`0x80b8db00`): the mini's layout (TA regs from `+0xbc`, the
+  microkernel's TA kick reads them in the same order), 4 cores, `+0x14` =
+  `0x10000000` (mini `0x0c000000`), size `0x140`, `+0x50..58` = w53..55.
+- **GPU memory layout of the capture** (the record table has GPU addresses only;
+  mapped by content): PDS programs + vertices (idx 13, `0x980d3000`) = CPU
+  `0x6e5000`; 3D PDS block (idx 14, `0x980e4000`) = `0x900000`; indices
+  `0x980b1000` = `0x678000`; VDM stream (`0x90010000`) = `0x692000`; USE code page
+  = `0x6bb000` (emit program LIMMs at `+0xa48`: r0 = `0x08008000`, r1 = dest
+  `0x980b8000`).  GL vertex programs use USE code bases 3 and 7.
+- `tools/sgx/rgen554.py` + `tools/sgx/r554/*.sh` replay it.  **Result**: the TA
+  runs on all four cores (region headers written, PB descriptor updated, the
+  command consumed, completion written), no fault.  **The 3D pass never starts**:
+  core 0 raises BIF_INT_STAT `0x00090400`, BIF_FAULT page 0 (`0x00000007`); the
+  3D registers (`0x400`, `0x408`, `0xcac`) stay 0; no PIXELBE_END_RENDER.
+- Microkernel bisect (self-loop breakpoints with `bp.sh`, uk file offsets):
+  after the last TA the EDM reaches `0x5368` (command done), `0x6990`, `0x69d8`,
+  `0x6a88`, `0x6ac0`, but the stores patched in at `0x6ad8`/`0x6ae0` never run, so
+  the fault comes in `0x6ac0..0x6ad8` (`or x196, r0` with `i1 = sa4 + 0x17`, the
+  list-head write after the context is re-queued) or is raised by something
+  started before it.  `sa4` is 0 there (read by patching a store at `0x69a8`).
+  Not reached: `0x51a0`, `0x54e0`, `0x6b08`, `0x3eb0`/`0x3f50` (TA_FINISHED handler).
+- Without the "last TA" bit (`cmd+4` = `0x70/0x71`) the TA never finishes; flags
+  `0x73/0x7b/0x77/0x03/0x53` all fault the same way.  An empty VDM stream gives no
+  fault and no completion.
+- Not yet understood: what `x196` is (an indexed per-channel list head register
+  file or a memory access), and what the iOS kernel sets in the context/TA state
+  that makes the real flow differ.  Next: decode the context creation in the 554
+  kext (the 543's `0x80bfc860`) for fields beyond word 6, and the `0x5bc8` entry
+  (sets `sa4` from `r2`).
