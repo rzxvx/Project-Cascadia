@@ -443,6 +443,12 @@ static unsigned int mmu_inval_cc = SGX_CC_INVAL_BIF_PT | SGX_CC_INVAL_BIF_PD |
 module_param(mmu_inval_cc, uint, 0644);
 MODULE_PARM_DESC(mmu_inval_cc, "SGXMKIF_CC_* sent with a render after the page tables changed (default 7)");
 
+/* SGXMKIF_CC_* sent with each transfer (debug: does the SGX554's system-level
+ * cache need flushing for the GPU's writes to reach memory?). */
+static unsigned int tq_cc;
+module_param(tq_cc, uint, 0644);
+MODULE_PARM_DESC(tq_cc, "SGXMKIF_CC_* sent with each transfer (default 0)");
+
 /* Unhandled interrupts in a row before the line is switched off. */
 #define SGX_IRQ_STORM			16
 
@@ -1313,6 +1319,20 @@ static int sgx_power_cmd(struct apple_sgx *sgx, u32 powercmd)
 #define SGX_TQ_CMD_SIZE			0x140
 #define SGX_TQ_CCB_SIZE			0x10000
 
+/* Where the kernel's words sit in a transfer command.  The SGX554's has 12
+ * more bytes of register words before them (kext 0x80b8e27c; measured: the
+ * microkernel takes its size from +0xac, completes through the pair at
+ * +0xb8/+0xbc, and its dependency count is at +0xc0), and the tail is at
+ * +0x118. */
+struct sgx_tq_layout { u16 size, flags, done, tail; };
+static const struct sgx_tq_layout tq543 = { 0xa0, 0xa4, 0xac, 0x108 };
+static const struct sgx_tq_layout tq554 = { 0xac, 0xb0, 0xb8, 0x118 };
+
+static const struct sgx_tq_layout *sgx_tq(const struct apple_sgx *sgx)
+{
+	return sgx->model == 554 ? &tq554 : &tq543;
+}
+
 /* A TA command: 0x120 bytes for this SGX (rgen.py's CMD_SIZE); the render
  * node takes up to SGX_R_CMD_MAX (apple_sgx_drm.h's APPLE_SGX_TA_CMD_*). */
 #define SGX_R_CMD_MIN			0x11c
@@ -1333,18 +1353,18 @@ static int sgx_tq_cmd(struct apple_sgx *sgx, u32 flags, u32 val)
 
 	cmd = sgx->buf[B_TQ_CCB].cpu + wo / 4;
 	memset(cmd, 0, SGX_TQ_CMD_SIZE);
-	cmd[0xa0 / 4] = SGX_TQ_CMD_SIZE;
-	cmd[0xa4 / 4] = flags;
-	cmd[0xac / 4] = sva;
-	cmd[0xb0 / 4] = val;
-	cmd[0x108 / 4] = 0x01800000;
+	cmd[sgx_tq(sgx)->size / 4] = SGX_TQ_CMD_SIZE;
+	cmd[sgx_tq(sgx)->flags / 4] = flags;
+	cmd[sgx_tq(sgx)->done / 4] = sva;
+	cmd[sgx_tq(sgx)->done / 4 + 1] = val;
+	cmd[sgx_tq(sgx)->tail / 4] = 0x01800000;
 	WRITE_ONCE(scratch[0], 0);
 	wmb();
 	WRITE_ONCE(ctl[0], wo + SGX_TQ_CMD_SIZE);
 	WRITE_ONCE(ctx[0], 1);
 	wmb();
 
-	ret = sgx_send_cmd(sgx, SGX_CMD_TRANSFER, 0, 0, sgx->buf[B_TQ_CTX].va);
+	ret = sgx_send_cmd(sgx, SGX_CMD_TRANSFER, tq_cc, 0, sgx->buf[B_TQ_CTX].va);
 	if (ret)
 		return ret;
 	ret = read_poll_timeout(READ_ONCE, got, got == val, 10, 500000, false,
@@ -1552,7 +1572,7 @@ static int sgx_tq_kick(struct apple_sgx *sgx)
 	WRITE_ONCE(ctl[0], wo + SGX_TQ_CMD_SIZE);
 	WRITE_ONCE(ctx[0], 1);
 	wmb();
-	ret = sgx_send_cmd(sgx, SGX_CMD_TRANSFER, 0, 0, sgx->buf[B_TQ_CTX].va);
+	ret = sgx_send_cmd(sgx, SGX_CMD_TRANSFER, tq_cc, 0, sgx->buf[B_TQ_CTX].va);
 	if (ret)
 		return ret;
 	ret = read_poll_timeout(READ_ONCE, got, got, 10, 500000, false, scratch[0]);
@@ -1958,17 +1978,17 @@ static int __sgx_blt_run(struct apple_sgx *sgx, const struct sgx_surf *src, u32 
 	c[0x2c / 4] = 0x4000;
 	c[0x34 / 4] = ((dst->w - 1) / 32) << 16 | (dst->h - 1) / 32;	/* region box */
 	c[0x38 / 4] = 0x80;
-	c[0xa0 / 4] = size;
-	c[0xac / 4] = sgx->buf[B_SCRATCH].va;		/* completion */
-	c[0xb0 / 4] = seq;
-	c[0x108 / 4] = 0x01800000;
+	c[sgx_tq(sgx)->size / 4] = size;
+	c[sgx_tq(sgx)->done / 4] = sgx->buf[B_SCRATCH].va;	/* completion */
+	c[sgx_tq(sgx)->done / 4 + 1] = seq;
+	c[sgx_tq(sgx)->tail / 4] = 0x01800000;
 	WRITE_ONCE(scratch[0], 0);
 	wmb();
 	WRITE_ONCE(ctl[0], (wo + size) & (SGX_TQ_CCB_SIZE - 1));
 	WRITE_ONCE(ctx[0], 1);
 	wmb();
 	sgx->quiet = true;
-	ret = sgx_send_cmd(sgx, SGX_CMD_TRANSFER, 0, 0, sgx->buf[B_TQ_CTX].va);
+	ret = sgx_send_cmd(sgx, SGX_CMD_TRANSFER, tq_cc, 0, sgx->buf[B_TQ_CTX].va);
 	sgx->quiet = false;
 	if (ret)
 		return ret;

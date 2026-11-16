@@ -50,3 +50,18 @@ What differs from the SGX543 (all from IMGSGX554's loader 0x80b8ae58, setup 0x80
 
 Open: the 2D engine's job (a USSE2 program built for the 543's transfer queue) is not done on the 554 (lockups 1, BIF_FAULT 0): the queue contexts
 (tq/render CCB layouts) are still the 543's and are not decoded for the 554.
+
+## 2026-11-15 (night): the SGX554 transfer queue works, a draw does not (yet)
+
+The transfer command differs from the 543's by 12 more bytes of register words (kext 0x80b8e27c copies payload +0x54..+0x7b to +0x84..+0xab, and the
+per-core dependency pairs start at +0xc4): **size at +0xac, flags at +0xb0, completion {address, value} at +0xb8/+0xbc, dependency count at +0xc0 with
+pairs from +0xc4, tail word 0x01800000 at +0x118** (the 543's: +0xa0, +0xa4, +0xac/+0xb0, +0xb4/+0xb8, +0x108).  Found by experiment, not guessed: with
+the 543 layout the microkernel read the size from +0xac (it held the scratch address, so the CCB read offset became address & 0xffff = 0x5000, and
+the queue was stuck); with this layout `tq 0x20 N` (dummy transfer) completes twice in a row with tq write == read (0x140, 0x280) and no lockups.
+
+Not working: `fill` (a real 2D job, 90 us each for 64x64) completes, with BIF_FAULT 0, but no pixel changes in the framebuffer (compared 12 MB before and
+after a 1000x700 fill; only the console's own cursor differs).  Not the system-level cache: tq_cc (module parameter apple_sgx.tq_cc, SGXMKIF_CC_* sent
+with each transfer) 0, 4, 8 and 15 all draw nothing.  The likely cause is that this command is the 543's single-core form: the SGX554MP4 splits a
+render over four cores and the command has 12 bytes of extra register words (the +0x44..+0x83 block, 0x40 bytes against the 543's 0x34) which the
+2D engine leaves zero; what they are needs the kext's GL payload path (IMGSGX554 validateTransferCommand and its caller) decoded, or the kernel's
+render-target data run in the emulator as tools/sgx/mkpack.py does for the 543.  Not started.
