@@ -94,4 +94,14 @@ cc -O2 -Wall -I"$I/include" $(pkg-config --cflags libdrm) "$ROOT/tools/sgx/gl/gl
     -L"$I/lib" -lEGL -lGLESv2 -lgbm $(pkg-config --libs libdrm) -lm \
     -Wl,-rpath-link,"$I/lib" -Wl,-rpath,"$PREFIX/lib" -o "$I/bin/glkms"
 cp "$ROOT/mesa/sgx-gl" "$ROOT/mesa/frame-bisect" "$I/bin/"
-say "built: ${ID#$ROOT/}$PREFIX"
+# the tree for the device's image (./cascadia build puts it in): stripped, no
+# headers -- libgallium is 80 MB with its debug info, a few MB without
+IM=$B/image${ID#$B/install}
+rm -rf "$IM"
+mkdir -p "$IM$PREFIX" "$IM/usr/local/bin"
+cp -a "$I/lib" "$I/bin" "$IM$PREFIX/"
+rm -rf "$IM$PREFIX/lib/pkgconfig"
+find "$IM$PREFIX" -type f \( -name '*.so*' -o -path '*/bin/*' \) ! -name sgx-gl ! -name frame-bisect \
+    -exec strip --strip-unneeded {} + 2>/dev/null || true
+ln -s "$PREFIX/bin/sgx-gl" "$IM/usr/local/bin/sgx-gl"
+say "built: ${ID#$ROOT/}$PREFIX ($(du -sh "$IM$PREFIX" | cut -f1) stripped for the image: ${IM#$ROOT/})"

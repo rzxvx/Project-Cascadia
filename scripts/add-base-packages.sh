@@ -11,6 +11,8 @@
 #   fbkeyboard          the on-screen keyboard, the only keyboard there is
 #   font-dejavu         its font.  Only DejaVuSans.ttf is kept: the package is
 #                       10 MB of variants (apk add font-dejavu for the rest)
+#   libdrm, wayland-libs-client, libstdc++
+#                       what the GPU's Mesa (mesa/build.sh) links against
 #   bluez, dbus         Bluetooth (`bluetooth`): a keyboard is the other way to
 #                       type, and in a RAM boot the only one besides the glass.
 #                       Their install scripts are not run here, so what they
@@ -28,7 +30,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TREE="$ROOT/build/initramfs-root"
 
 bash "$ROOT/scripts/add-apk-packages.sh" \
-    nfs-utils busybox-static iw wpa_supplicant fbkeyboard font-dejavu bluez dbus
+    nfs-utils busybox-static iw wpa_supplicant fbkeyboard font-dejavu bluez dbus \
+    libdrm wayland-libs-client libstdc++
 find "$TREE/usr/share/fonts/dejavu" -type f ! -name DejaVuSans.ttf -delete
 grep -q '^messagebus:' "$TREE/etc/group" \
     || echo 'messagebus:x:101:messagebus' >> "$TREE/etc/group"

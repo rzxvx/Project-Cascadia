@@ -301,6 +301,23 @@ cmd_build() {
     else
         note "note: no GPU microkernel -- ./cascadia firmware extracts it from the IPSW"
     fi
+    # Mesa for the GPU, built by ./cascadia mesa (stripped, build/mesa/image) and
+    # the 3D pass's event program it loads (Apple's code, cut from a gltrace
+    # capture made on the iPad 4: scripts/extract-sgx554-event.py), so that
+    # `sgx-gl gltri` works after every boot.  libdrm, wayland-libs-client and
+    # libstdc++ come with the base packages.
+    if [ -d "$ROOT/build/mesa/image/usr/local/lib/sgx-mesa" ]; then
+        cp -a "$ROOT/build/mesa/image/." "$ROOT/build/initramfs-root/"
+        note "ok: Mesa ($(du -sh "$ROOT/build/mesa/image/usr/local/lib/sgx-mesa" | cut -f1), ./cascadia mesa)"
+        if [ "$BOARD" = p102ap ]; then
+            if python3 "$ROOT/scripts/extract-sgx554-event.py" "$ROOT/logs/ios/ipad4/gt_r_tri.bin" \
+                "$ROOT/build/initramfs-root/usr/local/lib/sgx2d" >/dev/null 2>&1; then
+                note "ok: SGX554 3D event program (logs/ios/ipad4/gt_r_tri.bin)"
+            else
+                note "note: no SGX554 event program -- Mesa cannot draw; make a gltrace render capture on the iPad 4"
+            fi
+        fi
+    fi
     # No RTC on this board: without a stamp it boots at the epoch and every TLS
     # handshake fails on notBefore.  Written before the kernel build so it lands
     # inside the embedded initramfs.
@@ -334,7 +351,9 @@ cmd_build() {
     if [ ! -x "$ROOT/build/initramfs-root/sbin/wpa_supplicant" ] \
         || [ ! -x "$ROOT/build/initramfs-root/usr/sbin/iw" ] \
         || [ ! -x "$ROOT/build/initramfs-root/usr/bin/fbkeyboard" ] \
-        || [ ! -x "$ROOT/build/initramfs-root/usr/lib/bluetooth/bluetoothd" ]; then
+        || [ ! -x "$ROOT/build/initramfs-root/usr/lib/bluetooth/bluetoothd" ] \
+        || [ ! -e "$ROOT/build/initramfs-root/usr/lib/libdrm.so.2" ] \
+        || [ ! -e "$ROOT/build/initramfs-root/usr/lib/libwayland-client.so.0" ]; then
         bash "$ROOT/scripts/add-base-packages.sh" >/dev/null \
             || fail "could not add the base packages (scripts/add-base-packages.sh)"
     fi
