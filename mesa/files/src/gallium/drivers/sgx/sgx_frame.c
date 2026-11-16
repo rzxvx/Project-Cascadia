@@ -72,6 +72,7 @@
 #define ITER_PROG       0x20
 #define ITER_PROG_F32   0x30
 #define VERTEX_PROGS    0x40
+static uint32_t vdm_bit16(const struct sgx_frame *f);
 #define PROGS_SIZE      0x1e0
 #define EOT_SLOT        0x70
 #define MAX_EOT         256
@@ -1521,19 +1522,6 @@ eot_program(struct sgx_frame *f, const struct sgx_eot *want)
    for (i = 0; i < 6; i++)
       prog[n++] = usse_limm_r(i, pbe[i]);
    prog[n++] = USSE_EMIT_PIXEL;
-   if (f->dev->model == 554) {
-      /* the iPad 4's end-of-tile program goes on after the emit with two
-       * more phases (gt_r_tri: 0x80b... code at +0xa40): the second names
-       * the third's code index */
-      uint32_t at = f->code_va + PROGS_SIZE + slot * EOT_SLOT + (n + 3) * 8;
-
-      prog[n++] = 0xfa44000000000000ull | (at - f->dev->code_base) / 8;
-      prog[n++] = 0xfca0f1c200600000ull;
-      prog[n++] = 0xfca4000200400000ull;
-      prog[n++] = USSE_PHAS;
-      prog[n++] = 0x3880152183000000ull;
-      prog[n++] = USSE_EMIT_VERTEX;
-   }
    assert(n <= ARRAY_SIZE(prog));
    memcpy(f->code_map + PROGS_SIZE + slot * EOT_SLOT, prog, n * 8);
    return f->code_va + PROGS_SIZE + slot * EOT_SLOT;
@@ -2010,7 +1998,7 @@ render(struct sgx_frame *f, struct sgx_resource *rt, const struct sgx_frame_layo
    }
 
    /* the draw: index count, the index buffer (0, 1, 2, ...) */
-   *v++ = vdm4(4, f->consts0); *v++ = 0x1000e102;
+   *v++ = vdm4(4, f->consts0); *v++ = 0x1000e102 | vdm_bit16(f);
    *v++ = vdm4(4, p0);         *v++ = 0x12022206;
    *v++ = 0x81c00000 | nverts; *v++ = f->idx; *v++ = 0x70000000; *v++ = 0x003fffff;
    *v++ = vdm4(l ? vdm_fetch_tag(l->nvaryings) : f->fetch_tag, fb); *v++ = fetch_word;
@@ -2208,6 +2196,13 @@ same_state(const struct sgx_frame_draw *a, const struct sgx_frame_draw *b)
    return sgx_frame_state_equal(&a->st, &b->st);
 }
 
+/* the SGX554's state loads in the VDM stream have bit 16 set (the iPad 4's captures) */
+static uint32_t
+vdm_bit16(const struct sgx_frame *f)
+{
+   return f->dev->model == 554 ? 0x10000 : 0;
+}
+
 int
 sgx_frame_render(struct sgx_frame *f, const struct sgx_frame_target *t,
                  const struct sgx_frame_draw *draws, unsigned n, const uint32_t *handles,
@@ -2291,9 +2286,9 @@ sgx_frame_render(struct sgx_frame *f, const struct sgx_frame_target *t,
          }
          /* (the data rows in 31:27, as the state's PDS pointers have them) */
          *v++ = vdm4(4, ub_at);
-         *v++ = ub_rows << 27 | 0x0000e100 | DIV_ROUND_UP(d->vs->nuniforms, 4);
+         *v++ = ub_rows << 27 | 0x0000e100 | vdm_bit16(f) | DIV_ROUND_UP(d->vs->nuniforms, 4);
       } else {
-         *v++ = vdm4(4, f->consts0); *v++ = 0x1000e102;
+         *v++ = vdm4(4, f->consts0); *v++ = 0x1000e102 | vdm_bit16(f);
       }
       *v++ = vdm4(4, state_at + DRAW_PROG); *v++ = 0x12022206;
       *v++ = 0x81c00000 | count; *v++ = idx_va;

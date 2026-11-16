@@ -281,7 +281,7 @@ void
 sgx_tmpl_tail(const struct sgx_tmpl *t, uint32_t tail[5])
 {
    tail[0] = vdm4(4, t->state + 0x60);
-   tail[1] = 0x0800e100;
+   tail[1] = 0x0800e100 | (t->model == 554 ? 0x10000 : 0);
    tail[2] = vdm4(6, t->state);
    tail[3] = 0x1a022201;
    tail[4] = 0xc0000000;
