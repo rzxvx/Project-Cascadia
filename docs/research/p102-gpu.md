@@ -65,3 +65,22 @@ with each transfer) 0, 4, 8 and 15 all draw nothing.  The likely cause is that t
 render over four cores and the command has 12 bytes of extra register words (the +0x44..+0x83 block, 0x40 bytes against the 543's 0x34) which the
 2D engine leaves zero; what they are needs the kext's GL payload path (IMGSGX554 validateTransferCommand and its caller) decoded, or the kernel's
 render-target data run in the emulator as tools/sgx/mkpack.py does for the 543.  Not started.
+
+## 2026-11-15 (late): where the SGX554 2D draw stops
+
+Tools added to the driver (all debug): debugfs cmd `rd OFF [N]`, `wr OFF VAL`, `fillv VA W H STRIDE COLOR` (a fill anywhere in GPU memory),
+module parameters `apple_sgx.tq_cc` and `apple_sgx.blt_dbg` (fault injection: 1 quad pixel program, 2 region-header object pointer, 4 quad vertex PDS
+pointer, 8 background pixel program, 16 end-of-tile PDS -- each pointed at unmapped memory; the stage that faults was reached).
+
+Measured (fillv into the otherwise unused "r ccb" buffer, read back through debugfs mem):
+- A transfer runs on all four cores: after a fill every core bank has the command's words in ISP_RGN_BASE (0x408 = 0x6200), 0x4c4 (BG object), 0x4b8/0x4bc,
+  0x410 (region box), pixel PDS 0xa5c/0xa60/0xa64, BIF_3D_REQ_BASE 0xcac, and EVENT_STATUS bit 18 (PIXELBE_END_RENDER) is set on cores 0-3.
+- Reached: region header (dbg 2 faults at 0x80206020), the quad's pixel PDS and its USSE code fetch (dbg 1 faults at code 0x401117), the end-of-tile PDS
+  (dbg 16 faults, requestor PDS, 0x80166010), and the PBE writes the destination (an unmapped destination faults at dst+0x20).
+- Not faulting: the quad vertex PDS pointer (dbg 4) and the background pixel program (dbg 8) -- consistent with the quad hiding the background.
+- Result: the whole 32x32 destination is overwritten with ZEROS whatever the fill colour (0xffffffff, 0x01020304, 0x80808080, a pattern pre-written to the
+  buffer is gone).  So the PBE emits a tile and the quad's pixel program is fetched, but the colour never reaches the tile.  The system-level cache is not
+  the cause (tq_cc, and MASTER_SLC_CTRL_BYPASS 0x07ffffff / 0x0400ffff / 0x04001e7f changed nothing).
+- Not checked: that the USSE fill program really executes and what the end-of-tile emit reads (the instruction words are the 543's, from an iOS capture).
+  What would settle it is a real transfer captured on the iPad 4 under iOS 8.4.1 (tools/iosgpu, gltrace) -- the payload words, the region header and the
+  pixel/emit programs the SGX554's GL driver uses -- not more guessing.

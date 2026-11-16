@@ -443,6 +443,13 @@ static unsigned int mmu_inval_cc = SGX_CC_INVAL_BIF_PT | SGX_CC_INVAL_BIF_PD |
 module_param(mmu_inval_cc, uint, 0644);
 MODULE_PARM_DESC(mmu_inval_cc, "SGXMKIF_CC_* sent with a render after the page tables changed (default 7)");
 
+/* Debug, fault injection: 1 = the quad's pixel program at an unmapped address,
+ * 2 = the region header's object pointer outside the parameter page, 4 = the
+ * quad's vertex PDS pointer, 8 = the background's pixel program, 16 = the
+ * end-of-tile PDS; which stage faults says how far a transfer gets. */
+static unsigned int blt_dbg;
+module_param(blt_dbg, uint, 0644);
+
 /* SGXMKIF_CC_* sent with each transfer (debug: does the SGX554's system-level
  * cache need flushing for the GPU's writes to reach memory?). */
 static unsigned int tq_cc;
@@ -1927,7 +1934,8 @@ static int __sgx_blt_run(struct apple_sgx *sgx, const struct sgx_surf *src, u32 
 		u32 *o = &blk[(0x100 + 0x60 * i) / 4];
 
 		o[0] = 0xaf000000;
-		o[8] = blt_doutu(i && !src ? SGX_BLT_PROG_FILL : SGX_BLT_PROG_COPY);
+		o[8] = blt_doutu((i && !src ? SGX_BLT_PROG_FILL : SGX_BLT_PROG_COPY) +
+				 ((i && (blt_dbg & 1)) || (!i && (blt_dbg & 8)) ? 0x00400000 : 0));
 		o[9] = 0xa;
 		o[11] = 0xf800;
 		blt_tex(&o[12], i && src ? src : dst);
@@ -1948,7 +1956,7 @@ static int __sgx_blt_run(struct apple_sgx *sgx, const struct sgx_surf *src, u32 
 	bg[11] = blt_xy(0, 0);
 	bg[13] = blt_xy(0, 2 * dst->h);
 	bg[15] = blt_xy(2 * dst->w, 0);
-	q[0] = blt_pds_ptr(bva + 0x160, 0);
+	q[0] = blt_pds_ptr(bva + 0x160 + ((blt_dbg & 4) ? 0x100000 : 0), 0);
 	q[1] = 0x0801e000;
 	q[2] = blt_pds_ptr(bva + 0x180, 1);
 	q[6] = q[7] = q[8] = q[9] = 0x3f800000;
@@ -1962,7 +1970,7 @@ static int __sgx_blt_run(struct apple_sgx *sgx, const struct sgx_surf *src, u32 
 	q[16] = q[18] = q[20] = q[22] = 0x3f800000;
 	r[0] = 0x80000000;		/* last region */
 	r[1] = 0x46400f03;		/* both triangles of the quad */
-	r[2] = 0x0c000000 | SGX_BLT_QUAD_OFF >> 2 | 0xb;
+	r[2] = 0x0c000000 | (SGX_BLT_QUAD_OFF + ((blt_dbg & 2) ? 0x100000 : 0)) >> 2 | 0xb;
 	r[3] = 0xc0000000;		/* end of the stream */
 
 	/* the command, as iOS places it (0x80bfd364): 16-bit offsets, and the
@@ -1985,7 +1993,7 @@ static int __sgx_blt_run(struct apple_sgx *sgx, const struct sgx_surf *src, u32 
 	c[0x14 / 4] = 0x100;
 	c[0x18 / 4] = pva;				/* BIF_3D_REQ_BASE */
 	c[0x20 / 4] = 0x88;
-	c[0x24 / 4] = bva;				/* end-of-tile PDS */
+	c[0x24 / 4] = bva + ((blt_dbg & 16) ? 0x100000 : 0);	/* end-of-tile PDS */
 	c[0x28 / 4] = 5;
 	c[0x2c / 4] = 0x4000;
 	c[0x34 / 4] = ((dst->w - 1) / 32) << 16 | (dst->h - 1) / 32;	/* region box */
@@ -2410,6 +2418,23 @@ static ssize_t sgx_cmd_write(struct file *file, const char __user *ubuf,
 	    (!strcmp(word, "power") || !strcmp(word, "tq") || !strcmp(word, "tqkick") ||
 	     !strcmp(word, "rkick") || !strcmp(word, "map")))
 		ret = -EBUSY;	/* the render node has clients */
+	else if (!strcmp(word, "rd")) {
+		/* rd OFF [COUNT]: COUNT registers from OFF to the log (debug) */
+		u32 i, count = arg2 == 0x1234 ? 1 : min(arg2, 64u);
+
+		for (i = 0; i < count; i++)
+			dev_info(sgx->dev, "rd +0x%05x = 0x%08x\n", arg + 4 * i,
+				 sgx_read(sgx, arg + 4 * i));
+		ret = 0;
+	} else if (!strcmp(word, "fillv")) {
+		/* fillv VA W H STRIDE COLOR: a fill anywhere in GPU memory (debug) */
+		struct sgx_surf d = { .va = arg, .w = arg2, .h = a[0], .stride = a[1] };
+
+		ret = sgx_blt_run(sgx, NULL, a[2], &d);
+	} else if (!strcmp(word, "wr")) {
+		sgx_write(sgx, arg, arg2);
+		ret = 0;
+	}
 	else if (!strcmp(word, "hwperf"))
 		ret = sgx_send_cmd(sgx, SGX_CMD_HWPERF, 0, arg, 0);
 	else if (!strcmp(word, "power"))
