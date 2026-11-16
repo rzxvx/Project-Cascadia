@@ -275,6 +275,7 @@ struct rt_set {
    uint32_t va[SGX_RT_NBUF], blk_va;
    uint64_t used;
    struct sgx_fence *fence;     /* the last render that used it */
+   uint8_t *snap;               /* SGX_DEBUG=rt: the buffers as the last render's kick found them */
 };
 
 /* M27: a render's own memory -- its stream, the draws' state, uniforms,
@@ -1149,6 +1150,8 @@ drop_rt_sets(struct sgx_frame *f)
       sgx_fence_reference(&f->rts[i].fence, NULL);
       sgx_bo_destroy(f->rts[i].bo);
       f->rts[i].bo = NULL;
+      free(f->rts[i].snap);
+      f->rts[i].snap = NULL;
    }
 }
 
@@ -1526,6 +1529,12 @@ kick(struct sgx_frame *f, const struct sgx_frame_target *t, float depth,
       mesa_logi("sgx:   kick: PB 0x%08x, details 0x%08x (%s), 3D block 0x%08x, TA command "
                 "%u bytes, %u buffers", f->kick[0], cmd[0x54 / 4],
                 s ? "ours" : "the pack's", cmd[0x50 / 4], cmd[0], n);
+   if (s && s->bo && s->bo->map && getenv("SGX_DEBUG") && strstr(getenv("SGX_DEBUG"), "rt")) {
+      if (!s->snap)
+         s->snap = malloc(s->bo->size);
+      if (s->snap)
+         memcpy(s->snap, s->bo->map, s->bo->size);
+   }
    ret = sgx_submit(f->dev, cmd, f->kick[0], det_handle, det_offset, hs, n, done);
    if (!ret) {
       sgx_fence_reference(&f->last, done);
@@ -1908,6 +1917,25 @@ begin_render(struct sgx_frame *f, const struct sgx_frame_target *t, struct sgx_e
       f->timeouts = timeouts;
       if (f->last)
          sgx_fence_wait(f->last, 5ull * 1000 * 1000 * 1000);
+      /* SGX_DEBUG=rt: what the render left in the render target data that
+       * it was not given (the microkernel's own writes, M39) */
+      for (unsigned i = 0; i < MAX_RT_SETS; i++) {
+         struct rt_set *t = &f->rts[i];
+         unsigned shown = 0;
+
+         if (!t->bo || !t->snap || !t->bo->map)
+            continue;
+         for (unsigned k = 0; k < t->bo->size && shown < 80; k += 4) {
+            uint32_t was, now;
+
+            memcpy(&was, t->snap + k, 4);
+            memcpy(&now, t->bo->map + k, 4);
+            if (was != now) {
+               mesa_logi("sgx: rt set %u +0x%05x (0x%08x): %08x -> %08x", i, k, t->bo->va + k, was, now);
+               shown++;
+            }
+         }
+      }
       if (!load_images(f) || !put_ours(f))
          return -EFAULT;
       drop_rt_sets(f);
