@@ -1491,7 +1491,7 @@ branch(struct comp *c, unsigned pred)
    /* (pixels run together: taken when all of them take it -- bit 20,
     * Vita3K's all_inst; any_inst, bit 21, did the same with branches
     * that go alike, M33) */
-   emit(c, USSE_BR | (uint64_t)pred << 56 | (!c->vs && !c->divergent ? 1ull << 20 : 0));
+   emit(c, USSE_BR | (uint64_t)pred << 56 | (!c->vs && !c->divergent && sgx_compiler_model != 554 ? 1ull << 20 : 0));
    c->branches = true;
    return at;
 }
@@ -1884,16 +1884,12 @@ translate(struct comp *c, nir_shader *s)
       vs_prologue(c);
    index = 0;
    c->nloops = 0;
-   /* SGX_DIVERGENT=1: every branch the way a divergent one goes.  The SGX554
-    * has to: a program whose branches go alike for all pixels (PHAS mode 0,
-    * the branch with bit 20) ran its loops once whatever the count; with the
-    * pixels each on their own they count right (glint) */
-   if (sgx_compiler_model == 554 || getenv("SGX_DIVERGENT"))
-      c->divergent = true;
    walk(c, &impl->body, WALK_CODE, &index, NULL, 0);
    /* a program that branches: PHAS mode 1, as iOS's c04_loop_break has,
     * its pixels each on its own -- mode 0, the pixels together, when its
     * branches go alike for all of them (M33) */
+   /* the SGX554: the branch's bit 20 (all pixels alike) makes a loop run
+    * once whatever its count; without it the loops count right (glint) */
    if (c->branches)
       *util_dynarray_element(&c->code, uint64_t, 0) =
          !c->vs && !c->divergent ? USSE_PHAS : USSE_PHAS_BRANCHES;
