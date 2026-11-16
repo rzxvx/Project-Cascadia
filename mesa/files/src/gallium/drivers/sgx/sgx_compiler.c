@@ -1884,6 +1884,12 @@ translate(struct comp *c, nir_shader *s)
       vs_prologue(c);
    index = 0;
    c->nloops = 0;
+   /* SGX_DIVERGENT=1: every branch the way a divergent one goes.  The SGX554
+    * has to: a program whose branches go alike for all pixels (PHAS mode 0,
+    * the branch with bit 20) ran its loops once whatever the count; with the
+    * pixels each on their own they count right (glint) */
+   if (sgx_compiler_model == 554 || getenv("SGX_DIVERGENT"))
+      c->divergent = true;
    walk(c, &impl->body, WALK_CODE, &index, NULL, 0);
    /* a program that branches: PHAS mode 1, as iOS's c04_loop_break has,
     * its pixels each on its own -- mode 0, the pixels together, when its
@@ -1893,6 +1899,8 @@ translate(struct comp *c, nir_shader *s)
          !c->vs && !c->divergent ? USSE_PHAS : USSE_PHAS_BRANCHES;
    return !c->failed;
 }
+
+unsigned sgx_compiler_model;
 
 struct sgx_fs *
 sgx_compile_fs(const nir_shader *fs, const struct sgx_blend_key *blend, char *why,

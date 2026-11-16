@@ -19,6 +19,7 @@
 #include "util/u_memory.h"
 #include "util/u_screen.h"
 
+#include "sgx_compiler.h"
 #include "sgx_context.h"
 #include "sgx_frame.h"
 #include "sgx_resource.h"
@@ -277,6 +278,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config, struct render
    pack = getenv("SGX_PACK");
    screen->frame = sgx_frame_create(&screen->dev, pack ? pack : "/usr/local/lib/sgx2d");
 
+   sgx_compiler_model = screen->dev.model;
    mesa_logi("sgx: SGX%uMP%u rev %u.%u.%u, %s", screen->dev.model, screen->dev.num_cores,
              (screen->dev.core_rev >> 16) & 0xff, (screen->dev.core_rev >> 8) & 0xff,
              screen->dev.core_rev & 0xff,

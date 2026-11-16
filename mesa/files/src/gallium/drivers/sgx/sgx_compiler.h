@@ -113,4 +113,7 @@ struct sgx_fs *sgx_compile_fs(const struct nir_shader *fs, const struct sgx_blen
                               char *why, unsigned why_size);
 void sgx_fs_destroy(struct sgx_fs *fs);
 
+/* the GPU the programs are for: 543 (the default) or 554 */
+extern unsigned sgx_compiler_model;
+
 #endif
