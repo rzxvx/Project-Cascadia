@@ -118,6 +118,13 @@ PROFILES = {
     # content: PDS programs + vertices (idx 13, 0x10000) 0x6e5000 (the
     # triangle's floats are at +0x270), 3D PDS block (idx 14) 0x900000, index
     # buffer 0x678000; VDM stream (idx 15, 0x90010000) 0x692000; USE code 0x6bb000
+    # logs/ios/ipad4/gt_r_clear.bin: a clear-only frame (no vertices).  By the
+    # same content rules: PDS programs (idx 13) 0x64d000, 3D PDS block 0x65d000,
+    # VDM stream (0x9000d000 on iOS) 0x66d000, USE code 0x673000 (same emit
+    # program, output 0x980b8000); the output 0x980b8000 lies in the tri window (0x980b1000), which the driver keeps mapped (maps persist), so it is not mapped twice.
+    'clear': dict(gl=(0x98063000, 0x4e000),
+                  bufs={0x98063000: 0x64d000, 0x9809d000: 0x65d000},
+                  code=0x673000, vdm=0x66d000),
     'tri': dict(gl=(0x980b1000, 0x43000),
                 bufs={0x980b1000: 0x678000, 0x980d3000: 0x6e5000,
                       0x980e4000: 0x900000},
