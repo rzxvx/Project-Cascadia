@@ -398,17 +398,27 @@ sgx_resource_texture(struct sgx_screen *screen, struct sgx_resource *res,
        * t04, 0x4c020002 -- 5 twiddled of any size, 6 strided: GXM's
        * SceGxmTextureType), the format in 28:24, the size: log2 w in 19:16
        * and log2 h in 3:0, or w - 1 in 23:12 and h - 1 in 11:0 */
-      /* (the SGX554's GL driver gives a texture of one level its size in full,
-       * 0x0c003003 for 4 x 4: the log2 form is the SGX543's) */
-      if (cube || ((screen->dev.model != 554 || res->tw_levels > 1) &&
-                   util_is_power_of_two_nonzero(p->width0) &&
-                   util_is_power_of_two_nonzero(p->height0)))
+      /* (the SGX554's GL driver gives every texture its size in full, 0x0c003003
+       * for 4 x 4, a cube map 0x4c003003 too: the log2 form is the SGX543's) */
+      if (screen->dev.model == 554)
+         words[1] = (cube ? 2u << 29 : util_is_power_of_two_nonzero(p->width0) &&
+                     util_is_power_of_two_nonzero(p->height0) ? 0 : 5u << 29) |
+                    0x0c000000 | (p->width0 - 1) << 12 | (p->height0 - 1);
+      else if (cube || (util_is_power_of_two_nonzero(p->width0) &&
+                        util_is_power_of_two_nonzero(p->height0)))
          words[1] = (cube ? 2u << 29 : 0) | 0x0c000000 |
                     util_logbase2(res->tw_w) << 16 | util_logbase2(res->tw_h);
       else
          words[1] = 5u << 29 | 0x0c000000 | (p->width0 - 1) << 12 | (p->height0 - 1);
       words[2] = res->tw->va;
       words[3] = 0;
+      if (screen->dev.model == 554) {
+         /* the iPad 4's GL driver sets bit 26 of word 0 and 0x2000 in word 3 (its
+          * captures); without them a mipmapped texture faults and a cube map
+          * reads nothing */
+         words[0] |= 0x04000000;
+         words[3] = 0x2000;
+      }
       res->sampled = res->tw;
    }
    /* SGX_TEX_WORDn=mask: bits of word n flipped, to find what they do */
