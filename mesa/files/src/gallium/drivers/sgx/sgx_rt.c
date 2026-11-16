@@ -19,6 +19,16 @@
  * stream entry per region pointing at the latter.  Everything is kept twice ("copies"),
  * for a TA and a 3D pass in flight at once; renders here use copy 0.
  *
+ * The SGX554 (iPad 4, docs/research/p102-gpu.md; checked against
+ * tools/iosgpu/rtemu554.py by mesa/host/rt554-test.py) keeps the same
+ * buffers and sizes, with these differences: the render details' per-copy
+ * fields sit 8 bytes lower, the entry (payload w55) is at +0x18 and starts
+ * with the hardware render context -- the driver writes it, the microkernel
+ * dereferences it at the 3D start -- the state buffer has the full-screen
+ * object only (no tile object, no stream entries), the 3D block's pointers
+ * to the details are at +0x120/+0x124, and the payload words from w51 on are
+ * two later (w53..w55).
+ *
  * One sample only: the kext's multi-sample path (samples > 1: a tile of
  * 16 x 16 pixels, a "big" limit of 1024) and its 4 x 4 macrotiles (an
  * RT field the init sets to -1, never 2) are not here.
@@ -31,6 +41,7 @@
 #define ONE        0x3f800000u   /* 1.0f */
 #define COPY       0x84          /* the render details: copy 1 at +0x84 */
 #define FIRST      0x140         /* then each copy's first regions */
+#define FIRST554   0x120         /* ... on the 554 */
 
 static uint32_t
 align(uint32_t v, uint32_t a)
@@ -60,6 +71,12 @@ npot(uint32_t v)
 bool
 sgx_rt_layout(struct sgx_rt *rt, unsigned w, unsigned h, unsigned ncores)
 {
+   return sgx_rt_layout_model(rt, w, h, ncores, 543);
+}
+
+bool
+sgx_rt_layout_model(struct sgx_rt *rt, unsigned w, unsigned h, unsigned ncores, unsigned model)
+{
    uint32_t size = 0, p;
 
    if (!w || !h || w > SGX_RT_MAX_SIZE || h > SGX_RT_MAX_SIZE || !ncores ||
@@ -69,6 +86,7 @@ sgx_rt_layout(struct sgx_rt *rt, unsigned w, unsigned h, unsigned ncores)
    rt->w = w;
    rt->h = h;
    rt->ncores = ncores;
+   rt->model = model;
    rt->tiles_x = (w + 31) >> 5;
    rt->tiles_y = (h + 31) >> 5;
    rt->big = w > 2048 || h > 2048;
@@ -100,7 +118,7 @@ sgx_rt_layout(struct sgx_rt *rt, unsigned w, unsigned h, unsigned ncores)
    rt->size[SGX_RT_REGIONS0] = rt->size[SGX_RT_REGIONS1] = rt->region_size * ncores;
    rt->size[SGX_RT_TAILS] = rt->tail_size * ncores;
 
-   size = FIRST;
+   size = model == 554 ? FIRST554 : FIRST;
    for (unsigned k = 0; k < 2; k++) {
       rt->first[k] = size;
       size = align(size + rt->mt_across * rt->mt_down * ncores * 4, 32);
@@ -109,6 +127,11 @@ sgx_rt_layout(struct sgx_rt *rt, unsigned w, unsigned h, unsigned ncores)
 
    rt->state_clear = 0;
    rt->state_tile = 0x80;
+   if (model == 554) {
+      rt->state_regions = 0;
+      rt->size[SGX_RT_STATE] = 0x100;
+      return true;
+   }
    rt->state_regions = (rt->state_tile + 0xbf) & 0x380;
    rt->size[SGX_RT_STATE] = rt->state_regions + ncores * rt->regions * 64 + 0x100;
    return true;
@@ -133,17 +156,23 @@ sgx_rt_fill(const struct sgx_rt *rt, const uint32_t va[SGX_RT_NBUF], uint32_t *d
    memset(state, 0, rt->size[SGX_RT_STATE]);
 
    /* the render details, each copy; copy 0's tail pointers run into copy
-    * 1's first words, as the kext has them */
+    * 1's first words, as the kext has them.  On the 554 the copy's fields
+    * are 8 bytes lower (S), the top has the 2 at +0x14 and the entry
+    * (+0x18, the driver's) after it, and there is no state stream. */
    details[0x08 / 4] = mt_w * rt->mt_across;
-   details[0x1c / 4] = 2;
+   if (rt->model == 554)
+      details[0x14 / 4] = 2;
+   else
+      details[0x1c / 4] = 2;
    for (unsigned k = 0; k < 2; k++) {
-      uint32_t *e = details + k * COPY / 4;
+      uint32_t *e = details + k * COPY / 4 - (rt->model == 554 ? 8 / 4 : 0);
 
       e[0x2c / 4] = mt_h * mt_w >> 4;
       e[0x30 / 4] = mt_h * mt_w * 12;
       e[0x34 / 4] = va[SGX_RT_DETAILS] + rt->first[k];
       e[0x58 / 4] = va[SGX_RT_STATE] + rt->state_clear;
-      e[0x60 / 4] = va[SGX_RT_STATE] + rt->size[SGX_RT_STATE] - 0x100;
+      e[0x60 / 4] = rt->model == 554 ? va[SGX_RT_STATE] + rt->state_tile :
+                                       va[SGX_RT_STATE] + rt->size[SGX_RT_STATE] - 0x100;
       e[0x5c / 4] = va[SGX_RT_CONTEXT] + rt->context[k];
       for (unsigned c = 0; c < rt->ncores; c++) {
          e[0x64 / 4 + c] = va[SGX_RT_CONTEXT] + rt->context[2 + c];
@@ -151,7 +180,7 @@ sgx_rt_fill(const struct sgx_rt *rt, const uint32_t va[SGX_RT_NBUF], uint32_t *d
          e[0x84 / 4 + c] = va[SGX_RT_TAILS] + c * rt->tail_size;
       }
       e[0x94 / 4] = rt->tail_size;
-      e[0x98 / 4] = va[SGX_RT_DETAILS] + k * COPY + 0x9c;
+      e[0x98 / 4] = va[SGX_RT_DETAILS] + k * COPY + (rt->model == 554 ? 0x94 : 0x9c);
       e[0x9c / 4] = 0x10;
    }
 
@@ -159,7 +188,8 @@ sgx_rt_fill(const struct sgx_rt *rt, const uint32_t va[SGX_RT_NBUF], uint32_t *d
     * 0 set: the macrotile is on the screen); the pipes' arrays and where
     * the last one ends; the last macrotile on the screen */
    for (unsigned k = 0; k < 2; k++) {
-      uint32_t *e = details + k * COPY / 4, *first = details + rt->first[k] / 4, last = 0;
+      uint32_t *e = details + k * COPY / 4 - (rt->model == 554 ? 8 / 4 : 0),
+               *first = details + rt->first[k] / 4, last = 0;
 
       for (uint32_t i = 0; i < rt->mt_across; i++) {
          uint32_t x = min(i * mt_w + mt_w - 1, xmax), xm = x % mt_w;
@@ -182,8 +212,10 @@ sgx_rt_fill(const struct sgx_rt *rt, const uint32_t va[SGX_RT_NBUF], uint32_t *d
          if (first[n] & 1)
             e[0x28 / 4] = n;
    }
-   details[0x18 / 4] = rt->regions;
-   details[0x14 / 4] = va[SGX_RT_STATE] + rt->state_regions;
+   if (rt->model != 554) {
+      details[0x18 / 4] = rt->regions;
+      details[0x14 / 4] = va[SGX_RT_STATE] + rt->state_regions;
+   }
 
    /* the state buffer: the full-screen object ((0, 0), (w, 0), (0, h) at
     * depth 1, at half scale on big targets) */
@@ -201,6 +233,9 @@ sgx_rt_fill(const struct sgx_rt *rt, const uint32_t va[SGX_RT_NBUF], uint32_t *d
    s[0x44 / 4] = ONE;
    s[0x48 / 4] = ((rt->big ? rt->h << 3 : rt->h << 4) + 0x4000u) | 0x40000000;
    s[0x4c / 4] = ONE;
+
+   if (rt->model == 554)
+      return;
 
    /* a tile's object */
    t = state + rt->state_tile / 4;
@@ -235,6 +270,11 @@ sgx_rt_block3d(const struct sgx_rt *rt, const uint32_t va[SGX_RT_NBUF], uint32_t
    /* the state buffer from the TA's base, in 16 bytes; bits 29:24 are the
     * GL driver's */
    blk[0x88 / 4] = (blk[0x88 / 4] & 0x3f000000) | (va[SGX_RT_STATE] - SGX_RT_TA_BASE) >> 4;
+   if (rt->model == 554) {
+      blk[0x120 / 4] = va[SGX_RT_DETAILS];
+      blk[0x124 / 4] = va[SGX_RT_DETAILS] + 0x18;
+      return;
+   }
    blk[0x10c / 4] = va[SGX_RT_DETAILS];
    blk[0x110 / 4] = va[SGX_RT_DETAILS] + 0x20;
 }
@@ -256,6 +296,12 @@ sgx_rt_payload(const struct sgx_rt *rt, const uint32_t va[SGX_RT_NBUF], uint32_t
    w[27] = va[SGX_RT_REGIONS0];
    w[28] = rt->region_size;
    w[29] = rt->region_size * rt->ncores;
+   if (rt->model == 554) {
+      w[53] = blk_va;
+      w[54] = va[SGX_RT_DETAILS];
+      w[55] = va[SGX_RT_DETAILS] + 0x18;
+      return;
+   }
    w[51] = blk_va;
    w[52] = va[SGX_RT_DETAILS];
    w[53] = va[SGX_RT_DETAILS] + 0x20;
@@ -266,12 +312,14 @@ void
 sgx_rt_ta_cmd(const struct sgx_rt *rt, const uint32_t va[SGX_RT_NBUF], uint32_t blk_va,
               uint32_t *cmd)
 {
-   uint32_t w[54];
+   uint32_t w[56];
+   unsigned b = rt->model == 554 ? 2 : 0;    /* w51..w53 are w53..w55 there */
 
+   memset(w, 0, sizeof(w));
    sgx_rt_payload(rt, va, blk_va, w);
-   cmd[0x50 / 4] = w[51];
-   cmd[0x54 / 4] = w[52];
-   cmd[0x58 / 4] = w[53];
+   cmd[0x50 / 4] = w[51 + b];
+   cmd[0x54 / 4] = w[52 + b];
+   cmd[0x58 / 4] = w[53 + b];
    for (unsigned i = 0; i < 4; i++)
       cmd[0xc0 / 4 + i] = w[4 + i];
    for (unsigned c = 0; c < rt->ncores; c++) {

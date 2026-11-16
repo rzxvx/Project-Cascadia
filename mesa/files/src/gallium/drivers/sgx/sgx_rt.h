@@ -33,6 +33,7 @@ enum sgx_rt_buf {
 
 struct sgx_rt {
    uint32_t w, h, ncores;
+   unsigned model;                   /* 543 or 554 (the iPad 4's SGX554MP4) */
    uint32_t tiles_x, tiles_y;        /* 32 x 32 pixels */
    bool big;                         /* a side over 2048 */
    uint32_t mt_w, mt_h;              /* a macrotile's tiles, multiples of 4 */
@@ -45,8 +46,11 @@ struct sgx_rt {
    uint32_t size[SGX_RT_NBUF];       /* bytes, as the kext asks for them */
 };
 
-/* the layout for a W x H target, one sample, NCORES pixel pipes */
+/* the layout for a W x H target, one sample, NCORES pixel pipes (the
+ * SGX543's kext data; sgx_rt_layout_model() takes 543 or 554) */
 bool sgx_rt_layout(struct sgx_rt *rt, unsigned w, unsigned h, unsigned ncores);
+bool sgx_rt_layout_model(struct sgx_rt *rt, unsigned w, unsigned h, unsigned ncores,
+                         unsigned model);
 
 /* what the CPU writes: the render details and the state buffer, whole
  * (SGX_RT_DETAILS and SGX_RT_STATE bytes), for the buffers at VA; the
@@ -58,8 +62,8 @@ void sgx_rt_fill(const struct sgx_rt *rt, const uint32_t va[SGX_RT_NBUF], uint32
  * the GL driver's) */
 void sgx_rt_block3d(const struct sgx_rt *rt, const uint32_t va[SGX_RT_NBUF], uint32_t *blk);
 
-/* the words of iOS's render payload the kext fills in (w[n] is word n),
- * with the 3D block at BLK_VA */
+/* the words of iOS's render payload the kext fills in (w[n] is word n; 57
+ * words on the 554, 54 on the 543), with the 3D block at BLK_VA */
 void sgx_rt_payload(const struct sgx_rt *rt, const uint32_t va[SGX_RT_NBUF], uint32_t blk_va,
                     uint32_t *w);
 
