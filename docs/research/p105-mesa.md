@@ -2528,3 +2528,20 @@ first drew nothing.  What the probes (`glzls`, `SGX_ZLS_W=off:value,...`,
   signalled.
 
 Not yet explained: where 0xaf000000 comes from.
+
+### M38: the SGX554 and the glvtx wedge (open)
+
+`glvtx`'s byte-index case is not the cause: the same draw run first, or 14
+times in a row, is right every time (`GLVTX_BYTE_FIRST=n`).  What it
+needs: the section "a buffer written again between draws" (glBufferData then
+glBufferSubData of a buffer a render still reads, three renders) *before* it;
+left out (`GLVTX_SKIP=4`, sections numbered from 0 in main) all 12 cases pass,
+and the sections before 4 can be left out as well (0 is needed for the setup).
+With 0, 4 and any two more renders (`GLVTX_LATE=2`) the microkernel stops
+taking TA commands: "command TA NOT TAKEN, CCB write 4 read 3".  Kicking
+the core again (`wr 0x8ac8 1` every 50 ms from debugfs) does not help, so it
+is not a lost wake-up; it is busy or dead after the render before.  No
+fault is logged.  The cases after the wedge read stale pixels, which can make a
+case look right (`GLVTX_LATE`'s "late bytes").  Not yet explained; the next
+step would be the microkernel's own state at the wedge (its PC through the
+core's debug registers).

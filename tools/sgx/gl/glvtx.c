@@ -26,6 +26,7 @@
 static uint8_t px[W * H * 4];
 static uint8_t want[64][4];      /* each cell's colour; alpha 0: nothing drawn there */
 static int cases, failed;
+static GLuint buf[4];
 
 static void
 colour(unsigned i, uint8_t c[4])
@@ -114,11 +115,27 @@ program(void)
 	return p;
 }
 
+/* GLVTX_SKIP=a,b: sections of main left out (finding which one the next wedges after) */
+static int
+skip(int n)
+{
+	const char *e = getenv("GLVTX_SKIP");
+
+	while (e && *e) {
+		char *t;
+
+		if (strtol(e, &t, 10) == n)
+			return 1;
+		e = *t ? t + 1 : t;
+	}
+	return 0;
+}
+
 int main(void)
 {
 	PFNEGLGETPLATFORMDISPLAYEXTPROC get_display;
 	EGLint ctx_attrs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-	GLuint rt, fbo, buf[4];
+	GLuint rt, fbo;
 	EGLDisplay dpy;
 	EGLContext ctx;
 
@@ -141,8 +158,52 @@ int main(void)
 	glEnableVertexAttribArray(0);
 	glEnableVertexAttribArray(1);
 
+	/* GLVTX_BYTE_FIRST=1: only the bytes' draw, first (is it the draw or the count?) */
+	if (getenv("GLVTX_BYTE_FIRST")) {
+		float v[4][6], xy[12];
+		uint8_t c[4];
+		static const int at[] = { 0, 1, 2, 5 };
+		static const uint8_t idx8[] = { 0, 1, 2, 0, 2, 3 };
+
+		corners(40, xy);
+		colour(40, c);
+		for (int k = 0; k < 4; k++) {
+			v[k][0] = xy[2 * at[k]];
+			v[k][1] = xy[2 * at[k] + 1];
+			for (int j = 0; j < 4; j++)
+				v[k][2 + j] = c[j] / 255.0f;
+		}
+		if (getenv("GLVTX_ELEM")) {
+			static const uint16_t idx16[] = { 99, 99, 99, 0, 1, 2, 0, 2, 3 };
+
+			start();
+			glBindBuffer(GL_ARRAY_BUFFER, buf[0]);
+			glBufferData(GL_ARRAY_BUFFER, sizeof(v), v, GL_STATIC_DRAW);
+			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buf[1]);
+			glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(idx16), idx16, GL_STATIC_DRAW);
+			glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 24, (void *)0);
+			glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 24, (void *)8);
+			glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (void *)6);
+			expect(40);
+			check("indices from a buffer");
+			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+		}
+		for (int rep = 0; rep < atoi(getenv("GLVTX_BYTE_FIRST")); rep++) {
+		start();
+		glBindBuffer(GL_ARRAY_BUFFER, buf[0]);
+		glBufferData(GL_ARRAY_BUFFER, sizeof(v), v, GL_STATIC_DRAW);
+		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 24, (void *)0);
+		glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 24, (void *)8);
+		glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_BYTE, idx8);
+		expect(40);
+		check("byte indices from memory, repeated");
+		}
+		return failed ? 1 : 0;
+	}
+
 	/* SDL's: x y, then r g b a as floats, stride 24, one buffer for the
 	 * frame, a draw a quad (its attributes pointed at it) */
+	if (!skip(0))
 	{
 		float v[16][6][6];
 
@@ -172,6 +233,7 @@ int main(void)
 	}
 
 	/* colours as bytes: x y, r g b a, stride 12 */
+	if (!skip(1))
 	{
 		struct { float x, y; uint8_t c[4]; } v[8][6];
 
@@ -198,6 +260,7 @@ int main(void)
 	}
 
 	/* RGB bytes, stride 16 (alpha 1) */
+	if (!skip(2))
 	{
 		struct { float x, y; uint8_t c[3], pad[5]; } v[4][6];
 
@@ -225,6 +288,7 @@ int main(void)
 	}
 
 	/* positions and colours in two buffers, one stride (16) */
+	if (!skip(3))
 	{
 		float pos[6][4], col[6][4], xy[12];
 		uint8_t c[4];
@@ -279,6 +343,7 @@ int main(void)
 
 	/* a buffer written again between two draws of one render: the first
 	 * draw keeps what it was given */
+	if (!skip(4))
 	{
 		float v[6][6];
 
@@ -308,9 +373,37 @@ int main(void)
 		}
 		check("a buffer written again between draws");
 	}
+	if (getenv("GLVTX_LATE")) {
+		int n = atoi(getenv("GLVTX_LATE"));
+		static const uint8_t idx8[] = { 0, 1, 2, 0, 2, 3 };
+		float v[4][6], xy[12];
+		uint8_t c[4];
+		static const int at[] = { 0, 1, 2, 5 };
+
+		corners(40, xy);
+		colour(40, c);
+		for (int k = 0; k < 4; k++) {
+			v[k][0] = xy[2 * at[k]];
+			v[k][1] = xy[2 * at[k] + 1];
+			for (int j = 0; j < 4; j++)
+				v[k][2 + j] = c[j] / 255.0f;
+		}
+		for (int rep = 0; rep < n; rep++) {
+			start();
+			glBindBuffer(GL_ARRAY_BUFFER, buf[0]);
+			glBufferData(GL_ARRAY_BUFFER, sizeof(v), v, GL_STATIC_DRAW);
+			glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 24, (void *)0);
+			glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 24, (void *)8);
+			glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_BYTE, idx8);
+			expect(40);
+			check("late bytes");
+		}
+		return failed ? 1 : 0;
+	}
 
 	/* indices: from a buffer (unsigned short, an offset into it), and
 	 * from memory (bytes); a strip from vertex 4 */
+	if (!skip(5))
 	{
 		float v[3][4][6];
 		static const uint16_t idx16[] = { 99, 99, 99, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11 };
@@ -368,6 +461,7 @@ int main(void)
 	}
 
 	/* colours as shorts, normalized (the CPU makes them floats) */
+	if (!skip(6))
 	{
 		struct { float x, y; int16_t c[4]; } v[6];
 		float xy[12];
@@ -392,6 +486,7 @@ int main(void)
 	}
 
 	/* 64 quads, a draw each, one after another in one buffer */
+	if (!skip(7))
 	{
 		float v[64][6][6];
 
