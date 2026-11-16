@@ -820,6 +820,7 @@ build_frame(struct sgx_frame *f, const char *dir)
 
    /* the programs, a slot each */
    t.code_base = dev->code_base;
+   t.model = dev->model;
    for (unsigned p = 0; p < SGX_TP_N; p++) {
       uint64_t code[SGX_TMPL_PROG_MAX];
       unsigned n;
@@ -1238,7 +1239,7 @@ rt_set(struct sgx_frame *f, unsigned w, unsigned h)
    sgx_fence_reference(&s->fence, NULL);
    sgx_bo_destroy(s->bo);
    s->bo = NULL;
-   if (!blk || !sgx_rt_layout(&s->rt, w, h, MAX2(f->dev->num_cores, 1)))
+   if (!blk || !sgx_rt_layout_model(&s->rt, w, h, MAX2(f->dev->num_cores, 1), f->dev->model))
       return NULL;
    for (unsigned i = 0; i < SGX_RT_NBUF; i++)
       size += align(s->rt.size[i], 4096);
@@ -1490,7 +1491,7 @@ static uint32_t
 eot_program(struct sgx_frame *f, const struct sgx_eot *want)
 {
    const uint32_t pbe[6] = {
-      0x00110000, want->va, want->stride / 4 / 2 - 1, 0, 0,
+      f->dev->model == 554 ? 0x00108000 : 0x00110000, want->va, want->stride / 4 / 2 - 1, 0, 0,
       (want->h - 1) << 12 | (want->w - 1),
    };
    uint64_t prog[11];

@@ -275,16 +275,22 @@ sgx_tmpl_tail(const struct sgx_tmpl *t, uint32_t tail[5])
 
 /* rgen.py's ta_cmd(): one TA, first and last, from frame.py's payload --
  * w18..w20 the background object, w37 and w38 GL's */
+unsigned
+sgx_tmpl_cmd_size(const struct sgx_tmpl *t)
+{
+   return t->model == 554 ? SGX_TMPL_CMD_SIZE : SGX_TMPL_CMD_SIZE_543;
+}
+
 void
 sgx_tmpl_ta_cmd(const struct sgx_tmpl *t, uint32_t vdm, uint32_t pb, uint32_t *c)
 {
    memset(c, 0, SGX_TMPL_CMD_SIZE);
-   c[0x00 / 4] = SGX_TMPL_CMD_SIZE;
+   c[0x00 / 4] = sgx_tmpl_cmd_size(t);
    c[0x04 / 4] = 0x73;
    c[0x08 / 4] = (t->pds + 0x100 - 0x80000000u) >> 4;   /* its PDS program */
    c[0x0c / 4] = 0x0801e000;                           /* its info word */
    c[0x10 / 4] = tag5(t->pds + 0x120);                 /* its pixel program */
-   c[0x14 / 4] = 0x0c000000;
+   c[0x14 / 4] = t->model == 554 ? 0x10000000 : 0x0c000000;
    c[0x20 / 4] = 1;
    c[0x28 / 4] = pb;
    c[0x64 / 4] = 1;
@@ -304,6 +310,10 @@ sgx_tmpl_ta_cmd(const struct sgx_tmpl *t, uint32_t vdm, uint32_t pb, uint32_t *c
 void
 sgx_tmpl_block3d(const struct sgx_tmpl *t, uint32_t *b)
 {
+   /* the SGX554's words from +0x8c are one word on and the event program's
+    * (from +0xfc) five: its kext's block (rtemu554.py) */
+   const unsigned s = t->model == 554 ? 4 : 0, e = t->model == 554 ? 0x14 : 0;
+
    memset(b, 0, SGX_TMPL_BLOCK_SIZE);
    b[0x10 / 4] = TA_BASE;
    b[0x18 / 4] = 0x80;
@@ -315,16 +325,18 @@ sgx_tmpl_block3d(const struct sgx_tmpl *t, uint32_t *b)
    b[0x80 / 4] = 0x3f800000;         /* the depth tiles start at (register 0x4b8) */
    b[0x84 / 4] = 0x200 | 0x100;      /* w23 | 0x100 */
    b[0x88 / 4] = 3 << 24;            /* w24 << 24; the state buffer is the render target's */
-   b[0x8c / 4] = 0x88;               /* w36 */
-   b[0x94 / 4] = 1;
-   b[0x98 / 4] = t->pds;             /* w12: the 3D pass's pixel PDS program */
-   b[0x9c / 4] = 5;                  /* w14: its data, in rows */
-   b[0xa0 / 4] = 0x4000;             /* w16: its info */
-   b[0xcc / 4] = 0x2000000;
-   b[0xd4 / 4] = 0x2000000;
-   b[0xd8 / 4] = 0x200;
-   b[0xfc / 4] = t->pds;             /* w13: the event program */
-   b[0x100 / 4] = 5;                 /* w15 */
-   b[0x104 / 4] = 0x4000;            /* w17 */
-   b[0x144 / 4] = 0x1800000;
+   b[(0x8c + s) / 4] = 0x88;         /* w36 */
+   if (t->model == 554)
+      b[0x94 / 4] = 0x800;           /* the tile limit, 0x800 for a w40 of 0 (rgen554.py) */
+   b[(0x94 + s) / 4] = 1;
+   b[(0x98 + s) / 4] = t->pds;       /* w12: the 3D pass's pixel PDS program */
+   b[(0x9c + s) / 4] = 5;            /* w14: its data, in rows */
+   b[(0xa0 + s) / 4] = 0x4000;       /* w16: its info */
+   b[(0xcc + s) / 4] = 0x2000000;
+   b[(0xd4 + s) / 4] = 0x2000000;
+   b[(0xd8 + s) / 4] = 0x200;
+   b[(0xfc + e) / 4] = t->pds;       /* w13: the event program */
+   b[(0x100 + e) / 4] = 5;           /* w15 */
+   b[(0x104 + e) / 4] = 0x4000;      /* w17 */
+   b[(0x144 + e) / 4] = 0x1800000;
 }

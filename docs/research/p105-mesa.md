@@ -2407,3 +2407,22 @@ the TA command and the 3D block's GL words) against the iPad 4's captures
 (`gt_t_*`, `gt_d_on`), then the Mesa build for armhf on the device.  The render
 node (`renderD128`) already exists on the iPad 4 and starts the microkernel on
 open.
+
+## M36: the iPad 4 (SGX554MP4) -- the template frame (step B, started)
+
+`sgx_template.c` takes a `model` (`sgx_device.model`, from the kernel's core id
+0x011a). Against the iPad 4's capture (rtemu554 block, rgen554 TA command):
+
+- TA command: 0x140 bytes (the mini's 0x120), word +0x14 is 0x10000000.
+- 3D block GL words: from +0x8c to +0xd8 one word later (+4), the event
+  program's from +0xfc five words later (+0x14, so w13..w17 at +0x110..+0x118
+  and the 0x01800000 at +0x158); +0x94 = 0x800 (tile limit, as rgen554.py).
+  Everything else of the 3D block that differs from the reference is what
+  `sgx_rt_block3d` fills (checked word by word at 64x64).
+- The 3D pass's end-of-tile emit: r0 0x00108000 for a linear target (the 2D fix).
+- The PDS block's shapes (event program words 0..16, background, loaders) are
+  the mini's in the 554 capture (gt_r_tri, 0x900000); the event program's
+  42 words must come from a 554 pack (the capture's first 168 bytes).
+
+Not yet run: the Mesa build for the device needs qemu-user-static (arm/v7
+containers); nothing of step B has touched the hardware.

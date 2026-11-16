@@ -42,6 +42,8 @@ sgx_device_init(struct sgx_device *dev, int fd)
       return false;
    }
    dev->core_id = sgx_device_param(dev, APPLE_SGX_PARAM_CORE_ID);
+   /* the kernel's id word is the core id register's id field, 0x011a for the SGX554 */
+   dev->model = (dev->core_id & 0xffff) == 0x011a || (dev->core_id >> 16) == 0x011a ? 554 : 543;
    dev->core_rev = sgx_device_param(dev, APPLE_SGX_PARAM_CORE_REVISION);
    dev->num_cores = sgx_device_param(dev, APPLE_SGX_PARAM_NUM_CORES);
    dev->va_start = sgx_device_param(dev, APPLE_SGX_PARAM_VA_START);

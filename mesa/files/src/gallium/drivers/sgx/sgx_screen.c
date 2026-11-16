@@ -71,7 +71,7 @@ sgx_screen_destroy(struct pipe_screen *pscreen)
 static const char *
 sgx_get_name(struct pipe_screen *pscreen)
 {
-   return "PowerVR SGX543MP2";
+   return sgx_screen(pscreen)->dev.model == 554 ? "PowerVR SGX554MP4" : "PowerVR SGX543MP2";
 }
 
 static const char *
@@ -234,7 +234,7 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    caps->clip_planes = 0;
    caps->point_size_fixed = false;
    caps->vendor_id = 0x1010;   /* Imagination */
-   caps->device_id = 0x0543;
+   caps->device_id = sgx_screen(pscreen)->dev.model == 554 ? 0x0554 : 0x0543;
    caps->video_memory = 0;
    caps->min_line_width = caps->min_line_width_aa = 1;
    caps->min_point_size = caps->min_point_size_aa = 1;
@@ -277,7 +277,7 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config, struct render
    pack = getenv("SGX_PACK");
    screen->frame = sgx_frame_create(&screen->dev, pack ? pack : "/usr/local/lib/sgx2d");
 
-   mesa_logi("sgx: SGX543MP%u rev %u.%u.%u, %s", screen->dev.num_cores,
+   mesa_logi("sgx: SGX%uMP%u rev %u.%u.%u, %s", screen->dev.model, screen->dev.num_cores,
              (screen->dev.core_rev >> 16) & 0xff, (screen->dev.core_rev >> 8) & 0xff,
              screen->dev.core_rev & 0xff,
              screen->frame ? "clears on the GPU" : "clears on the CPU");

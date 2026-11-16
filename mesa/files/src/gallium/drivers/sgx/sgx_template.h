@@ -38,7 +38,8 @@ enum sgx_tmpl_prog {
 #define SGX_TMPL_PDS_SIZE    0x240
 #define SGX_TMPL_STATE_SIZE  0x420
 #define SGX_TMPL_IDX_COUNT   8192
-#define SGX_TMPL_CMD_SIZE    0x120
+#define SGX_TMPL_CMD_SIZE    0x140        /* the SGX554's; the SGX543's is 0x120 */
+#define SGX_TMPL_CMD_SIZE_543 0x120
 #define SGX_TMPL_BLOCK_SIZE  0x160
 
 struct sgx_tmpl {
@@ -49,6 +50,7 @@ struct sgx_tmpl {
    uint32_t pds, state, idx;        /* the PDS block, the state area, the index buffer */
    uint32_t tex0, tex1;             /* the pixel programs' textures */
    uint32_t fb, fb_w, fb_h, fb_stride;   /* the background's first target, pixels */
+   unsigned model;                  /* 543 (default 0) or 554: the layouts differ */
    unsigned w, h;                   /* the screen: the stream's tail covers its tiles */
 };
 
@@ -70,6 +72,8 @@ void sgx_tmpl_state(const struct sgx_tmpl *t, uint32_t *out);
 void sgx_tmpl_tail(const struct sgx_tmpl *t, uint32_t tail[5]);
 /* the TA command, SGX_TMPL_CMD_SIZE bytes, the render target's words left
  * for sgx_rt_ta_cmd() */
+/* the TA command's size for the model */
+unsigned sgx_tmpl_cmd_size(const struct sgx_tmpl *t);
 void sgx_tmpl_ta_cmd(const struct sgx_tmpl *t, uint32_t vdm, uint32_t pb, uint32_t *cmd);
 /* the 3D register block's GL words, SGX_TMPL_BLOCK_SIZE bytes, the render
  * target's left for sgx_rt_block3d() */
