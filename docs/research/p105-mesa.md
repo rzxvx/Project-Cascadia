@@ -2479,3 +2479,23 @@ varyings, glvtx cases; some time out and restart the microkernel.
   second render's tiles the first did not draw in), byte indices from memory
   and strips (glvtx: the microkernel stops taking TA after the render before
   them, no fault), short colours, 64 draws a render.
+
+### M36: the 3D event program, what is known (not yet decodable independently)
+
+42 words: data rows `[eor_doutu, 0, eot_doutu, 0] [done_doutu, 0, 0, 0xffff0000]
+[0xff, 0xff00, 0xff, 0xff00] [0x100, 0x20000, 0xfffeffff, 0] [0x30000, 0, 0, 0]`,
+then 22 instructions. Found on the iPad 4 with `SGX_EVT=w,w,...` (replaces the
+instructions; test with `glclear 1` after a fresh GPU boot):
+
+- word 20 `0x9380000c` and word 32 `0x94800014` are conditional branches: opcode
+  `10010`, predicate 3 / 4 in bits 26:24, target = instruction index from the
+  start of the code (12 -> word 32, 20 -> word 40). P3 clear: handler A
+  (words 21..31, end of tile: ALU words `0xc*`/`0xf7*`, then a DOUT whose
+  operand is a computed data pointer, `0x07600b05`); P3 set, P4 clear: handler
+  B (words 33..39: ALU words, then `0x07018185`, DOUTU of row 0 = the end-of-render
+  program); both set: handler C (`0x07041185`, DOUTU of row 1 = done).
+- Handler A alone draws the tiles; replacing B's ALU words (33..37) with a
+  plain DOUTU makes the render never finish (pixels right, fence never signalled),
+  so B's ALU words do something the end of render needs. Their meaning, and A's
+  ALU words, is not known: the PDS instruction set is not documented anywhere
+  public (checked), so a program of our own needs those words found by experiment.

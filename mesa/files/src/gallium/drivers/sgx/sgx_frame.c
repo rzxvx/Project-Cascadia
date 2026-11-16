@@ -847,6 +847,19 @@ build_frame(struct sgx_frame *f, const char *dir)
    pds = (uint32_t *)(gl->map + BUILT_PDS);
    state = (uint32_t *)(gl->map + BUILT_STATE);
    sgx_tmpl_pds(&t, ev, pds);
+   /* SGX_EVT=w,w,..: the event program's instructions replaced (finding what it does) */
+   if (getenv("SGX_EVT")) {
+      const char *e = getenv("SGX_EVT");
+      unsigned n = 20;
+
+      memset(pds + 20, 0, 22 * 4);
+      while (*e && n < 42) {
+         char *end;
+
+         pds[n++] = strtoul(e, &end, 16);
+         e = *end == ',' ? end + 1 : end;
+      }
+   }
    sgx_tmpl_state(&t, state);
    for (unsigned i = 0; i < SGX_TMPL_IDX_COUNT; i++)
       ((uint16_t *)(gl->map + BUILT_IDX))[i] = i;
