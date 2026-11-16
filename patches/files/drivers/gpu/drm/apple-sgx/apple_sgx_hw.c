@@ -1909,7 +1909,9 @@ static int __sgx_blt_run(struct apple_sgx *sgx, const struct sgx_surf *src, u32 
 	emit[1] = 0x488b0281a00c0000ull;
 	emit[2] = 0xe9a30084a0000000ull;
 	emit[3] = 0xf920000000000000ull;
-	emit[4] = usse_limm(0, 0, 0x00110000, false);
+	/* r0 of the pixel back end: the 543 writes 0x100 pixels per tile (0x00110000), the
+	 * 554 0x80 (0x00108000; iOS 8.4.1 on the iPad 4, gltrace linear: logs/ios/ipad4/linear.txt) */
+	emit[4] = usse_limm(0, 0, sgx->model == 554 ? 0x00108000 : 0x00110000, false);
 	emit[5] = usse_limm(0, 1, dst->va, false);
 	emit[6] = usse_limm(0, 2, dst->stride / 2 - 1, false);
 	emit[7] = usse_limm(0, 3, 0, false);
