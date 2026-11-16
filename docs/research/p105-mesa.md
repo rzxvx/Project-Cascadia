@@ -2375,3 +2375,35 @@ waits for the GPU: both sides), 8 blended layers 53 -> 34.8 ms; SuperTux
   Mesa's own tests once there is a Mesa driver.
 - **iOS:** gltrace, for anything the hardware does that the corpus does not
   show yet.
+
+## M35: the iPad 4 (SGX554MP4) -- render targets (2026-11-16)
+
+The port to the iPad 4 starts where the mini's did (M10): the render target
+data the kext computes, rewritten in C and checked against the kext itself.
+`sgx_rt.c` takes a model (`sgx_rt_layout_model(.., 554)`; the old call is the 543)
+and `mesa/host/rt554-test.py` compares it with `tools/iosgpu/rtemu554.py` (the
+554 kext's init and 3D block builder under unicorn, four pipes).  **63 of 63
+sizes are byte-identical** (buffers, payload words, 3D block, TA command words):
+1x1 to 4096x4096, the sweep of the mini plus 2048x1536 and 1536x2048.
+`mesa/host/rt554-sweep.sh` makes the oracle's output (`KC841=` the iPad 4's
+decompressed 8.4.1 kernel, `PAYLOAD=` the 57 words of its GL payload).
+
+What differs from the mini's, all of it small:
+
+- sizes are the same formulas (macrotiles, regions, tails, the context areas);
+  the context buffer is a fixed 0x2000, the state buffer 0x1000;
+- the render details keep two copies 0x84 apart, but each copy's fields sit 8
+  bytes lower, the top has the `2` at `+0x14` (the mini's `+0x1c`) and the
+  entry -- the hardware render context, written by the driver -- at `+0x18`
+  (`+0x1c` is the frame fence);  the first-region arrays start at `+0x120`;
+- the state buffer has the full-screen object only: no tile object, no stream
+  entries (the details' state pointer `+0x58` is `state + 0x80`);
+- the 3D block points at the details from `+0x120/+0x124`;
+- the payload words from w51 on are two later (w53 = block, w54 = details, w55
+  = entry).
+
+Next: M36, the frame itself -- the template (PDS block, state words, USSE programs,
+the TA command and the 3D block's GL words) against the iPad 4's captures
+(`gt_t_*`, `gt_d_on`), then the Mesa build for armhf on the device.  The render
+node (`renderD128`) already exists on the iPad 4 and starts the microkernel on
+open.
