@@ -136,3 +136,36 @@ Captured on the iPad 4 (`gltrace render`; `logs/ios/ipad4/gt_r_clear.bin`,
   that makes the real flow differ.  Next: decode the context creation in the 554
   kext (the 543's `0x80bfc860`) for fields beyond word 6, and the `0x5bc8` entry
   (sets `sa4` from `r2`).
+
+### SGX554 render replay: follow-up (2026-11-16, later)
+
+- **TA command builder `0x80b8db00` read in full** and compared with the replay's
+  command (`rgen554.py`): offsets `+0x00` size, `+0x04` flags (`0x70|1 if not last`,
+  `|2` if last, `|0x20000/0x40000` if the PB must grow; `0x80b8eda4` fills `+0x2c..+0x4c`
+  only then), `+0x08..10` payload `+0x40..48`, `+0x14` `0x10000000`, `+0x1c` flag bits from
+  payload bytes `0x84/0x85/0xd8`, `+0x20` render count, `+0x24` 5th stack argument,
+  `+0x28` a GPU address from the kernel context, `+0x50..58` payload `+0xcc..d4`,
+  `+0x64` = 1, `+0x68/+0x6c` a {GPU address, value} pair (from the 4th argument, the
+  command's sync object), `+0x70` count, `+0x74+8i` resource {address, offset} pairs,
+  `+0xbc` payload `+0x94`, `+0xc0..cf` payload `+0x8..0x17`, `+0xd0` `(flags<<21)&0x400000`,
+  `+0xd4` a payload word, `+0xd8` `0x1a2`, `+0xdc/+0xec+4i` per-core words from payload
+  `+0x64/+0x68` and `+0x18/+0x1c`, `+0xfc/+0x100` `0x1e3ce508`, `+0x104` payload `+0x24`,
+  `+0x10c/+0x110` `0x7fffffff`/`0x87800000`, `+0x118` payload `+0x90`, `+0x114` a size test.
+  The replay's command matches all of these except `+0x24`, `+0x68/+0x6c` and `+0x70..`
+  (zero); setting `+0x68/+0x6c` to a mapped address and 1 changed nothing.
+- **Dynamic register capture in the EDM** (patch two instruction slots with
+  `st32 [sa0+0x1f0], rN` = `f026000680003e00|N`, `... 3e80|N` for `+0x1f4`, then read GPU
+  `0x8001f1f0` after the run): in the post-TA handler at `0x6990..0x69d8`, `r0` = the render
+  context (`0x80053000`), `r1` = 0, `sa4` = 0; `r2` = 0x14 at `0x6a88`; the
+  list code at `0x69d8..0x6a98` unlinks the context (`+0x2c`/`+0x30`) from the list head in
+  `x196[sa4+0x14/0x17]` (empty here).  After the run the context holds `+0x18` =
+  cmd`+0x28`, `+0x24`/`+0x28` = cmd`+0x50` (the microkernel stores them).
+- NOPing single instructions in `0x6ac0..0x6ad8` changes nothing; NOPing `0x6a98` removes
+  the fault but the command then never completes (`EVENT_STATUS` keeps TA_FINISHED
+  `0x2000`), so the fault is probably raised before that code and only becomes visible
+  there.  The `0x6b98..0x6c98` code (signals the host with master `EVENT_STATUS` `0x4000`)
+  does run (master reads `0xa0004000` after a replay).
+- Open: which unit faults at address 0.  Candidates: TA/3D requestor not covered by the
+  EDM breakpoints; the context creation (the 554 kext's equivalent of the mini's
+  `0x80bfc860`, not found: no strings, called from the GL driver side) leaving a field the
+  microkernel loads a pointer from (`ctx+0x50`, `+0x2c/+0x30` links).
