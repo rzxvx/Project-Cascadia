@@ -2426,3 +2426,30 @@ open.
 
 Not yet run: the Mesa build for the device needs qemu-user-static (arm/v7
 containers); nothing of step B has touched the hardware.
+
+### M36 result: Mesa runs on the iPad 4 (SGX554MP4)
+
+`./cascadia mesa`'s build (docker, qemu-user-static, ~1 h under emulation; later builds
+minutes) installed with `mesa/install.py --install root@10.55.0.2`; the pack dir is
+`build/pack554` (pack.txt + the iPad 4's 168-byte event program cut from the
+gt_r_tri capture, not committed) at `/usr/local/lib/sgx2d`; the RAM root needs
+`apk add libdrm wayland-libs-client libstdc++`. Run each test after
+`echo 0/1 > /sys/kernel/debug/apple-sgx/boot` -- a wedged microkernel from an
+earlier failure makes the next test look broken.
+
+What the 554 needed, found by running Mesa's frame against the captures:
+
+1. 3D block: the render-PDS words at +0x9c/+0x110 (a render's own copy wrote
+   the mini's +0x98/+0xfc: a 3D pass that never finished, no fault).
+2. End-of-tile program and the other USSE programs: no dummy load after the
+   first PHAS (not a proven need; the captures have none).
+3. VDM stream: the state-load control words (consts 0x1001e102, stream tail
+   0x0801e100) have bit 16 set. Without it every draw is dropped (a clear
+   quad still works: the tail's own load is not needed for it).
+4. Render node: the frame fence is details +0x1c (poll used +0x24).
+
+Device results (fresh GPU boot each): gltri 11/11, glblend 14/14, glsize
+15/15, glcull 21/21, gldepth 10/12, glstencil 12/14, gldiscard 5/6, glclear 0
+wrong (44 ms). Failing: textures (gltex, glwrap, glmip: the texture state / PDS
+texture fetch), uniform arrays and loops (glldr, glfs, glflow), glvary's 7-8
+varyings, glvtx cases; some time out and restart the microkernel.
