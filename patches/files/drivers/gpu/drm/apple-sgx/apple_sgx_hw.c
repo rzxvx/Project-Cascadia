@@ -453,6 +453,14 @@ MODULE_PARM_DESC(tq_cc, "SGXMKIF_CC_* sent with each transfer (default 0)");
 #define SGX_IRQ_STORM			16
 
 static int sgx_blt_init(struct apple_sgx *sgx);
+static int sgx_set_power(struct apple_sgx *sgx, bool on);
+
+/* Power the gates down after probe when no microkernel is running: an idle
+ * SGX554 kept the die about 7 C warmer.  debugfs "boot" powers it up again
+ * ("0" powers it down). */
+static bool idle_off = true;
+module_param(idle_off, bool, 0644);
+MODULE_PARM_DESC(idle_off, "power the GPU off at the end of probe unless the microkernel starts (default on)");
 
 /* The only way to a register.  A read of bank 0 or of a core bank this SGX
  * does not have would hang the bus, so it is refused -- with a warning,
@@ -469,6 +477,8 @@ static u32 sgx_read(struct apple_sgx *sgx, u32 off)
 	if (WARN_ONCE(!sgx_readable(sgx, off),
 		      "apple-sgx: refused read at +0x%05x\n", off))
 		return ~0u;
+	if (!sgx->powered)
+		return ~0u;
 	return readl(sgx->regs + off);
 }
 
@@ -477,6 +487,8 @@ static void sgx_write(struct apple_sgx *sgx, u32 off, u32 val)
 	/* Bank 0 is write-only, which is what it is for. */
 	if (WARN_ONCE(off >= SGX_CORE(sgx->ncores),
 		      "apple-sgx: refused write at +0x%05x\n", off))
+		return;
+	if (!sgx->powered)
 		return;
 	writel(val, sgx->regs + off);
 }
@@ -2286,6 +2298,9 @@ static int sgx_boot(struct apple_sgx *sgx)
 	spin_lock_irqsave(&sgx->blt_lock, flags);
 	sgx->boot_result = 0;
 	spin_unlock_irqrestore(&sgx->blt_lock, flags);
+	ret = sgx_set_power(sgx, true);
+	if (ret)
+		return ret;
 	ret = sgx_boot_ukernel(sgx);
 	spin_lock_irqsave(&sgx->blt_lock, flags);
 	sgx->boot_result = ret ? ret : 1;
@@ -2334,8 +2349,23 @@ static ssize_t sgx_boot_write(struct file *file, const char __user *ubuf,
 	struct apple_sgx *sgx = file->private_data;
 	int ret;
 
+	char c = 0;
+
+	if (len && get_user(c, ubuf))
+		return -EFAULT;
 	mutex_lock(&sgx->lock);
-	ret = apple_sgx_drm_busy(sgx) ? -EBUSY : sgx_boot(sgx);
+	if (apple_sgx_drm_busy(sgx)) {
+		ret = -EBUSY;
+	} else if (c == '0') {
+		/* power down: the microkernel is gone with it */
+		sgx->boot_result = 0;
+		sgx->irq_on = false;
+		if (sgx->irq > 0)
+			disable_irq(sgx->irq);
+		ret = sgx_set_power(sgx, false);
+	} else {
+		ret = sgx_boot(sgx);
+	}
 	mutex_unlock(&sgx->lock);
 	return ret ? ret : len;
 }
@@ -2420,11 +2450,26 @@ static const struct file_operations sgx_cmd_fops = {
 
 /* ---- the device ----------------------------------------------------------- */
 
+/* The GPU's two power-state gates.  Every register access needs them on (an
+ * access with them off is a bus error or a hang), so callers hold sgx->lock. */
+static int sgx_set_power(struct apple_sgx *sgx, bool on)
+{
+	int ret = 0;
+
+	if (on && !sgx->powered)
+		ret = clk_bulk_prepare_enable(sgx->num_clks, sgx->clks);
+	else if (!on && sgx->powered)
+		clk_bulk_disable_unprepare(sgx->num_clks, sgx->clks);
+	if (!ret)
+		sgx->powered = on;
+	return ret;
+}
+
 static void sgx_power_off(void *data)
 {
 	struct apple_sgx *sgx = data;
 
-	clk_bulk_disable_unprepare(sgx->num_clks, sgx->clks);
+	sgx_set_power(sgx, false);
 }
 
 static int apple_sgx_probe(struct platform_device *pdev)
@@ -2470,7 +2515,7 @@ static int apple_sgx_probe(struct platform_device *pdev)
 	sgx->num_clks = devm_clk_bulk_get_all(dev, &sgx->clks);
 	if (sgx->num_clks < 0)
 		return dev_err_probe(dev, sgx->num_clks, "no power-state clocks\n");
-	ret = clk_bulk_prepare_enable(sgx->num_clks, sgx->clks);
+	ret = sgx_set_power(sgx, true);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot power the GPU on\n");
 	ret = devm_add_action_or_reset(dev, sgx_power_off, sgx);
@@ -2539,10 +2584,17 @@ static int apple_sgx_probe(struct platform_device *pdev)
 	}
 	/* The microkernel and the kernel's per-frame data: sgx543.fw (scripts/extract-sgx-firmware.py) or
 	 * sgx554.fw (scripts/extract-sgx554-firmware.py). */
-	if (autoboot && (sgx->model == 543 || autoboot554))
+	if (autoboot && (sgx->model == 543 || autoboot554)) {
 		schedule_work(&sgx->boot_work);
-	else if (sgx->model == 554)
-		dev_info(dev, "SGX554: microkernel not started (echo 1 > /sys/kernel/debug/apple-sgx/boot)\n");
+	} else {
+		if (idle_off) {
+			mutex_lock(&sgx->lock);
+			sgx_set_power(sgx, false);
+			mutex_unlock(&sgx->lock);
+		}
+		dev_info(dev, "SGX%u: microkernel not started, GPU %s (echo 1 > /sys/kernel/debug/apple-sgx/boot)\n",
+			 sgx->model, sgx->powered ? "powered" : "powered off");
+	}
 	return 0;
 }
 

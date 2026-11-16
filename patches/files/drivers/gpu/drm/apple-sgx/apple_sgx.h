@@ -149,6 +149,7 @@ struct apple_sgx {
 	resource_size_t size;
 	struct clk_bulk_data *clks;
 	int num_clks;
+	bool powered;			/* the power-state gates are on */
 	unsigned int ncores;
 	unsigned int model;		/* 543 or 554 */
 	u32 core_id, core_rev;
