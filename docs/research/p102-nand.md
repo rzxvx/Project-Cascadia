@@ -160,4 +160,27 @@ the DMA fields).  Not needed for a first test.
 The data phase is the raw 16448-byte page (4 x 1024 + 16 meta + 3072), mirror of the read.  The regular read path
 uses `07 / 0a <row> 37`; program has no 2nd command byte on the single-page form.
 
-Untested on hardware at the time of writing; `tools/nand/ppnw.c` is the probe (see its header for the refusals).
+Verified on hardware, see below.  `tools/nand/ppnw.c` is the probe (see its header for the refusals).
+
+## Backup, then the first writes (2026-11-17)
+
+**Backup.**  You said nothing on iOS matters, so the 35 GB full dump was stopped after two dies (bus0 CAU0/CAU1, kept in
+`~/Code/scratch/p102-nand/raw/`, with status files) and replaced by what a restore cannot recreate: **blocks 0-31 of all 8
+dies** (`~/Code/scratch/p102-nand/boot/*.raw`, 64 MiB each, `.st` status bytes, `SHA256SUMS`).  Block 0 of CAU0 on each bus
+holds the boot pages (all 128 pages status 0x40); blocks 2-6 are programmed on every die (NVRAM, firmware, effaceable,
+SysCfg: serial / MAC / calibration live in this area and are NOT in an IPSW).  The blocks-0-31 files are byte-identical to
+the same range of the full dumps.  System / Data / the FTL can be rebuilt from the iOS 8.4.1 IPSW.
+
+**Writes work.**  `ppnw` (own opcode allowlist, env gate, block must be fully erased and >= 64, one block per run) on an
+erased block of every one of the 8 dies, block 1008:
+- erase of an already-erased block: `6a <row> d7`, `79` + status poll (0x64), `77 7d` (0x40): ok, block unchanged;
+- single page: `8a <row>`, 16448 raw bytes in by PIO (FMI_CONFIG 5, 1 KiB chunks), `17`, `79` + poll -> status 0x62
+  (good: only bit 4 = general error and bit 0 = program error are failures), read back status 0x40 and byte-identical;
+  iBEC does NOT send `77 7d` after a program (my first version did and timed out: that was the only "error");
+- whole block, 128 pages in order, each read back at once: **all 128 verified, 0.36-0.37 s per block** (read-back included);
+- erase afterwards: every block read back as fully erased (128 x 0x49, all 0xff), on all 8 dies.
+
+So the PPN protocol for single-page program and block erase is known and the PIO path is enough; nothing in iOS's own
+FTL metadata was touched (only blocks the FTL holds erased, put back erased).  Not tried: multi-page `87` programs, the
+error-detail feature 0x3380, program/erase error handling and retirement, behaviour over many P/E cycles, how a block's
+state interacts with iOS's FTL after a cycle.

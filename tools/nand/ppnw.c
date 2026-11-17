@@ -9,7 +9,9 @@
  *            then CMD 0x79 + status poll, then 77 7D status, then 77.
  *   program: CMD 0x8a + 4 address bytes (RW_CTRL 9), the 16448 raw bytes in, CMD 0x17, CMD 0x79 + status poll.
  *            (multi-page programs are `87 <count>` ... ; not used here)
- *   status : 0x40 good.  Bit 4 (0x10) = general error, bit 0 = program/erase failed.
+ *   status : after 79 the byte is 0x40 | progress bits (0x62 after a program, 0x64 after an erase were seen on
+ *            good operations); only bit 4 (general error) and bit 0 (program/erase failed) mean failure.  The
+ *            77 7D operation status that follows reads 0x40.
  *
  * Rules this tool enforces (it refuses, it does not warn):
  *   - nothing runs unless PPNW_I_UNDERSTAND=erase-and-program-one-block is in the environment;
@@ -22,6 +24,7 @@
  *   ppnw check BUS CAU BLK            read-only: is BLK fully erased?
  *   ppnw erase BUS CAU BLK            erase an ALREADY ERASED block (tests the erase sequence, changes nothing)
  *   ppnw cycle BUS CAU BLK            program page 0, read it back, erase the block, verify
+ *   ppnw full BUS CAU BLK             the same with all 128 pages, in order, each read back and compared
  *
  * Build: arm-linux-gnueabihf-gcc -static -Os -DPPN_A6X -D_FILE_OFFSET_BITS=64 -o ppnw ppnw.c ppn.c
  */
@@ -215,6 +218,10 @@ static int erase_block(int bus, int cau, int blk)
     if (cmd1(bus, 0x79) || poll_status(bus, &st, 5000))
         goto out;
     printf("  erase: after 79, status 0x%02x\n", st);
+    if (st & 0x11) {            /* iBEC: bit 4 = general error, bit 0 = failed */
+        printf("  erase: error bits set\n");
+        goto out;
+    }
     if (op_status(bus, &st))
         goto out;
     printf("  erase: operation status 0x%02x\n", st);
@@ -224,14 +231,14 @@ out:
     return ret;
 }
 
-static int program_page0(int bus, int cau, int blk, const uint8_t *raw)
+static int program_page(int bus, int cau, int blk, int pg, const uint8_t *raw, int verbose)
 {
     uint8_t st = 0;
     int ret = -1;
     W(fmc[bus], FMC_CE_CTRL, 1);
     W(fmi[bus], FMI_CONTROL, 6);
     clear_irqs(bus);
-    if (cmd_addr(bus, 0x8a, 0, PPN_ROW(cau, blk, 0)))
+    if (cmd_addr(bus, 0x8a, 0, PPN_ROW(cau, blk, pg)))
         goto out;
     if (data_in(bus, raw, PPN_PAGE_RAW))
         goto out;
@@ -239,8 +246,13 @@ static int program_page0(int bus, int cau, int blk, const uint8_t *raw)
         goto out;
     if (cmd1(bus, 0x79) || poll_status(bus, &st, 5000))
         goto out;
-    printf("  program: after 79, status 0x%02x\n", st);
-    ret = st == 0x40 ? 0 : -1;
+    if (verbose)
+        printf("  program: after 79, status 0x%02x\n", st);
+    if (st & 0x11) {            /* iBEC (0x9ff07f8e..): bit 4 = general error, bit 0 = program error */
+        printf("  program page %d: error bits set (0x%02x)\n", pg, st);
+        goto out;
+    }
+    ret = (st & 0x40) ? 0 : -1;
 out:
     end_op(bus);
     return ret;
@@ -259,7 +271,7 @@ static int gate(void)
 int main(int argc, char **argv)
 {
     if (argc != 5) {
-        fprintf(stderr, "usage: ppnw check|erase|cycle BUS CAU BLK\n");
+        fprintf(stderr, "usage: ppnw check|erase|cycle|full BUS CAU BLK\n");
         return 1;
     }
     int bus = atoi(argv[2]), cau = atoi(argv[3]), blk = atoi(argv[4]);
@@ -268,9 +280,10 @@ int main(int argc, char **argv)
                 MIN_BLOCK, PPN_BLOCKS - 1);
         return 1;
     }
-    int check = !strcmp(argv[1], "check"), erase = !strcmp(argv[1], "erase"), cycle = !strcmp(argv[1], "cycle");
-    if (!check && !erase && !cycle) {
-        fprintf(stderr, "usage: ppnw check|erase|cycle BUS CAU BLK\n");
+    int check = !strcmp(argv[1], "check"), erase = !strcmp(argv[1], "erase"), cycle = !strcmp(argv[1], "cycle"),
+        full = !strcmp(argv[1], "full");
+    if (!check && !erase && !cycle && !full) {
+        fprintf(stderr, "usage: ppnw check|erase|cycle|full BUS CAU BLK\n");
         return 1;
     }
     if (!check && gate())
@@ -304,8 +317,36 @@ int main(int argc, char **argv)
         raw[i] = (uint8_t)(i * 7 + (i >> 8));
     for (int k = 0; k < 4; k++)
         memset(raw + k * PPN_CHUNK + PPN_META_OFF, 0, 16);
+    if (full) {
+        /* every page, in order (the PPN wants a block filled sequentially), each read back at once */
+        static uint8_t raw2[PPN_PAGE_RAW] __attribute__((aligned(4)));
+        int failed = 0;
+        uint64_t t0 = now_us();
+        for (int pg = 0; pg < PPN_PAGES && !failed; pg++) {
+            memcpy(raw2, raw, PPN_PAGE_RAW);
+            for (int i = 0; i < PPN_PAGE_RAW; i += 251)
+                raw2[i] ^= (uint8_t)pg;
+            if (program_page(bus, cau, blk, pg, raw2, 0)) {
+                failed = 1;
+                break;
+            }
+            uint8_t st2 = 0;
+            if (ppn_read_page(bus, 0, PPN_ROW(cau, blk, pg), page, PPN_PAGE_RAW, &st2) || st2 != 0x40 ||
+                memcmp(page, raw2, PPN_PAGE_RAW)) {
+                printf("  page %d: read back status 0x%02x, %s\n", pg, st2, memcmp(page, raw2, PPN_PAGE_RAW) ? "DATA DIFFERS" : "data identical");
+                failed = 1;
+            }
+        }
+        printf("programmed and verified %s, %.2f s\n", failed ? "UP TO A FAILURE" : "all 128 pages", (now_us() - t0) / 1e6);
+        printf("erasing the block again\n");
+        int er2 = erase_block(bus, cau, blk);
+        printf("erase %s\n", er2 ? "REPORTED AN ERROR" : "ok");
+        int e2 = block_erased(bus, cau, blk);
+        printf("block afterwards: %s\n", e2 ? "NOT FULLY ERASED -- stop, do not boot iOS before looking at this" : "fully erased, as before");
+        return failed || er2 || e2;
+    }
     printf("programming page 0\n");
-    int pr = program_page0(bus, cau, blk, raw);
+    int pr = program_page(bus, cau, blk, 0, raw, 1);
     printf("program %s\n", pr ? "REPORTED AN ERROR" : "ok");
     uint8_t st = 0;
     int rr = ppn_read_page(bus, 0, PPN_ROW(cau, blk, 0), page, PPN_PAGE_RAW, &st);
