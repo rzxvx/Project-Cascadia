@@ -2576,3 +2576,14 @@ alone, `glsel`, is right for n = 0 and 1; the first program after the
 timeouts comes out as the one before it: 173 is the div case's colour).
 `SGX_RT_REFILL=1` (the render target data filled again before each render)
 changes nothing.  Tools: `glsel`, `glpipe`, `GLVARY_MAXV`, `GLVARY_SWAP`.
+
+M39, with `SGX_DEBUG=rt` (the render target data at the kick against what a timed-out render left; `glvary` 1 varying, on a fresh boot, the first render of the process times out -- pixels right -- and the faults are `0x4dfb8007` then `0x00000007`):
+
+- the microkernel and the TA rewrote 80+ words of the render target data: the three arrays at +0x2000, +0x4000 and +0x5000 (our region headers: `01020400` ... `93060406`), and in +0x5004, +0x5010 ... the list pointers `0x0182b000 + 0x40 * i` (a pointer a region, into the parameter buffer pages) -- the TA ran and binned;
+- the details: +0x0e01c (the TA-started word) = `0xdfb80c80`, +0x0e094 `0x11` -> `0x20`;
+- so the TA finishes and the 3D pass faults on the way in.  The three arrays turn into one another's old contents (+0x4000 after = +0x5000 before, plus `0x400`): they look like ones the microkernel swaps between renders, which would make a render depend on what the one before left.  Not tested: our fill of them at the kernel's states (rtemu554.py shows the kext's).
+- the first render after a microkernel start timing out once in a while is in the kernel's own comment (apple_sgx_render_rekick), so this may be that, not the later failures; `glvary`'s later wrong cases come after it in the same process.
+
+The device went to iOS after a battery-low crash in between; back with
+`irecovery -c "setenv auto-boot true"`, `saveenv`, `reboot` (ideviceenterrecovery
+sets auto-boot false -- do not use it: the way in is tools/p102-run.sh from iOS).
