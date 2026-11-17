@@ -13,10 +13,24 @@
 #include <stdint.h>
 
 #define PPN_BUSES               2
+#ifdef PPN_A6X
+/* iPad 4 (p102ap): 4 CAUs per package, 2088 blocks per CAU, 128 pages per block; row = page | block << 7 |
+ * cau << 19 (ADT page-address bits 7, block bits 12, cau bits 2), sent as 4 address bytes. */
+#define PPN_CAUS                4
+#define PPN_BLOCKS              2088
+#define PPN_PAGES               128
+#define PPN_ROW_PAGE_BITS       7
+#define PPN_ROW_CAU_SHIFT       19
+#define PPN_DISK_BYTES          32000000000ull
+#else
 #define PPN_CAUS                2
-#define PPN_DIES                (PPN_BUSES * PPN_CAUS)
 #define PPN_BLOCKS              1064
 #define PPN_PAGES               256
+#define PPN_ROW_PAGE_BITS       8
+#define PPN_ROW_CAU_SHIFT       19
+#define PPN_DISK_BYTES          16000000000ull
+#endif
+#define PPN_DIES                (PPN_BUSES * PPN_CAUS)
 #define PPN_PAGE_RAW            16448
 #define PPN_CHUNK               4112            /* 1024 + 16 meta + 3072 */
 #define PPN_META_OFF            1024
@@ -27,7 +41,7 @@
 #define PPN_ST_ERASED           0x49
 
 /* row address for the page-read command: page | block << 8 | cau << 19 */
-#define PPN_ROW(cau, blk, pg)   ((uint32_t)(pg) | (uint32_t)(blk) << 8 | (uint32_t)(cau) << 19)
+#define PPN_ROW(cau, blk, pg)   ((uint32_t)(pg) | (uint32_t)(blk) << PPN_ROW_PAGE_BITS | (uint32_t)(cau) << PPN_ROW_CAU_SHIFT)
 
 /* Registers, for the tools that poke them directly (nandctl regs/sdr/ddr). */
 #define FMI_BASE(bus)           (0x31200000u + (bus) * 0x100000u)

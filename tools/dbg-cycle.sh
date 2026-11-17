@@ -11,7 +11,7 @@ export PATH="$HOME/.local/bin:$PATH"
 L=~/Code/scratch/Legacy-iOS-Kit/bin/linux/x86_64; export LD_LIBRARY_PATH=$L/lib
 IR=$L/irecovery
 SHOT="${SHOT:-/tmp/shot-$(date +%H%M%S).jpg}"
-export IBEC="${IBEC:-$ROOT/build/firmware-p102/iBEC.nt.plain.dfu}" BUNDLE="${BUNDLE:-$ROOT/output/staging-bundle.bin}"
+export IBEC="${IBEC:-$ROOT/build/firmware-p102/iBEC.nand.plain.dfu}" BUNDLE="${BUNDLE:-$ROOT/output/staging-bundle.bin}"
 now() { date +%s; }
 
 echo "[cycle] waiting for iOS (05ac:12ab)"

@@ -247,9 +247,9 @@ int main(int argc, char **argv)
             return 1;
         uint32_t cau = strtoul(argv[4], NULL, 0), blk = strtoul(argv[5], NULL, 0);
         uint32_t n = strtoul(argv[6], NULL, 0);
-        static uint8_t buf[PAGE_RAW] __attribute__((aligned(4))), sts[256];
+        static uint8_t buf[PAGE_RAW] __attribute__((aligned(4))), sts[PPN_PAGES];
         char stname[256];
-        if (cau > 1 || blk + n > 1064 || !ppn_claim(bus))
+        if (cau >= PPN_CAUS || blk + n > PPN_BLOCKS || !ppn_claim(bus))
             return 1;
         int out = strcmp(argv[7], "-") ? open(argv[7], O_WRONLY | O_CREAT | O_TRUNC, 0644) : 1;
         snprintf(stname, sizeof(stname), "%s.st", strcmp(argv[7], "-") ? argv[7] : "/tmp/dump");
@@ -261,9 +261,9 @@ int main(int argc, char **argv)
         uint64_t t0 = now_us();
         for (uint32_t b = blk; b < blk + n; b++) {
             int bad = 0;
-            for (uint32_t pg = 0; pg < 256; pg++) {
+            for (uint32_t pg = 0; pg < PPN_PAGES; pg++) {
                 uint8_t st = 0;
-                if (ppn_read_page(bus, ce, pg | b << 8 | cau << 19, buf, PAGE_RAW, &st)) {
+                if (ppn_read_page(bus, ce, PPN_ROW(cau, b, pg), buf, PAGE_RAW, &st)) {
                     memset(buf, 0, PAGE_RAW);
                     st = 0;
                 }
@@ -274,13 +274,13 @@ int main(int argc, char **argv)
                     return 1;
                 }
             }
-            if (write(stf, sts, 256) != 256) {
+            if (write(stf, sts, PPN_PAGES) != PPN_PAGES) {
                 perror("write");
                 return 1;
             }
             fprintf(stderr, "FMI%d CE%d CAU%u block %4u: %3d pages not 0x40, %.1f MB/s\n",
                     bus, ce, cau, b, bad,
-                    (b - blk + 1) * 256.0 * PAGE_RAW / (now_us() - t0 + 1));
+                    (b - blk + 1) * (double)PPN_PAGES * PAGE_RAW / (now_us() - t0 + 1));
         }
         close(stf);
         if (out != 1)

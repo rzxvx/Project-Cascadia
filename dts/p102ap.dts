@@ -731,6 +731,25 @@
 			apple,cores = <4>;
 		};
 
+		/* The NAND: two Hynix PPN packages (ADT /arm-io/flash-controller0, "fmi,s5l8955x"), CE0 of each bus,
+		 * 4 CAUs of 2088 blocks x 128 pages x 16 KiB each (~32 GB).  Same six windows as the A5's, in the ADT's
+		 * order: FMI, FMC, ECC for bus 0, then bus 1.  Interrupts 33 and 34 (unused, the driver polls).
+		 * PMGR gates (A6X): FMI0 0x3f1010c8, FMI0-BCH 0xcc, FMI1 0xd0, FMI1-BCH 0xd4, FMI-DLL 0xd8.
+		 * The driver turns nothing on: iBEC's own NAND init (the "nand" step of the autogo trampoline,
+		 * scripts/patch-ibec-autogo-p102.py) has to have run, or every PPN command reports an error.
+		 * Read-only.  docs/research/p102-nand.md. */
+		nand: flash-controller@1200000 {
+			compatible = "apple,s5l8955x-fmi";
+			reg = <0x1200000 0x1000>,	/* FMI0 */
+			      <0x1240000 0x1000>,	/* FMC0 */
+			      <0x1280000 0x1000>,	/* ECC0 */
+			      <0x1300000 0x1000>,	/* FMI1 */
+			      <0x1340000 0x1000>,	/* FMC1 */
+			      <0x1380000 0x1000>;	/* ECC1 */
+			interrupts = <33>, <34>;
+			status = "okay";
+		};
+
 		cpufreq: cpufreq@f101700 {
 			compatible = "apple,s5l8955x-cpufreq";
 			/* PMGR performance-state selector; the AMC (ADT 0x0f800000) page from offset 0x200 */

@@ -102,3 +102,22 @@ No program, erase or set-feature was issued by us; iBEC's own init does set the 
 
 Still read-only.  Writing (an FTL for Linux, or sharing with iOS) is a separate decision: see "Sharing the NAND"
 in p105-nand.md — the same risk analysis applies.
+
+## iosnand on the A6X: iOS 8.4.1's System partition mounts (2026-11-17)
+
+`tools/nand/{ppn.h,nandctl.c,iosnand.c}` take `-DPPN_A6X` (4 CAUs x 2088 blocks x 128 pages, row = page | block << 7 |
+cau << 19, 4 address bytes; `./cascadia build` passes it for BOARD=p102ap).  The A6X is auto-detected at run time from
+`/proc/device-tree/compatible` for the PMGR gate base and the row length.
+
+- First `iosnand scan` (every block's page 0, then every page's metadata of the data blocks): **820 s**;
+  9379 blocks with data, 7201 erased, 116 retired; 1 193 065 of 7 812 500 LBAs live (the rest are trimmed / never
+  written).  The page table is 51 MB (`/var/lib/iosnand/pages.v1`, RAM root, so it is lost at reboot; a copy is kept
+  on the laptop in `~/Code/scratch/p102-nand/pages.v1`).
+- LwVM on the A6X: media size 32 000 000 000, **32 MiB chunks** (A5: 16 MiB), System 78 chunks = 2491 MB, Data 868
+  chunks = 27 748 MB (the iOS sizes).
+- `iosnand serve System` -> `/dev/nbd0`; `mount -t hfsplus -o ro,force /dev/nbd0 /mnt/ios` works:
+  `SystemVersion.plist` = iPhone OS 8.4.1 (12H321), kernelcache, 73 frameworks.  The Data partition is content-protected.
+
+Kernel: `patches/files/drivers/mtd/devices/mtd-apple-h2fmi.c` now takes its geometry from the match data
+(`apple,s5l8940x-fmi` = A5, `apple,s5l8955x-fmi` = A6X: caus, blocks, pages_shift, row_bytes) and `dts/p102ap.dts` has
+the `nand` node (8 MTDs, one per CAU, read-only).  Built; not yet booted.

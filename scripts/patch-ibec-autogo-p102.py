@@ -104,7 +104,7 @@ def patch_autogo(data: bytearray) -> bytearray:
     tramp_va = base + TRAMPOLINE_OFF
 
     # 5. Build trampoline (AUTOGO_STEPS = comma list of: nand, flush, icache, jump)
-    steps = os.environ.get("AUTOGO_STEPS", "flush,icache,jump").split(",")
+    steps = os.environ.get("AUTOGO_STEPS", "nand,flush,icache,jump").split(",")
     parts = []
     if "nand" in steps:
         # iBEC's own NAND init (h2fmiInit wrapper at 0x9ff03018, run once): clocks the FMI blocks, resets the

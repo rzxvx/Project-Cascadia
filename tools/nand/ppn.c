@@ -43,16 +43,35 @@ volatile uint32_t *ppn_fmi[PPN_BUSES], *ppn_fmc[PPN_BUSES], *ppn_ecc[PPN_BUSES];
 volatile uint32_t *ppn_pmgr;
 
 /* Page-read address length.  iBEC: 3 bytes (A5) or, for PPN spec versions above 0x104ff, 4 (boot page) /
- * 8 (regular read, two words).  PPN_ROWBYTES / PPN_ADDR_HI override while the A6X format is worked out. */
+ * 8 (regular read, two words).  A6X (compatible apple,s5l8955x) is detected from the device tree;
+ * PPN_ROWBYTES / PPN_ADDR_HI override. */
 int ppn_row_bytes = 3;
 uint32_t ppn_addr_hi;
 
+static int is_a6x(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        char buf[256] = "";
+        FILE *f = fopen("/proc/device-tree/compatible", "r");
+        if (f) {
+            size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+            for (size_t i = 0; i < n; i++)
+                if (!buf[i])
+                    buf[i] = ' ';
+            fclose(f);
+        }
+        v = strstr(buf, "s5l8955x") != NULL;
+    }
+    return v;
+}
+
 /* PMGR offset of FMI0's first gate.  A5: 0xc4 (ADT clock ids 59-62).  A6X: 0xc8 -- FMI0 0xc8, FMI0-BCH 0xcc,
- * FMI1 0xd0, FMI1-BCH 0xd4, FMI-DLL 0xd8 (device-clocks of the p102 ADT).  PPN_GATE_BASE=0xc8 selects it. */
+ * FMI1 0xd0, FMI1-BCH 0xd4, FMI-DLL 0xd8 (device-clocks of the p102 ADT).  PPN_GATE_BASE overrides (auto on the A6X). */
 uint32_t ppn_gate_base(void)
 {
     const char *e = getenv("PPN_GATE_BASE");
-    return e ? strtoul(e, NULL, 0) : 0xc4;
+    return e ? strtoul(e, NULL, 0) : is_a6x() ? 0xc8 : 0xc4;
 }
 
 /* first byte, and the second one it may be paired with (0 = none) */
@@ -82,6 +101,8 @@ static void *map(int fd, uint32_t pa)
 
 int ppn_open(void)
 {
+    if (is_a6x())
+        ppn_row_bytes = 4;
     if (getenv("PPN_ROWBYTES"))
         ppn_row_bytes = strtoul(getenv("PPN_ROWBYTES"), NULL, 0);
     if (getenv("PPN_ADDR_HI"))
