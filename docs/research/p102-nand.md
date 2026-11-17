@@ -131,3 +131,33 @@ trips `WARN_ON_ONCE` in `mtd_read()` (short read with -EBADMSG/-EUCLEAN): core n
 not a driver fault.  Do not use `nandctl`/`iosnand` while the MTD driver is bound and busy: one command sequence per bus.
 
 Nothing in this work programs or erases the NAND; the kernel driver has no write path and `MTD_NO_ERASE`.
+
+## Write path: what iBEC does (decoded 2026-11-17, nothing sent to the NAND yet)
+
+Method: iBEC.dec (p102) run under unicorn (`tools/p102/kcre/ibec-emu/`), FMI/FMC/sequencer MMIO hooked, so the register
+stream is captured instead of read off the disassembly.  Only command bytes are trusted; the sequencer's DMA-length words
+depend on fake struct fields.
+
+**Erase** (`h2fmi_ppn_erase_blocks`, 0x9ff080f0), for blocks A, B (same row format as reads, page 0):
+
+    CE select
+    67 <A: 4 address bytes> d7        FMC_CMD = 0xd767, ADDR0 = row, ADDRNUM = 3, RW_CTRL = 0xb
+    79                                 RW_CTRL = 1, then the status poll (FMC_STATUS_MASK 0x4040, RW_CTRL 0x50)
+    6a <B: 4 address bytes> d7        0x6a instead of 0x67 for the LAST block of the batch
+    79 + status poll
+    77 7d (RW_CTRL 3) + status poll    operation status; bit 4 (0x10) = general error
+    77                                 end of operation
+
+**Program, one page** (`fmiss_ppn_write_multi` 0x9ff0af08 with 1 page; the same shape as `h2fmi_ppn_write_bootpage`):
+
+    CE select, 8a <4 address bytes> (RW_CTRL 9), data in, 17, 79 + status poll (bit 0 = program failed, bit 4 = error;
+    then PPN feature 0x3380 holds the error detail)
+
+**Program, N pages** (N > 1): the command word is `0x87 | N << 8` (one command byte plus the count), then per-page
+address / data / confirm phases, then 0x5104 and 0x8b-style closing phases (not decoded: the sequencer words depend on
+the DMA fields).  Not needed for a first test.
+
+The data phase is the raw 16448-byte page (4 x 1024 + 16 meta + 3072), mirror of the read.  The regular read path
+uses `07 / 0a <row> 37`; program has no 2nd command byte on the single-page form.
+
+Untested on hardware at the time of writing; `tools/nand/ppnw.c` is the probe (see its header for the refusals).
