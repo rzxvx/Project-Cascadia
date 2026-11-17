@@ -187,6 +187,43 @@ int main(int argc, char **argv)
         }
         return r ? 1 : 0;
     }
+    if (argc >= 5 && !strcmp(argv[1], "bootpage2")) {        /* A6X: whitened boot page, iBEC's sequence */
+        int bus = atoi(argv[2]) & 1, ce = atoi(argv[3]);
+        if (!ppn_ce_ok(ce))
+            return 1;
+        uint32_t row = strtoul(argv[4], NULL, 0), ecc[3] = { 0 };
+        uint8_t buf[1536] __attribute__((aligned(4))) = { 0 }, st = 0;
+        if (!ppn_claim(bus))
+            return 1;
+        int sdr = argc >= 7 && !strcmp(argv[6], "sdr"), r;
+        if (sdr) {      /* iBEC's transitionWorldFromDDR: feature 0x180 = 1, FMC in SDR */
+            if (ppn_set_power_state(bus, ce, PPN_PS_ASYNC, &st))
+                return 1;
+            W(ppn_fmc[bus], FMC_ON, 1);
+            W(ppn_fmc[bus], FMC_IF_CTRL, 0xffff);
+        }
+        r = ppn_read_bootpage(bus, ce, row, buf, &st, ecc);
+        if (sdr) {
+            uint8_t st2 = 0;
+            if (ppn_set_power_state(bus, ce, PPN_PS_DDR, &st2))
+                printf("WARNING: could not return to DDR (status 0x%02x)\n", st2);
+            W(ppn_fmc[bus], FMC_ON, 5);
+            W(ppn_fmc[bus], FMC_IF_CTRL, 0);
+        }
+        printf("FMI%d CE%d boot page 0x%06x: status 0x%02x%s, ECC 0x%08x 0x%08x 0x%08x\n", bus, ce, row, st,
+               r ? " (failed)" : "", ecc[0], ecc[1], ecc[2]);
+        if (argc >= 6) {
+            FILE *f = fopen(argv[5], "wb");
+            if (!f || fwrite(buf, 1, sizeof(buf), f) != sizeof(buf)) {
+                perror(argv[5]);
+                return 1;
+            }
+            fclose(f);
+        } else {
+            hexdump(buf, 0x80);
+        }
+        return r ? 1 : 0;
+    }
     if (argc >= 3 && !strcmp(argv[1], "recover")) {
         int bus = atoi(argv[2]) & 1;
         if (!ppn_claim(bus))

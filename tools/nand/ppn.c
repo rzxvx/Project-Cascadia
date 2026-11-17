@@ -463,3 +463,40 @@ int ppn_read_page(int bus, int ce, uint32_t row, uint8_t *buf, uint32_t len, uin
     device_reset(bus, on, if_ctrl);
     return r;
 }
+
+/* A6X boot page (flash partition table, LLB): iBEC's h2fmi_ppn_read_bootpage (0x9ff07aac).  The same 0a/37 page read,
+ * but the FMI is set to 0x41f5 (ECC 30 << 3 | 5, plus 0x4000 and 0x100: on the A6X the page is whitened and the FMI
+ * undoes it, seeded with the page address + sector number written to FMI+0x3c), the ECC block to 0x1a8, and three
+ * 512-byte sectors are read out one by one.  Read-only.  buf: 1536 bytes.  *ecc gets the ECC block's status per
+ * sector (bit 1 = uncorrectable, bits 20:16 = corrected bits). */
+int ppn_read_bootpage(int bus, int ce, uint32_t row, uint8_t *buf, uint8_t *st, uint32_t ecc[3])
+{
+    uint32_t on = R(fmc[bus], FMC_ON), if_ctrl = R(fmc[bus], FMC_IF_CTRL);
+    uint32_t ecc_cfg = R(ppn_ecc[bus], 0x10);
+    int r = -1;
+
+    *st = 0;
+    W(fmc[bus], FMC_CE_CTRL, 1u << ce);
+    clear_irqs(bus);
+    W(ppn_ecc[bus], 0x10, 0x1a8);
+    if (ppn_cmd_addr_cmd(bus, 0x0a, 0x37, row, ppn_row_bytes) == 0 && ppn_status(bus, st) == 0 && *st == 0x40 &&
+        ppn_cmd1(bus, 0x7a) == 0) {
+        W(fmi[bus], FMI_CONFIG, 0x41f5);
+        W(fmi[bus], FMI_PIO_CONFIG, 0x20001);
+        W(fmi[bus], FMI_CONTROL, 0x800);
+        r = 0;
+        for (int s = 0; s < 3 && r == 0; s++) {
+            W(fmi[bus], 0x3c, row + s);
+            W(fmi[bus], FMI_CONTROL, 3);
+            r = pio_read(bus, (uint32_t *)(buf + s * 512), 512);
+            if (ecc)
+                ecc[s] = R(ppn_ecc[bus], 0x0c);
+        }
+    }
+    W(fmi[bus], FMI_CONTROL, 6);
+    ppn_cmd1(bus, 0x77);
+    W(fmc[bus], FMC_CE_CTRL, 0);
+    W(ppn_ecc[bus], 0x10, ecc_cfg);
+    device_reset(bus, on, if_ctrl);
+    return r;
+}
