@@ -184,3 +184,31 @@ So the PPN protocol for single-page program and block erase is known and the PIO
 FTL metadata was touched (only blocks the FTL holds erased, put back erased).  Not tried: multi-page `87` programs, the
 error-detail feature 0x3380, program/erase error handling and retirement, behaviour over many P/E cycles, how a block's
 state interacts with iOS's FTL after a cycle.
+
+## Flash partition table (A6X, read 2026-11-17)
+
+Read with `nandctl bootpage2 0 0 0 FILE sdr` (bus 0 CE0, block 0 page 0; bus 1 gives the same page).  Not whitened by
+software: the FMI undoes the whitening itself (`FMI_CONFIG` 0x41f5, seed = row + sector at FMI+0x3c, ECC block 0x1a8).
+Boot pages only decode after iBEC's `transitionWorldFromDDR(2)`: PPN power-state feature 0x180 = 1 while still in DDR,
+FMC to SDR (`FMC_ON` 1, `IF_CTRL` 0xffff), then feature 0x180 = 2 in SDR.  Without the second step the sector 0 reads
+fine and sectors 1 and 2 come out as noise; with only the first step the PPN answers 0x50 to everything, and only a reboot
+(iBEC's init) clears it.  Return path (`transitionWorldToDDR(2)`): 0x180 = 1, then 0xa, then FMC_ON 5, IF_CTRL 0.
+Saved copy: `~/Code/scratch/p102-nand/boot/ndrG_bus0_ce0_page0.bin`.
+
+Layout (1536 bytes): `"ndrG"` header and spare/remap lists from 0; device geometry at 0x200 = 1, 2 buses, 0x20a0 (8352)
+blocks per CE (4 CAUs x 2088), 128 pages, 32 x 512, 64 spare, 6, 0xdeadcafe; 32 entries of 16 bytes at 0x400
+(tag as reversed ASCII, start block, block count, flags).  Block numbers are per bus (CE0), counted across the 4 CAUs.
+
+| tag | start | blocks | flags | meaning |
+|---|---|---|---|---|
+| boot | 0 | 1 | 0x002 | Boot Block |
+| plog | 4 | 1 | 0x108 | Effaceable |
+| nvrm | 2 | 3 | 0x108 | NVRAM |
+| firm | 2 | 2 | 0x308 | Firmware |
+| fsys | 1 | 8351 | 0x006 | Filesystem (the FTL): everything after block 0 |
+| scfg / diag / fbbt | 0 | 1 | 0x001 | System Config / Diagnostic / BBT |
+
+So `fsys` owns blocks 1..8351 on both buses: the table has no free space.  A Linux carve-out means shrinking `fsys`
+and rewriting this page (and its copies), and nothing can encode a boot page yet (the FMI's BCH encoder for boot pages,
+the write-side whitening).  The table says nothing about which of those blocks the FTL actually uses; that is in the
+FTL's own metadata.

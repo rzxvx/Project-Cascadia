@@ -100,5 +100,6 @@ int ppn_read_bootpage(int bus, int ce, uint32_t row, uint8_t *buf, uint8_t *st, 
 #define PPN_FEATURE_POWER_STATE 0x180
 #define PPN_PS_ASYNC            0x01
 #define PPN_PS_DDR              0x0a
+#define PPN_PS_SDR2             0x02    /* the second step of iBEC's transitionWorldFromDDR */
 
 #endif

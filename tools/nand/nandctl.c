@@ -196,16 +196,22 @@ int main(int argc, char **argv)
         if (!ppn_claim(bus))
             return 1;
         int sdr = argc >= 7 && !strcmp(argv[6], "sdr"), r;
-        if (sdr) {      /* iBEC's transitionWorldFromDDR: feature 0x180 = 1, FMC in SDR */
+        uint32_t sdr_if = getenv("NAND_SDR_IF") ? strtoul(getenv("NAND_SDR_IF"), NULL, 0) : 0xffff;
+        if (sdr) {      /* iBEC's transitionWorldFromDDR(2): state 1 in DDR, FMC to SDR, state 2 in SDR */
             if (ppn_set_power_state(bus, ce, PPN_PS_ASYNC, &st))
                 return 1;
+            W(ppn_fmi[bus], FMI_CONTROL, 6);
             W(ppn_fmc[bus], FMC_ON, 1);
             W(ppn_fmc[bus], FMC_IF_CTRL, 0xffff);
+            if (ppn_set_power_state(bus, ce, PPN_PS_SDR2, &st))
+                printf("state 2 failed (status 0x%02x)\n", st);
+            W(ppn_fmc[bus], FMC_IF_CTRL, sdr_if);
         }
         r = ppn_read_bootpage(bus, ce, row, buf, &st, ecc);
-        if (sdr) {
+        if (sdr) {      /* transitionWorldToDDR(2): state 1, then 0xa, then FMC to DDR */
             uint8_t st2 = 0;
-            if (ppn_set_power_state(bus, ce, PPN_PS_DDR, &st2))
+            W(ppn_fmc[bus], FMC_IF_CTRL, 0xffff);
+            if (ppn_set_power_state(bus, ce, PPN_PS_ASYNC, &st2) || ppn_set_power_state(bus, ce, PPN_PS_DDR, &st2))
                 printf("WARNING: could not return to DDR (status 0x%02x)\n", st2);
             W(ppn_fmc[bus], FMC_ON, 5);
             W(ppn_fmc[bus], FMC_IF_CTRL, 0);

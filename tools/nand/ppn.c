@@ -399,7 +399,7 @@ int ppn_set_power_state(int bus, int ce, uint32_t ps, uint8_t *st)
     uint32_t on = R(fmc[bus], FMC_ON), if_ctrl = R(fmc[bus], FMC_IF_CTRL);
     int r = -1;
 
-    if (ps != PPN_PS_ASYNC && ps != PPN_PS_DDR)
+    if (ps != PPN_PS_ASYNC && ps != PPN_PS_DDR && ps != PPN_PS_SDR2)
         return -1;
     W(fmc[bus], FMC_CE_CTRL, 1u << ce);
     W(fmi[bus], FMI_CONTROL, 6);
