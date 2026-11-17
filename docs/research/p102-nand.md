@@ -212,3 +212,22 @@ So `fsys` owns blocks 1..8351 on both buses: the table has no free space.  A Lin
 and rewriting this page (and its copies), and nothing can encode a boot page yet (the FMI's BCH encoder for boot pages,
 the write-side whitening).  The table says nothing about which of those blocks the FTL actually uses; that is in the
 FTL's own metadata.
+
+## FTL page metadata, first offline look (bus0 CAU0, from the raw dump; no device needed)
+
+`tools/nand/ftl-types.py DUMP` tallies the 16-byte metadata of every 4 KB chunk (offset 1024 of each 4112-byte chunk).
+On bus 0 CAU 0 (267264 pages, 1069056 chunks):
+
+| metadata byte 0 | chunks | meaning |
+|---|---|---|
+| 1 | 601048 | user data: type, 48-bit sequence at +2, LBA at +8 |
+| 0xff | 458860 | erased |
+| 0 | 8239 | all-zero metadata: whole blocks of it (e.g. 81, 256, 264, 272, 280 ...) = the retired blocks |
+| 2 | 466 | padding: 1 to 8 per data block, always the tail chunks of a page after the last user chunk, consecutive sequence, constant "LBA" word 0x007735a3 |
+| anything else | ~300 | all in block 0 (boot area, other format) |
+
+So on this die there are no FTL index or checkpoint pages: only user data, padding and retired blocks.  The FTL's global
+metadata (block states, wear, checkpointed map) must be on the other dies, which are not in the dump.  Bytes +12..+15 of a
+user chunk hold a counter that is the same for both chunks of a pair (0xc34 for chunks 0-1, 0xc35 for 2-3 in block 2 page
+62), meaning not yet understood.  Next, with the device: find which die/blocks hold the checkpoint (scan for metadata types
+other than 1 and 2 outside block 0, die by die), then the FTL restore code in the kernelcache.
