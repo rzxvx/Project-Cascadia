@@ -2600,7 +2600,4 @@ So the render hangs depending on something an earlier render left that is
 neither in the TA command, nor in the 3D block, nor in the arrays
 `SGX_DEBUG=rt` shows changing.  Left: the vertex data and the fetch row
 (the layout of the render's memory), the microkernel's own state.
-The "whole numbers through a varying" wrong pixels in a run that does not
-hang (alone: `ok`; with `SGX_DEBUG`: the same) are 1-ulp: the 554's
-interpolation of an equal value at three vertices is not exact (24.000002),
-unlike the 543's; that is not ours.
+(Correction: an earlier guess here, that the 554 interpolates an equal value inexactly by 1 ulp, is wrong: "whole numbers" alone is `ok`; its wrong pixels are the hang's.)
