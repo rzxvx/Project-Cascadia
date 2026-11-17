@@ -337,3 +337,15 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
 - Do not kill litera1n mid-exploit: the DFU session is then unusable until the device is re-entered into DFU.
 - The NAND write path now exists in userspace (tools/nand/ppnw.c, tested on erased block 1008 of each die); the "never
   issue program/erase" line above is superseded: it is allowed only on erased blocks >= 64, gated by PPNW_I_UNDERSTAND.
+
+## 2026-11-17: iPad 4 battery gauge works under Linux; charging notes
+- `dts/p102ap.dts` gained the `battery: hdq@2a00000` node (same bq27540 on UART5 as the mini; no driver change needed).
+  `/sys/class/power_supply/battery` on the iPad 4: capacity, voltage_now, current_now, charge_now/full, cycle_count, temp.
+  First reading: 34 %, 3768 mV, -1008 mA, 3265/9867 mAh (design 11560, i.e. 85 % health), 96 cycles, 28.2 C.
+- On the laptop's USB-A port (500 mA, MaxPower 500mA) a running Linux with screen on discharges at about 1 A: the port cannot
+  keep up.  iOS charges there (34 % -> BatteryIsCharging true, ExternalChargeCapable false) only because it draws less.
+  After a forced reboot the iPad does not charge until the cable is replugged (re-enumeration renegotiates the power).
+- No charger driver exists: charging is the PMU (AppleARMPMUCharger) and the Lightning `tristar` chip (I2C 0x1A); Linux can
+  neither read the charge state nor raise the input current.  Laptop side: the kernel module apple_mfi_fastcharge only sends
+  the iPad the vendor request "the host offers 2500 mA" (0x40, wValue=wIndex=2500, default 0); it does not change what the port
+  supplies.  It was blacklisted on 2026-11-17 (/etc/modprobe.d/no-apple-mfi.conf) while debugging checkm8; that did not help.
