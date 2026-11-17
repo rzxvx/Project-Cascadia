@@ -323,3 +323,17 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
   blocks x 128 pages, LwVM chunks 32 MiB.  System partition = plain HFSX; Data is content-protected.
 - Never issue program/erase/set-feature to this NAND (it holds the user's iOS): tools have an opcode allowlist and the MTD
   driver has no write path.
+
+## 2026-11-17: pwned-DFU boot from the laptop does not work (A6X, p102ap)
+- `tools/dfu-boot-p102.sh` (WIP): wait for DFU, `litera1n -p` (A6/A6X checkm8; `gaster pwn` is A7+ only and does nothing
+  here), `gaster reset`, send `pwnediBSS.dfu`, iBEC, bundle.  Tried 5 times from one laptop (i5-1135G7, xHCI, direct
+  port, no hub): `litera1n` reaches "checkm8 trigger stage" (payload 4480 bytes) and the iPad then drops off the bus (host
+  sees descriptor read -71/-75, "unable to enumerate"); it never returns as pwned DFU.  Sometimes `litera1n` hangs before
+  the reset stage until a USB port reset (ioctl USBDEVFS_RESET 0x5514).  `apple-mfi-fastcharge` was bound to the DFU
+  device and resets it; unloading/blacklisting it did not change the result.  `RA1N_ABORT_TIMEOUT=1000000` did not help.
+- Consequence: every Linux boot still needs the iOS kDFU chain (tools/kdfu-boot-p102.sh), so iOS must stay bootable.
+  Do not give Linux the NAND blocks inside `fsys` while iOS is the launch pad: iOS's FTL treats unused blocks as free and
+  every iOS boot may write there.  Needs a reliable tether (another pwn host) before iOS is removed.
+- Do not kill litera1n mid-exploit: the DFU session is then unusable until the device is re-entered into DFU.
+- The NAND write path now exists in userspace (tools/nand/ppnw.c, tested on erased block 1008 of each die); the "never
+  issue program/erase" line above is superseded: it is allowed only on erased blocks >= 64, gated by PPNW_I_UNDERSTAND.
