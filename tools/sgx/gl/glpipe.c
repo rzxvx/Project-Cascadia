@@ -1,4 +1,4 @@
-/* glpipe -- renders in flight: N renders kicked with a glFlush between and no read back, then one read back
+/* glpipe -- (argv: renders, triangles a render) renders in flight: N renders kicked with a glFlush between and no read back, then one read back
  * (docs/research/p105-mesa.md, M33): a lookup in an if on a uniform, in a
  * loop of a uniform count, before and after one, in nested loops, in an
  * if/else on a varying; a mipmapped texture's level in a loop; dFdx and
@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define W 64
 #define H 64
@@ -105,22 +106,36 @@ main(int argc, char **argv)
 	glViewport(0, 0, W, H);
 	glEnableVertexAttribArray(0);
 	p = program("gl_FragColor = vec4(float(n) * 0.1, 0.0, 0.0, 1.0);");
-	for (int round = 0; round < 4; round++) {
-		for (int i = 0; i < n; i++) {
-			glUniform1i(glGetUniformLocation(p, "n"), i % 10);
-			glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
-			glClear(GL_COLOR_BUFFER_BIT);
-			glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-			glFlush();
-		}
-		glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
-		{
-			int want = (int)(((n - 1) % 10) * 0.1f * 255 + 0.5f), got = px[4 * (W * H / 2 + W / 2)];
+	{
+		int tris = argc > 2 ? atoi(argv[2]) : 2;
+		float *tv = malloc(sizeof(float) * 6 * tris);
+		int slow = 0;
 
-			printf("round %d: %d flushed renders, centre red %d, want %d%s\n", round, n, got, want,
-			       abs(got - want) > 2 ? " WRONG" : "");
-			bad += abs(got - want) > 2;
+		for (int t = 0; t < tris; t++) {
+			float x = -0.9f + 1.8f * (t % 16) / 16.0f, y = -0.9f + 1.8f * ((t / 16) % 16) / 16.0f, d = 0.05f;
+
+			tv[6 * t + 0] = x, tv[6 * t + 1] = y;
+			tv[6 * t + 2] = x + d, tv[6 * t + 3] = y;
+			tv[6 * t + 4] = x, tv[6 * t + 5] = y + d;
 		}
+		p = program("gl_FragColor = vec4(0.5, 0.0, 0.0, 1.0);");
+		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, tv);
+		for (int i = 0; i < n; i++) {
+			struct timespec a, b;
+
+			clock_gettime(CLOCK_MONOTONIC, &a);
+			glClear(GL_COLOR_BUFFER_BIT);
+			glDrawArrays(GL_TRIANGLES, 0, 3 * tris);
+			glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+			clock_gettime(CLOCK_MONOTONIC, &b);
+			if ((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 > 1000) {
+				printf("render %d of %d triangles took %ld ms\n", i, tris,
+				       (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000);
+				slow++;
+			}
+		}
+		printf("%d renders of %d triangles, %d slow\n", n, tris, slow);
+		bad = slow != 0;
 	}
 	eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 	eglTerminate(dpy);

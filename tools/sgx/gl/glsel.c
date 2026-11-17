@@ -78,20 +78,18 @@ to8(float v)
 
 
 static const struct { const char *name, *body; } cases_[] = {
-	{ "bool ? 0.2 : 0.6", "float k = bt ? 0.2 : 0.6; gl_FragColor = vec4(k * 0.125, 0.0, 0.0, 1.0);" },
-	{ "bool ? 0.6 : 0.2", "float k = bt ? 0.6 : 0.2; gl_FragColor = vec4(k * 0.125, 0.0, 0.0, 1.0);" },
-	{ "n!=0 ? 0.2 : 0.6", "float k = n != 0 ? 0.2 : 0.6; gl_FragColor = vec4(k * 0.125, 0.0, 0.0, 1.0);" },
-	{ "bool ? 0.25 : 0.5", "float k = bt ? 0.25 : 0.5; gl_FragColor = vec4(k * 0.125, 0.0, 0.0, 1.0);" },
-	{ "bool ? 0.2 : 0.0", "float k = bt ? 0.2 : 0.0; gl_FragColor = vec4(k * 0.125, 0.0, 0.0, 1.0);" },
-	{ "bool ? 0.0 : 0.6", "float k = bt ? 0.0 : 0.6; gl_FragColor = vec4(k * 0.125, 0.0, 0.0, 1.0);" },
-	{ "mix by float(bool)", "float k = mix(0.6, 0.2, float(bt)); gl_FragColor = vec4(k * 0.125, 0.0, 0.0, 1.0);" },
-	{ "if (bt) 0.2 else 0.6", "float k = 0.6; if (bt) k = 0.2; gl_FragColor = vec4(k * 0.125, 0.0, 0.0, 1.0);" },
-	{ "float(n) ? 0.2 : 0.6", "float k = float(n) > 0.5 ? 0.2 : 0.6; gl_FragColor = vec4(k * 0.125, 0.0, 0.0, 1.0);" },
-	{ "splat: vec4(bool ? 0.2 : 0.6) * 0.125 (red)", "gl_FragColor = vec4(bt ? 0.2 : 0.6) * vec4(0.125, 0.125, 0.0, 1.0);" },
-	{ "splat, highp", "highp float k = bt ? 0.2 : 0.6; gl_FragColor = vec4(k) * vec4(0.125, 0.125, 0.0, 1.0);" },
-	{ "vec4(bt ? 0.2 : 0.6) plain", "gl_FragColor = vec4(bt ? 0.2 : 0.6);" },
-	{ "vec4(float(bt)) plain", "gl_FragColor = vec4(float(bt));" },
-	{ "bt ? vec4(0.2) : vec4(0.6)", "gl_FragColor = bt ? vec4(0.2) : vec4(0.6);" },
+	{ "v", "gl_FragColor = vec4(v, 0.0, 1.0);" },
+	{ "abs(v - c)", "gl_FragColor = abs(vec4(v, 0.0, 1.0) - vec4(0.5, 0.5, 0.0, 1.0));" },
+	{ "(v - c) * 1e5", "gl_FragColor = (vec4(v, 0.0, 1.0) - vec4(0.5, 0.5, 0.0, 1.0)) * 1e5;" },
+	{ "abs(v - c) * 1e5", "gl_FragColor = abs(vec4(v, 0.0, 1.0) - vec4(0.5, 0.5, 0.0, 1.0)) * 1e5;" },
+	{ "highp abs(v - c) * 1e5", "highp vec4 a = vec4(v, 0.0, 1.0); gl_FragColor = abs(a - vec4(0.5, 0.5, 0.0, 1.0)) * 1e5;" },
+	{ "highp abs(v - 24...) * 1e5", "highp vec4 a = vec4(v * 0.0 + 24.0, -3.0, 7.0); gl_FragColor = abs(a - vec4(24.0, -3.0, 7.0, 100.0)) * 1e5;" },
+	{ "highp v*0+24 - 24 (zero)", "highp vec4 a = vec4(v.x * 0.0 + 24.0); gl_FragColor = abs(a - vec4(24.0));" },
+	{ "highp x * 1e5", "highp float a = v.x; gl_FragColor = vec4(a * 1e5);" },
+	{ "x * 1e3", "gl_FragColor = vec4(v.x * 1e3);" },
+	{ "x * 100", "gl_FragColor = vec4(v.x * 100.0);" },
+	{ "x * 65504", "gl_FragColor = vec4(v.x * 65504.0);" },
+	{ "x * 1e5 (mediump)", "mediump float a = v.x; gl_FragColor = vec4(a * 1e5);" },
 };
 
 int
@@ -119,29 +117,28 @@ main(void)
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt, 0);
 	glViewport(0, 0, W, H);
 	glEnableVertexAttribArray(0);
-	if (getenv("ATTR5")) {
-		static const float whole[16] = { 24, -3, 7, 100, 24, -3, 7, 100, 24, -3, 7, 100, 24, -3, 7, 100 };
+	if (getenv("ATTRS")) {
+		static const float data[64] = { 24, -3, 7, 100 };
 
-		glEnableVertexAttribArray(5);
-		glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, 0, whole);
+		for (const char *e = getenv("ATTRS"); *e; e++)
+			if (*e >= '1' && *e <= '8') {
+				glEnableVertexAttribArray(*e - '0');
+				glVertexAttribPointer(*e - '0', 4, GL_FLOAT, GL_FALSE, 16, data);
+			}
 	}
 	for (unsigned c = 0; c < sizeof(cases_) / sizeof(cases_[0]); c++) {
-		printf("%-26s k for n = 0, 1:", cases_[c].name);
-		for (int n = 0; n <= 1; n++) {
-			GLuint p = program(cases_[c].body);
+		GLuint p = program(cases_[c].body);
+		const uint8_t *q;
 
-			glUniform1i(glGetUniformLocation(p, "n"), n);
-			glUniform1i(glGetUniformLocation(p, "bt"), n);
-			glUniform1f(glGetUniformLocation(p, "fn"), n * 0.5f);
-			glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
-			glClearColor(0, 0, 0, 0);
-			glClear(GL_COLOR_BUFFER_BIT);
-			glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-			glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
-			printf(" %.3f", px[4 * (W * H / 2 + W / 2)] * 8 / 255.0);
-			glDeleteProgram(p);
-		}
-		printf("\n");
+		(void)p;
+		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+		glClearColor(0.5, 0.5, 0.5, 0.5);
+		glClear(GL_COLOR_BUFFER_BIT);
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
+		q = px + 4 * (W * H / 2 + W / 4);
+		printf("%-30s centre-left %3d %3d %3d %3d\n", cases_[c].name, q[0], q[1], q[2], q[3]);
+		fflush(stdout);
 	}
 	eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 	eglTerminate(dpy);

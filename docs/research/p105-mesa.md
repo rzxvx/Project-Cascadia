@@ -2587,3 +2587,20 @@ M39, with `SGX_DEBUG=rt` (the render target data at the kick against what a time
 The device went to iOS after a battery-low crash in between; back with
 `irecovery -c "setenv auto-boot true"`, `saveenv`, `reboot` (ideviceenterrecovery
 sets auto-boot false -- do not use it: the way in is tools/p102-run.sh from iOS).
+
+M39, narrowed (a run with `GLVARY_KMSG=1` writes each check's name to /dev/kmsg):
+
+- the timeouts are not the first render, nor a leak: they are exactly two renders of `glvary`, "whole numbers through a varying" and "a uniform bool's select, false", each 2 s late (the kernel's render timeout), and the microkernel restart that follows is what the wrong pixels come from -- the next render comes out as the one before it (173 = the div case's colour);
+- "whole numbers" alone (`GLVARY_ONLY=...`) is right with no timeout, and it is right after any of the n-varying cases; it hangs only after "a mat3 and a float, packed" has run in the process, however many right renders come between (`GLVARY_AFTER`), with the attribute arrays disabled again (`GLVARY_DISABLE`), with any `SGX_CC`, and with every draw's vertex size (state word 16) forced the same (`SGX_VSIZE`);
+- the TA command and the 3D block of the hanging render are word for word those of the right one; the draws differ in the state slot (state 6 `0dfbf110`, not `0dfbf108`) and in one fetch data word (`00f68983` for `00f68603`), both of them where the render's own memory put things;
+- `glpipe N T` (N renders of T triangles, no wrong ones, no read back but one pixel): 40 renders of 2, 32 and 256 triangles all in time -- not a count, not a parameter buffer running out;
+- `glsel` with attribute arrays 1..5 enabled and unused: right.
+
+So the render hangs depending on something an earlier render left that is
+neither in the TA command, nor in the 3D block, nor in the arrays
+`SGX_DEBUG=rt` shows changing.  Left: the vertex data and the fetch row
+(the layout of the render's memory), the microkernel's own state.
+The "whole numbers through a varying" wrong pixels in a run that does not
+hang (alone: `ok`; with `SGX_DEBUG`: the same) are 1-ulp: the 554's
+interpolation of an equal value at three vertices is not exact (24.000002),
+unlike the 543's; that is not ours.

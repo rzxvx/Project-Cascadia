@@ -2050,7 +2050,8 @@ render(struct sgx_frame *f, struct sgx_resource *rt, const struct sgx_frame_layo
    if (l) {
       /* the vertex's size in words (31:24); three bits a varying, 111 for
        * four components; a bit a varying kept as F16 */
-      full[16] = (4 + 4 * l->nvaryings) << 24 | (full[16] & 0x00ffffff);
+      full[16] = (getenv("SGX_VSIZE") ? strtoul(getenv("SGX_VSIZE"), NULL, 0) : 4 + 4 * l->nvaryings) << 24 |
+               (full[16] & 0x00ffffff);
       full[19] = 0;
       for (i = 0; i < l->nvaryings; i++)
          full[19] |= 7u << 3 * i;
@@ -2245,7 +2246,8 @@ draw_state(struct sgx_frame *f, const struct sgx_frame_draw *d, const struct sgx
          return -EINVAL;
       full[6] = 1u << 27 | (iter_pds_at(f, l->colour, f32) >> 4 & 0x07ffffff);
    }
-   full[16] = (4 + 4 * l->nvaryings) << 24 | (full[16] & 0x00ffffff);
+   full[16] = (getenv("SGX_VSIZE") ? strtoul(getenv("SGX_VSIZE"), NULL, 0) : 4 + 4 * l->nvaryings) << 24 |
+               (full[16] & 0x00ffffff);
    full[19] = 0;
    for (unsigned i = 0; i < l->nvaryings; i++)
       full[19] |= 7u << 3 * i;
