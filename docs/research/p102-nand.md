@@ -121,3 +121,13 @@ cau << 19, 4 address bytes; `./cascadia build` passes it for BOARD=p102ap).  The
 Kernel: `patches/files/drivers/mtd/devices/mtd-apple-h2fmi.c` now takes its geometry from the match data
 (`apple,s5l8940x-fmi` = A5, `apple,s5l8955x-fmi` = A6X: caus, blocks, pages_shift, row_bytes) and `dts/p102ap.dts` has
 the `nand` node (8 MTDs, one per CAU, read-only).  Built; not yet booted.
+
+### Booted with the MTD driver (2026-11-17)
+
+`/proc/mtd`: 8 devices `apple-nand0..7`, 4.08 GiB each (2088 blocks x 2 MiB), one per (bus, CAU); dmesg
+`apple-h2fmi: 8 dies, 2088 blocks of 2048 KiB each, read-only`.  `dd if=/dev/mtd0ro bs=16384 skip=$((54*128))` is
+byte-identical to the userspace `nandctl` read of the same page.  Reading an odd page (block 81, page 0: metadata type 0)
+trips `WARN_ON_ONCE` in `mtd_read()` (short read with -EBADMSG/-EUCLEAN): core noise for a page the PPN does not call good,
+not a driver fault.  Do not use `nandctl`/`iosnand` while the MTD driver is bound and busy: one command sequence per bus.
+
+Nothing in this work programs or erases the NAND; the kernel driver has no write path and `MTD_NO_ERASE`.

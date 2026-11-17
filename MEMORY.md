@@ -314,3 +314,12 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
 - [2026-11-16] Mesa port to the iPad 4, step A done: sgx_rt.c has model 554 (sgx_rt_layout_model), verified byte-identical to the 554 kext (rtemu554.py) on 63 sizes with mesa/host/rt554-test.py. Next: the frame template (sgx_template.c / frame.py equivalents) for the 554 against the captures, then build Mesa for armhf and run on the device (renderD128 exists there).
 
 - [p102 Mesa, 2026-11-16] Mesa's SGX driver runs on the iPad 4 (SGX554MP4): clears and draws pass (gltri 11/11, glblend 14/14, glsize 15/15, glcull 21/21). SGX554 differences in sgx_template.c/sgx_frame.c keyed on dev->model: TA command 0x140 bytes with +0x14 = 0x10000000; 3D block GL words +4 from +0x8c and +0x14 from +0xfc (PDS words at +0x9c/+0x110); no dummy load in USSE programs; eot r0 0x00108000; VDM state-load words carry bit 16; frame fence at details +0x1c. Needs the 554 event program in a local pack (build/pack554; not committed). Open: textures, uniform arrays/loops, 7-8 varyings. Test each program after a fresh `echo 0/1 > /sys/kernel/debug/apple-sgx/boot`.
+
+## 2026-11-17 — p102 NAND (append-only)
+- iPad 4 NAND reads work read-only.  Needs iBEC's own NAND init: the autogo trampoline has a `nand` step
+  (`scripts/patch-ibec-autogo-p102.py`, default on; dbg-cycle default iBEC is `iBEC.nand.plain.dfu`).  Without it the PPN
+  answers 0x50 (error pending) and reads zero; a 3-byte row also makes it sticky-error until reboot.
+- A6X: PMGR FMI gates start at 0x3f1010c8 (not 0xc4), page row = page | blk<<7 | cau<<19 as 4 bytes, 4 CAUs x 2088
+  blocks x 128 pages, LwVM chunks 32 MiB.  System partition = plain HFSX; Data is content-protected.
+- Never issue program/erase/set-feature to this NAND (it holds the user's iOS): tools have an opcode allowlist and the MTD
+  driver has no write path.
