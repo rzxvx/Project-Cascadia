@@ -61,6 +61,9 @@
 
 extern volatile uint32_t *ppn_fmi[PPN_BUSES], *ppn_fmc[PPN_BUSES], *ppn_ecc[PPN_BUSES];
 extern volatile uint32_t *ppn_pmgr;
+extern int ppn_row_bytes;
+extern uint32_t ppn_addr_hi;
+uint32_t ppn_gate_base(void);           /* PMGR offset of FMI0's gate; env PPN_GATE_BASE (A6X: 0xc8) */
 
 int ppn_open(void);                     /* map everything; exits on failure */
 int ppn_ce_ok(int ce);                  /* a chip behind this CE (ce-bitmap 0x101) */

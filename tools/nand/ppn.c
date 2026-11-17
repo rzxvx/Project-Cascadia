@@ -42,6 +42,19 @@
 volatile uint32_t *ppn_fmi[PPN_BUSES], *ppn_fmc[PPN_BUSES], *ppn_ecc[PPN_BUSES];
 volatile uint32_t *ppn_pmgr;
 
+/* Page-read address length.  iBEC: 3 bytes (A5) or, for PPN spec versions above 0x104ff, 4 (boot page) /
+ * 8 (regular read, two words).  PPN_ROWBYTES / PPN_ADDR_HI override while the A6X format is worked out. */
+int ppn_row_bytes = 3;
+uint32_t ppn_addr_hi;
+
+/* PMGR offset of FMI0's first gate.  A5: 0xc4 (ADT clock ids 59-62).  A6X: 0xc8 -- FMI0 0xc8, FMI0-BCH 0xcc,
+ * FMI1 0xd0, FMI1-BCH 0xd4, FMI-DLL 0xd8 (device-clocks of the p102 ADT).  PPN_GATE_BASE=0xc8 selects it. */
+uint32_t ppn_gate_base(void)
+{
+    const char *e = getenv("PPN_GATE_BASE");
+    return e ? strtoul(e, NULL, 0) : 0xc4;
+}
+
 /* first byte, and the second one it may be paired with (0 = none) */
 static const uint8_t READ_ONLY_OPS[][2] = {
     { 0xff, 0 },        /* reset */
@@ -69,6 +82,10 @@ static void *map(int fd, uint32_t pa)
 
 int ppn_open(void)
 {
+    if (getenv("PPN_ROWBYTES"))
+        ppn_row_bytes = strtoul(getenv("PPN_ROWBYTES"), NULL, 0);
+    if (getenv("PPN_ADDR_HI"))
+        ppn_addr_hi = strtoul(getenv("PPN_ADDR_HI"), NULL, 0);
     int fd = open("/dev/mem", O_RDWR | O_SYNC);
     if (fd < 0) {
         perror("/dev/mem");
@@ -148,7 +165,7 @@ int ppn_lock(int bus)
 
 int ppn_gates_on(int bus)
 {
-    uint32_t a = R(ppn_pmgr, 0xc4 + bus * 8), b = R(ppn_pmgr, 0xc8 + bus * 8);
+    uint32_t a = R(ppn_pmgr, ppn_gate_base() + bus * 8), b = R(ppn_pmgr, ppn_gate_base() + 4 + bus * 8);
     if ((a & 0xf0) != 0xf0 || (b & 0xf0) != 0xf0) {
         fprintf(stderr, "FMI%d clock gates off (0x%08x 0x%08x); not touching it\n", bus, a, b);
         return 0;
@@ -179,10 +196,10 @@ void ppn_recover(int bus)
     uint32_t v[sizeof(FMC_KEEP) / sizeof(FMC_KEEP[0])];
     for (size_t i = 0; i < sizeof(v) / sizeof(v[0]); i++)
         v[i] = R(fmc[bus], FMC_KEEP[i]);
-    uint32_t g = R(ppn_pmgr, 0xc4 + bus * 8);
-    W(ppn_pmgr, 0xc4 + bus * 8, g | 0x80000000u);
+    uint32_t g = R(ppn_pmgr, ppn_gate_base() + bus * 8);
+    W(ppn_pmgr, ppn_gate_base() + bus * 8, g | 0x80000000u);
     usleep(10);
-    W(ppn_pmgr, 0xc4 + bus * 8, g & ~0x80000000u);
+    W(ppn_pmgr, ppn_gate_base() + bus * 8, g & ~0x80000000u);
     W(fmi[bus], FMI_CONTROL, 6);
     for (size_t i = 1; i < sizeof(v) / sizeof(v[0]); i++)
         W(fmc[bus], FMC_KEEP[i], v[i]);
@@ -256,6 +273,8 @@ static int ppn_cmd_addr_cmd(int bus, uint8_t op, uint8_t op2, uint32_t addr, int
 {
     nand_cmd2(bus, op, op2);
     W(fmc[bus], FMC_ADDR0, addr);
+    if (naddr > 4)
+        W(fmc[bus], FMC_ADDR0 + 4, ppn_addr_hi);      /* ADDR1: bytes 4..7 */
     W(fmc[bus], FMC_ADDRNUM, (naddr + 7) & 7);
     W(fmc[bus], FMC_RW_CTRL, 0xb);
     return wait_done(fmc[bus], FMC_STATUS, 0xb, 0xb);
@@ -416,7 +435,7 @@ int ppn_read_page(int bus, int ce, uint32_t row, uint8_t *buf, uint32_t len, uin
     *st = 0;
     W(fmc[bus], FMC_CE_CTRL, 1u << ce);
     clear_irqs(bus);
-    if (ppn_cmd_addr_cmd(bus, 0x0a, 0x37, row, 3) == 0 && ppn_status(bus, st) == 0)
+    if (ppn_cmd_addr_cmd(bus, 0x0a, 0x37, row, ppn_row_bytes) == 0 && ppn_status(bus, st) == 0)
         r = ppn_data_out(bus, buf, len);
     ppn_cmd1(bus, 0x77);
     W(fmc[bus], FMC_CE_CTRL, 0);

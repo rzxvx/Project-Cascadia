@@ -73,3 +73,32 @@ Tooling: `tools/p102/kcre/ibec-dis.py` (capstone Thumb, whole image -> ibec.s) a
    iosnand-style FTL read on top (A6X FTL is `AppleSwissPPNFTL`, ppn-ftl-ver 2, same family).
 4. Alternative cheap route: patch the iBEC we boot Linux from so it runs its own NAND init
    before handoff (iBoot does that on A5); then ppn.c-style reads may work unchanged.
+
+## RESULT (2026-11-17, same day): reads work on the A6X — read-only
+
+Everything below was done with read commands only (read ID, PPN get-feature / device params, page read).
+No program, erase or set-feature was issued by us; iBEC's own init does set the PPN's volatile config.
+
+1. **iBEC must run its own NAND init before the handoff.**  `scripts/patch-ibec-autogo-p102.py` has a new
+   `AUTOGO_STEPS=nand,flush,icache,jump` step that calls iBEC's h2fmi init wrapper (0x9ff03018, thumb 0xbff03019)
+   from the autogo trampoline.  Build: `build/firmware-p102/iBEC.nand.plain.dfu`; boot with
+   `IBEC=$PWD/build/firmware-p102/iBEC.nand.plain.dfu tools/p102-run.sh`.  Static call-tree check: nothing
+   reachable from it is the erase / write / write-bootpage code.  After it: status 0x40, firmware
+   `030800P`, device params read back correctly (4 CAUs, 2088 blocks/CAU, 128 pages/block, 16 KB pages).
+   (Needs the docker shims for arm-linux-gnueabihf-gcc/objcopy, see the patcher.)
+2. **A6X PMGR gates are shifted.**  ADT device-clocks: FMI0 0x3f1010c8, FMI0-BCH 0xcc, FMI1 0xd0, FMI1-BCH 0xd4,
+   FMI-DLL 0xd8 (A5: 0xc4..0xd0).  So "FMI0 gates off" in the first notes was a wrong-register read; both buses
+   are on.  `nandctl` takes `PPN_GATE_BASE=0xc8`.
+3. **Page-read address is 4 bytes, not 3.**  iBEC: for PPN spec versions above 0x104ff the address is 4 bytes
+   (boot page) / 8 (regular, two words); the A5 tool's 3 bytes gets status 0x50 (error) and leaves the PPN
+   in a sticky error state (even get-feature then fails until a reboot).  With `PPN_ROWBYTES=4` and
+   row = page | block << 7 | cau << 19 a read returns status 0x40 (good) / 0x49 (erased) / 0x45 (retired block).
+4. **Format.**  Same 4 x (1024 data, 16 meta, 3072 data) = 16448 bytes as the A5.  Metadata is plain and
+   identical in layout (type, flags, u48 seq +1 per 4 KB, u32 LBA, u32 seq>>16).  The System partition data is
+   plain HFS+ (UTF-16 catalog names read straight out of the pages); the Data partition looks encrypted
+   (entropy 7.99) — expected, it is content-protected.
+5. Tools: `tools/nand/ppn.c` got `PPN_GATE_BASE`, `PPN_ROWBYTES`, `PPN_ADDR_HI`.  Remaining A5 constants
+   (1064 blocks, 256 pages, 2 CAUs, 4 dies, ppn.h) are still hard-coded in nandctl/iosnand/the kernel driver.
+
+Still read-only.  Writing (an FTL for Linux, or sharing with iOS) is a separate decision: see "Sharing the NAND"
+in p105-nand.md — the same risk analysis applies.

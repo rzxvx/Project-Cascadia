@@ -96,7 +96,7 @@ int main(int argc, char **argv)
 
     if (argc >= 2 && !strcmp(argv[1], "regs")) {
         for (int b = 0; b < 2; b++) {
-            printf("FMI%d gates: 0x%08x 0x%08x\n", b, R(ppn_pmgr, 0xc4 + b * 8), R(ppn_pmgr, 0xc8 + b * 8));
+            printf("FMI%d gates: 0x%08x 0x%08x\n", b, R(ppn_pmgr, ppn_gate_base() + b * 8), R(ppn_pmgr, ppn_gate_base() + 4 + b * 8));
             if (!ppn_gates_on(b))
                 continue;
             dump("  FMI", ppn_fmi[b], FMI_BASE(b), 0x40, 1);

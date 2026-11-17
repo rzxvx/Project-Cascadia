@@ -103,9 +103,14 @@ def patch_autogo(data: bytearray) -> bytearray:
 
     tramp_va = base + TRAMPOLINE_OFF
 
-    # 5. Build trampoline (AUTOGO_STEPS = comma list of: flush, icache, jump)
+    # 5. Build trampoline (AUTOGO_STEPS = comma list of: nand, flush, icache, jump)
     steps = os.environ.get("AUTOGO_STEPS", "flush,icache,jump").split(",")
     parts = []
+    if "nand" in steps:
+        # iBEC's own NAND init (h2fmiInit wrapper at 0x9ff03018, run once): clocks the FMI blocks, resets the
+        # bus, reads the PPN ID/params, sets DDR and trains the DLL.  Read side only (no program/erase in it).
+        # Without it the PPN answers "ready + error pending" (0x50) and reads zeros.  docs/research/p102-nand.md
+        parts.append("    ldr r3, =0xbff03019\n    blx r3\n")
     if "flush" in steps:
         parts.append("    ldr r3, =0xbff231cc\n    blx r3\n")
     if "icache" in steps:
