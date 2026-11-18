@@ -349,3 +349,25 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
   neither read the charge state nor raise the input current.  Laptop side: the kernel module apple_mfi_fastcharge only sends
   the iPad the vendor request "the host offers 2500 mA" (0x40, wValue=wIndex=2500, default 0); it does not change what the port
   supplies.  It was blacklisted on 2026-11-17 (/etc/modprobe.d/no-apple-mfi.conf) while debugging checkm8; that did not help.
+
+## 2026-11-17: boot bisect -- colour stripes gone, text invisible, and why the debug console cannot simply go
+- The p102ap boot is FLAKY unless the early framebuffer console from tools/debug is active.  Control with the full patches
+  (1,2,3, MARK=1 KEEPWDT=1): 5/5 boots (gadget up 6-10 s after the upload).  Clean kernel (no debug code): 0/1.  The same
+  tree with the console silent from the start (dbg_quiet = true at boot), or with only head.S/mmu.c/head-common pieces
+  put back: about 1 boot in 6 (V7: 1 pass, 3 fails in trials, V8 without the battery node: 0/5, V8 with the pre-NAND iBEC: 0/5).
+  Earlier single passes of a silenced build were luck.  Not the battery node, not the iBEC NAND step.
+- Failure signature: the iPad stays visible as Recovery (05ac:1281) until the 90 s KEEPWDT reset (~89 s, then iOS at ~109 s);
+  a good boot drops 1281 at ~4 s and shows the gadget 0525:a4aa at 6-10 s.  So the kernel hangs before the gadget driver.
+- What does not matter: the colour stripes (DBGSTAMP rows 800..1600 in the decompressor, head.S, head-common.S, dbg_stamp):
+  stamps off + text on = 5/5 (tools/debug/kernel-fbconsole-debug-4-no-stamps.patch).
+- What does: the console's drawing work.  Drawn black on black (same stores, same bus traffic, invisible) = 5/5
+  (tools/debug/kernel-fbconsole-debug-6-invisible-text.patch, DBG_INK).  Working theory: the boot is a race against
+  something asynchronous in early boot (a few hundred ms of uncached framebuffer stores through early boot hides it); the
+  race itself is not identified.  The old spin loop at stext did not help because the slowness needed is later, with
+  caches/MMU on.  Next, if wanted: replace the drawing with a plain delay and find the minimum and the place (that
+  also finds the race).
+- scripts/apply-p102-boot-debug.sh applies the series (1,2,3,4,6) idempotently from scripts/build-kernel.sh for BOARD=p102ap;
+  before, the patches were hand-applied in the untracked build/linux and a fresh clone would have built a kernel that
+  rarely boots.  Do not drop keep_bootcon (dropping it hung the boot, 11-14).
+- KEEPWDT=1 builds reset to iOS after 90 s on a hung boot: use them for boot experiments, with a USB timeline per trial
+  (/tmp/trials.sh pattern: dbg-cycle NOWAIT, then poll lsusb every 2 s).
