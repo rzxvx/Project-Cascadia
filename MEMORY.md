@@ -383,3 +383,7 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
   steps, Hold = screen off/on; touchd and p105-keys both touch the backlight: touchd leaves a level it did not set alone).
 - Done 2026-11-18: keyboard hidden at boot on the iPad 4 (touchd starts fbkeyboard on the first three-finger hold),
   banner rewritten for the iPad 4 in stage 2 (no volume/power lines, reboot instead of poweroff).
+
+## 2026-11-18: iPad 4 buttons measured
+- bprobe (3 presses each): Home = GPIO 0, Hold = GPIO 1, Volume Up = GPIO 3, Volume Down = GPIO 12 (not 4 as the ADT decode suggested; pin 4 never moved). Side switch showed no transition on pins 0-31: unmapped.
+- dts/p102ap.dts now has a gpio-keys node with those four; p105-keys (already started by stage 2) uses it. Not yet verified on the device after a reflash.

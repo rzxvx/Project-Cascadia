@@ -157,6 +157,44 @@
 		};
 	};
 
+	/*
+	 * Buttons, as measured on the iPad 4 with tools/p102/bprobe.c (each pressed
+	 * three times): Home pin 0, Hold pin 1, Volume Up pin 3, Volume Down pin 12.
+	 * The ADT /buttons node suggested Volume Down on pin 4, which never moved;
+	 * the side switch showed nothing on pins 0-31, so it is not wired here yet.
+	 * All active low (flag 1).  Read by /sbin/p105-keys (volume = backlight,
+	 * Hold = screen off/on).
+	 */
+	gpio-keys {
+		compatible = "gpio-keys";
+		autorepeat;
+
+		home {
+			label = "Home";
+			gpios = <&gpio 0 1>;
+			linux,code = <172>;
+			debounce-interval = <20>;
+		};
+		hold {
+			label = "Hold";
+			gpios = <&gpio 1 1>;
+			linux,code = <116>;
+			debounce-interval = <20>;
+		};
+		volume-up {
+			label = "Volume Up";
+			gpios = <&gpio 3 1>;
+			linux,code = <115>;
+			debounce-interval = <20>;
+		};
+		volume-down {
+			label = "Volume Down";
+			gpios = <&gpio 12 1>;
+			linux,code = <114>;
+			debounce-interval = <20>;
+		};
+	};
+
 	soc: soc@30000000 {
 		compatible = "simple-bus";
 		#address-cells = <1>;
