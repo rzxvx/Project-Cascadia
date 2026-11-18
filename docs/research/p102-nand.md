@@ -231,3 +231,33 @@ metadata (block states, wear, checkpointed map) must be on the other dies, which
 user chunk hold a counter that is the same for both chunks of a pair (0xc34 for chunks 0-1, 0xc35 for 2-3 in block 2 page
 62), meaning not yet understood.  Next, with the device: find which die/blocks hold the checkpoint (scan for metadata types
 other than 1 and 2 outside block 0, die by die), then the FTL restore code in the kernelcache.
+
+## FTL = SFTL ("Swiss" PPN FTL), first look at the kext (2026-11-18)
+
+Source: `AppleSwissPPNFTL` in `~/Code/scratch/ipad4_hardware_dump/kernelcache.release.p102`.  NOTE this kernelcache is
+iOS 10.3.3 (xnu-3789.70.16, SDK 14G33), not the 8.4.1 on the device; the kext is IOFlashStorage-738.50.2.  The on-disk
+format has to be checked against the real dumps (it matched on every point below) and ideally against the 8.4.1 kext
+from the device's System partition.  Kext at vm 0x811a9000 (0x32000 bytes, symbols stripped; `__text` 0x1bdbc bytes,
+Thumb-2).  `tools/nand/kext-xrefs.py` (string xrefs per function, `ldr r,[pc]; add r,pc` pattern) and `kext-dis.py`.
+
+Source files compiled in (from the assert strings): `WhimoryPPN/Core/SFTL/` s_btoc.c, s_cxt.c, s_cxt_diff.c,
+s_cxt_load.c, s_cxt_save.c, s_fmt.c, s_gc.c, s_geom.c, s_init.c, s_scan (s_scan_all_sb at 0x811add58), plus an L2V tree
+(`L2V.Pool.Node`, spans/"cu"), trim, and the PPN VFL/FPART layers.  Vocabulary: SB = superblock, VBA = virtual block
+address, span, weaveSeq, BTOC = block table of contents (written at the end of an SB), CXT = context checkpoint
+(base, stats, SB array, userSeq, reads, batch), zone (GC unit).
+
+Confirmed on the dumps (bus 0, CAU 0 and 1):
+- A superblock is block number b on all 8 dies.  Within it chunks are woven: a page is 4 chunks with consecutive 48-bit
+  sequence numbers (metadata +2), the same page on the next die continues 8 chunks later ... the next page of the same
+  die is +32.  CAU1 page 0 = CAU0 page 0 + 8 (so the die slot order is not CAU-major; not yet pinned down).
+- Within a page the 4 chunks carry consecutive LBAs, and consecutive pages of one die step the LBA by 32 (a sequential
+  write is striped over the 8 dies), so LBA = base + weave position for a sequential run.
+- Retired blocks are not "all-zero metadata by design": their status is 0x45 in the `.st` files (ECC error, all pages),
+  13 on this die, in a stride-8 pattern (256..312) plus 81, 316, 1093, 1101, 1105.
+- Per-SB first-page type bytes seen by s_scan_all_sb: 1 and 2 are data/padding, 0x1f is read with halfword 0x11f
+  (CXT?), 0x1c marks something skipped.  None of 0x1f/0x1c occurs on bus0 CAU0/1 outside block 0, so the CXT/BTOC
+  superblocks are not in the two dumped dies or use the page type differently.
+
+What this means for writing: iOS's own recovery path (`s_cxt_boot`: "unclean shutdown; adopted %d spans") scans
+superblocks newer than the checkpoint and adopts them, so appending a fully woven superblock with higher sequence
+numbers may be accepted by iOS without a valid checkpoint.  Not tested, and a bad guess could cost the whole Data volume.
