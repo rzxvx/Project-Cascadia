@@ -371,3 +371,15 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
   rarely boots.  Do not drop keep_bootcon (dropping it hung the boot, 11-14).
 - KEEPWDT=1 builds reset to iOS after 90 s on a hung boot: use them for boot experiments, with a USB timeline per trial
   (/tmp/trials.sh pattern: dbg-cycle NOWAIT, then poll lsusb every 2 s).
+
+## 2026-11-18: iPad 4 buttons -- not wired yet
+- The iPad mini's `gpio-keys` node (dts/p105ap.dts: Home 0, Hold 1, Vol Up 2, Vol Down 3, switch 4) does NOT carry over.  The iPad 4
+  ADT (`/buttons`, function-button_*; low byte = pin, next byte = flags) decodes to: menu(Home) 0, hold 1, ringerab (side
+  switch) 2 flags 0x19, volup 3, voldown 4 flags 0x01.  Idle levels on the live device (GPIO cfg bit 0): pins 0,1,3,4 = 1,
+  pin 2 = 0 -- consistent, not proof.  Two 90-100 s probes (tools/p102/bprobe.c) saw no transition because nobody pressed
+  anything (the user had not been asked in time).  Next: ASK, wait for the go, then run `bprobe 60` while the user presses
+  Home, Hold, Vol Up, Vol Down, flips the switch; if nothing toggles on pins 0..31, scan all 248 pins.  Then add a gpio-keys
+  node to dts/p102ap.dts and let stage 2 start /sbin/p105-keys on the iPad 4 (it already does volume = brightness in 32
+  steps, Hold = screen off/on; touchd and p105-keys both touch the backlight: touchd leaves a level it did not set alone).
+- Done 2026-11-18: keyboard hidden at boot on the iPad 4 (touchd starts fbkeyboard on the first three-finger hold),
+  banner rewritten for the iPad 4 in stage 2 (no volume/power lines, reboot instead of poweroff).
