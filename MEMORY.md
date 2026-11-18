@@ -387,3 +387,4 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
 ## 2026-11-18: iPad 4 buttons measured
 - bprobe (3 presses each): Home = GPIO 0, Hold = GPIO 1, Volume Up = GPIO 3, Volume Down = GPIO 12 (not 4 as the ADT decode suggested; pin 4 never moved). Side switch showed no transition on pins 0-31: unmapped.
 - dts/p102ap.dts now has a gpio-keys node with those four; p105-keys (already started by stage 2) uses it. Not yet verified on the device after a reflash.
+- 2026-11-18: verified on the iPad 4 after reflash (c41bc6d): volume buttons change the backlight, Hold toggles the screen, Home gives an event. Side switch still unmapped.
