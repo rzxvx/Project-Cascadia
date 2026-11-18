@@ -340,6 +340,11 @@ cmd_build() {
     in_docker "arm-linux-gnueabihf-gcc -static -Os -Wall -o build/initramfs-root/sbin/p105-keys tools/p105-keys.c"
     [ -s "$ROOT/build/initramfs-root/sbin/p105-keys" ] || fail "p105-keys did not build"
     note "ok: /sbin/p105-keys (static ARM)"
+    # /sbin/touchd: idle dim (30 s without a touch -> backlight to the floor) and the three-finger hold that
+    # toggles the on-screen keyboard.  Started by stage 2 on the iPad 4.
+    in_docker "arm-linux-gnueabihf-gcc -static -Os -Wall -o build/initramfs-root/sbin/touchd tools/p102/touchd.c"
+    [ -s "$ROOT/build/initramfs-root/sbin/touchd" ] || fail "touchd did not build"
+    note "ok: /sbin/touchd (static ARM)"
     # The NAND, read-only: nandctl pokes the PPN chips, iosnand serves iOS's
     # partitions as block devices (`ios mount`).  docs/research/p105-nand.md.
     nand_def=""; [ "$BOARD" = p102ap ] && nand_def="-DPPN_A6X"     # 4 CAUs x 2088 blocks x 128 pages, 4-byte rows

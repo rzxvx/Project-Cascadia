@@ -280,6 +280,19 @@ if command -v fbkeyboard >/dev/null 2>&1; then
     fi
 fi
 
+# ------------------------------------------------- idle dim, 3-finger hold ---
+# iPad 4: after 30 s without a touch the backlight goes to level 4 (the floor; 1..256 all draw ~20 mA over off,
+# the normal 1686 draws ~460 mA more), the next touch restores it.  Three fingers held still for 0.8 s toggle the
+# on-screen keyboard (svkbd in X, fbkeyboard on the console).  tools/p102/touchd.c; waits for the digitizer.
+case "$(cat /proc/device-tree/compatible 2>/dev/null)" in
+*ipad3,5*)
+    if [ -x /sbin/touchd ]; then
+        setsid /sbin/touchd >/tmp/touchd.log 2>&1 </dev/null &
+        msg "P102: touchd (idle dim 30 s, 3-finger keyboard toggle)"
+    fi
+    ;;
+esac
+
 # --------------------------------------------------------------- buttons ---
 # Volume sets the backlight, Hold puts the screen out and back (p105-keys.c).
 if [ -x /sbin/p105-keys ]; then
