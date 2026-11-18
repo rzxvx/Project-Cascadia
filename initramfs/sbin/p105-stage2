@@ -55,6 +55,22 @@ if grep -q @ROOT@ /etc/motd 2>/dev/null; then
     awk -v w="$where" '{ sub(/@ROOT@/, w) } 1' /etc/motd > /run/motd \
         && cat /run/motd > /etc/motd
 fi
+# The template is the iPad mini's.  On the iPad 4 there are no buttons yet (no volume/power handling) and poweroff
+# hangs (the A6X has no power-off handler), so say what does work there instead.
+case "$(cat /proc/device-tree/compatible 2>/dev/null)" in
+*ipad3,5*)
+    awk '
+        /^Welcome to Alpine on Apple/ { print "Welcome to Alpine on Apple iPad 4th gen (P102AP / S5L8955X)."; next }
+        /^  (poweroff|volume buttons|power button)/ { next }
+        { print }
+        END {
+            print "  reboot          restarts (poweroff does not work on this iPad)"
+            print "  3 fingers held  shows or hides the on-screen keyboard (hidden at boot)"
+            print "  30 s untouched  dims the backlight to its floor; a touch wakes it"
+            print ""
+        }' /etc/motd > /run/motd && cat /run/motd > /etc/motd
+    ;;
+esac
 
 # zram swap (iPad 4 / A6X): ~951 MB of RAM and no disk.  Half of RAM as a zstd zram device at high priority; the
 # kernel only compresses what it would otherwise drop from the page cache or leave resident.
@@ -270,11 +286,20 @@ if command -v fbkeyboard >/dev/null 2>&1; then
     rot=
     case "$(cat /proc/device-tree/compatible 2>/dev/null)" in *ipad3,5*) rot="-r 1" ;; esac
     if [ -n "$ts" ] && [ -n "$font" ]; then
-        setsid fbkeyboard -d "$ts" -f "$font" $rot >/tmp/fbkeyboard.log 2>&1 </dev/null &
         # For `desktop`, which stops it while X owns the framebuffer and
-        # starts it again, the same way, when the session ends.
+        # starts it again, the same way, when the session ends -- and for touchd, which starts it on the
+        # first three-finger hold.
         echo "-d $ts -f $font $rot" > /run/fbkeyboard.args
-        msg "P105: fbkeyboard on $ts"
+        case "$(cat /proc/device-tree/compatible 2>/dev/null)" in
+        *ipad3,5*)
+            # iPad 4: hidden at boot; three fingers held toggle it (touchd)
+            msg "P102: fbkeyboard ready on $ts, hidden (three fingers held show it)"
+            ;;
+        *)
+            setsid fbkeyboard -d "$ts" -f "$font" $rot >/tmp/fbkeyboard.log 2>&1 </dev/null &
+            msg "P105: fbkeyboard on $ts"
+            ;;
+        esac
     else
         msg "P105: fbkeyboard installed, but no touchscreen ($ts) or font ($font)"
     fi
