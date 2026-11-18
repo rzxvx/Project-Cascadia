@@ -392,3 +392,5 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
 ## 2026-11-18: FTL study started
 - Correction: ipad4_hardware_dump/kernelcache.release.p102 is iOS 10.3.3 (xnu-3789, SDK 14G33), not 8.4.1. The NAND data on the device was written by 8.4.1; get the 8.4.1 kext from the System partition (iosnand serve + mount) to confirm the format.
 - FTL is AppleSwissPPNFTL / SFTL (WhimoryPPN/Core/SFTL). Superblock = same block index on all 8 dies, woven pages of 4 chunks; chunk meta = type, 48-bit seq @+2, LBA @+8. Notes and tools in docs/research/p102-nand.md, tools/nand/kext-xrefs.py, kext-dis.py.
+- 2026-11-18 (FTL, 8.4.1 kext, verified on device): pulled the device's own 8.4.1 kernelcache (decrypt with fwkeydb iPad3,5 12H321 key/iv, see docs/research/p102-nand.md). SFTL layout: SB = block b on 8 dies, page-major weave, slot = cau*2+bus; closed SB ends with a BTOC page (type 0x1c, last page of bus1/cau3) of {seqAdd,hi,lba,span} runs. No CXT superblocks exist on this NAND, so iOS recovers by scanning. tools/nand/kext-tool.py replaces kext-xrefs/kext-dis.
+- The device was left with iosnand stopped and System unmounted (nandctl is free to use).

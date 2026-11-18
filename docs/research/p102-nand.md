@@ -234,11 +234,13 @@ other than 1 and 2 outside block 0, die by die), then the FTL restore code in th
 
 ## FTL = SFTL ("Swiss" PPN FTL), first look at the kext (2026-11-18)
 
-Source: `AppleSwissPPNFTL` in `~/Code/scratch/ipad4_hardware_dump/kernelcache.release.p102`.  NOTE this kernelcache is
-iOS 10.3.3 (xnu-3789.70.16, SDK 14G33), not the 8.4.1 on the device; the kext is IOFlashStorage-738.50.2.  The on-disk
-format has to be checked against the real dumps (it matched on every point below) and ideally against the 8.4.1 kext
-from the device's System partition.  Kext at vm 0x811a9000 (0x32000 bytes, symbols stripped; `__text` 0x1bdbc bytes,
-Thumb-2).  `tools/nand/kext-xrefs.py` (string xrefs per function, `ldr r,[pc]; add r,pc` pattern) and `kext-dis.py`.
+Source: `AppleSwissPPNFTL` from the device's own iOS 8.4.1 (12H321) kernelcache.  `ipad4_hardware_dump/kernelcache.release.p102`
+is iOS 10.3.3 (IOFlashStorage-738.50.2), NOT 8.4.1; use the device's: `/System/Library/Caches/com.apple.kernelcaches/kernelcache`
+(read through `iosnand serve System` + `mount -t hfsplus -o ro,force`), saved at `~/Code/scratch/p102-nand/ios841/kernelcache`
+(IMG3, encrypted; fwkeydb iPad3,5/0x8955/12H321: iv db33c789914a1c5b6aa78edc87852716, key
+3edb2a54b611034334df77fd06b44cd2824e53e3db59521f4759e624ca1cab14 -> `SGX_KC_IV/SGX_KC_KEY` with the extractor's `kernel()`).
+8.4.1 kext = IOFlashStorage-722.20.1 at vm 0x80dc0000 (`__text` 0x80dc09b8, 114092 bytes, Thumb-2, symbols stripped).
+`tools/nand/kext-tool.py KEXT xref|dis A0 A1` (string xrefs per function via `ldr r,[pc]; add r,pc`, annotated disassembly).
 
 Source files compiled in (from the assert strings): `WhimoryPPN/Core/SFTL/` s_btoc.c, s_cxt.c, s_cxt_diff.c,
 s_cxt_load.c, s_cxt_save.c, s_fmt.c, s_gc.c, s_geom.c, s_init.c, s_scan (s_scan_all_sb at 0x811add58), plus an L2V tree
@@ -261,3 +263,28 @@ Confirmed on the dumps (bus 0, CAU 0 and 1):
 What this means for writing: iOS's own recovery path (`s_cxt_boot`: "unclean shutdown; adopted %d spans") scans
 superblocks newer than the checkpoint and adopts them, so appending a fully woven superblock with higher sequence
 numbers may be accepted by iOS without a valid checkpoint.  Not tested, and a bad guess could cost the whole Data volume.
+
+### SFTL on-disk format, decoded from the 8.4.1 kext and checked on the device (2026-11-18)
+
+- Chunk metadata (16 bytes, at offset 1024 of each 4112-byte chunk), user data = type 1:
+  `[0]` type, `[1]` flag (0 or 1, set by the caller, bit 1 = uECC), `[2..7]` 48-bit weave sequence (the low 48 bits of
+  one 64-bit counter at sftl+0xd50, +1 per chunk, written by the fill routine at 0x80dc9f2c), `[8..11]` LBA,
+  `[12..15]` the counter's bits 16.. at the start of the write batch (so it lags `seq>>16` by 1 when a batch crosses 2^16).
+  Type 2 is the same record written with the single LBA `reported_lba-1` (0x7735a3 here = 7812515): the stats chunks.
+- Superblock (SB) = block number b on all 8 dies.  Weave order is page-major: for each page row 0..127, slot 0..7 =
+  `cau*2 + bus` (bus0cau0, bus1cau0, bus0cau1, ...), one page = 4 chunks with consecutive sequence numbers.
+- A closed SB ends with its BTOC: the LAST page (row 127) of the LAST slot (bus1, CAU3) = 4 chunks, meta type 0x1c:
+  `[1]` 0x08/0x09 (0x10 when the BTOC is 8 chunks), `[2..7]` SB base sequence (= sequence of the first data chunk),
+  `[8..11]` sequence range covered (0xffc = 4092 for a pure sequential SB, larger when other streams interleaved),
+  `[12..13]` BTOC chunk count (4 or 8), `[14..15]` 0xffff.  Data region: 16-byte run entries
+  `{seqAdd, hi, lba, span}`: `seqAdd` = offset of the run's first chunk from the SB base sequence, `hi` = the `[12..15]`
+  value of those chunks, `lba` = first LBA of the run, `span` = number of consecutive LBAs; the rest zero.  Example SB 13:
+  one entry `{0, 0xc3b, 0x4ea23, 0xffc}`, i.e. LBAs 322083.. in order over 4092 chunks, and 4 BTOC chunks.
+- CXT (checkpoint) superblocks are recognised by first-chunk type 0x1f; there are none on this NAND (no type 0x1f on
+  bus0 CAU0/1, which hold every SB's first chunk).  So iOS has been recovering by scanning ("unclean shutdown; adopted
+  %d spans"), which is the path a Linux-written superblock would take.
+- s_scan_all_sb reads the metadata of each SB's first and last chunk: erased = free, type 0x1c last = closed SB (use its
+  BTOC), types 1/2 = data, 0x1f = CXT, anything else = "Unknown PageType" (erased by r/w iOS!).
+- Still undecoded before anything may be written: how the open SB (no BTOC yet) is adopted, what `[1]` means in data
+  chunks (0 in 87 % of chunks, 1 in 13 %), the BTOC `[1]`/`[8..11]` rules, the VFL layer (borrowed/spare blocks,
+  "VFLCxt" copies in special blocks, retire lists), and the stats chunks.  Nothing was written.
