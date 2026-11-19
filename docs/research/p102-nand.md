@@ -288,3 +288,26 @@ numbers may be accepted by iOS without a valid checkpoint.  Not tested, and a ba
 - Still undecoded before anything may be written: how the open SB (no BTOC yet) is adopted, what `[1]` means in data
   chunks (0 in 87 % of chunks, 1 in 13 %), the BTOC `[1]`/`[8..11]` rules, the VFL layer (borrowed/spare blocks,
   "VFLCxt" copies in special blocks, retire lists), and the stats chunks.  Nothing was written.
+
+### SFTL format verified byte for byte (2026-11-18, read-only)
+
+`tools/nand/sftl-check-btoc.py` expands every closed superblock's BTOC (last page of bus1/CAU3, plus the last page of
+bus0/CAU3 first when the BTOC is 8 chunks) into per-chunk (sequence, LBA) and compares it with the page table iosnand built
+from the chunk metadata: 1391 closed SBs, 624503 run entries, **5678474 chunks match, 0 wrong, 0 missing**.  Census of
+the 2088 superblocks: 1391 closed, 674 all-erased, 23 odd (block 0, SBs with retired blocks on some dies, e.g. the
+stride-8 group 256..312, and SB 562 = the one open write head, 2 pages per die written, no BTOC).
+
+`tools/nand/sftl-synth-check.py` rebuilds the 16-byte metadata of all 4096 chunks (8 dies) and the BTOC page of a
+sequential single-run superblock from just (base sequence S, first LBA, stream flag) and compares with fresh dumps:
+SBs 13, 34, 40, 315, 595, 720, 721, 815, **0 mismatches** (6 of them cross a 2^16 sequence boundary):
+
+- data chunk i (i = 0..4091; page row = i/32, slot = (i/4)%8, slot = cau*2 + bus, chunk = i%4):
+  `01 F <seq=S+i, 6 bytes LE> <lba=L+i, u32> <(S+i)>>16, u32>`  (F = stream flag, 1 for sequential-run SBs, 0 for the
+  fragmented ones; it is per superblock, 157 SBs have 1, 1234 have 0).
+- BTOC = the 4 chunks 4092..4095 (row 127, slot 7): meta `1c <(4<<1)|F> <S 6 bytes> <4092 u32> <4 u16> ff ff`, data
+  = one entry `{0, S>>16, L, 4092}` then zeros.
+- Needed to write one: S larger than every sequence on the NAND (counter +1 per chunk), a superblock whose 8 blocks are all
+  erased and none retired.  Not yet needed/understood: stats chunks (type 2), the VFL's spare-block bookkeeping, the open SB.
+
+Consequence for reading: a map of the whole NAND needs only 2088 BTOC pages (+ the open SB) instead of the 14 minute
+metadata scan: reading 2 x 2088 pages took about 15 s.
