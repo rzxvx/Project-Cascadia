@@ -326,3 +326,18 @@ of test data with 0 mismatches through the normal FTL map.  Then `ppnw unimage` 
 every Linux boot; if its FTL mishandled the block the device could be left needing a DFU restore): that is the open test.
 LwVM facts: 947 of the 953 disk chunks are assigned (System 78, Data 868, header 1); 6 chunks (947..952) are type 0xf111
 (reserved); nothing is free.
+
+### iOS accepts a Linux-written superblock (2026-11-18, user approved after weighing the restore path)
+
+Wrote SB 1025 again (same image: SEQ 213446646, LBA 7807000..7811091, flag 1), verified the read-back, rebooted Linux ->
+iOS 8.4.1 (`reboot`, watchdog), let iOS boot (lockdownd answered, 05ac:12ab), went back to Linux with `tools/p102-run.sh`
+and read the NAND again:
+- SB 1025 is byte-identical on all 8 dies (md5 of every die against the images): iOS left it alone.
+- `iosnand read 7807000 4092` still returns the test data (same md5): the LBAs stay mapped.
+- iOS wrote 14 new superblocks during that boot (176, 650, 651, 673, 688, 702, 709, 713, 715, 744, 749, 750, 1464, 1732,
+  plus the open heads 562/563); the first has base sequence 213450738 = **our last chunk + 1**, and every new base is
+  above our range.  iOS's FTL therefore scanned our SB, accepted it as part of the log (it raised its sequence counter above
+  our chunks) and continued after it.  The format is accepted by the real consumer, not only by our own reader.
+- Then the SB was erased again with `ppnw unimage` (all 8 dies fully erased, 5374 erased blocks after iOS's writes).
+Restore path if iOS had refused (not needed): 10.3.4 is still signed (IPSW + shsh2 for ECID in Legacy-iOS-Kit/saved),
+then jailbreak and the earlier kDFU/kuroutadori downgrade to 8.4.1 (the user did that once from iOS 10).
