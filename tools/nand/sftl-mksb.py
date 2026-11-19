@@ -38,6 +38,34 @@ def build(seq, lba, flag=1):
     return pages
 
 
+def build_runs(seq, runs, flag=0):
+    """Like build(), for a superblock made of several LBA runs: runs = [(first_lba, [4096-byte data, ...]), ...] with
+    4092 chunks in all (what iOS's garbage collector produces).  Entries are {offset, seq>>16, lba, span}."""
+    chunks = [(lba + j, d) for lba, ds in runs for j, d in enumerate(ds)]
+    assert len(chunks) == N, len(chunks)
+    pages = {(b, c): bytearray(b"\xff" * (128 * PG)) for b in (0, 1) for c in range(4)}
+    entries, i0 = [], 0
+    for lba, ds in runs:
+        entries.append((i0, ((seq + i0) >> 16) & 0xffffffff, lba, len(ds)))
+        i0 += len(ds)
+    btoc = b"".join(struct.pack("<IIII", *e) for e in entries)
+    assert len(btoc) <= 4096
+    for i in range(4096):
+        page, slot, k = i // 32, (i // 4) % 8, i % 4
+        bus, cau = slot % 2, slot // 2
+        if i < N:
+            lba, data = chunks[i]
+            meta = bytes([1, flag]) + (seq + i).to_bytes(6, "little") + struct.pack("<II", lba, ((seq + i) >> 16) & 0xffffffff)
+        else:
+            meta = bytes([0x1c, (4 << 1) | flag]) + seq.to_bytes(6, "little") + struct.pack("<IHH", N, 4, 0xffff)
+            data = (btoc + bytes(4096 - len(btoc))) if k == 0 else bytes(4096)
+        o = page * PG + k * CH
+        pages[(bus, cau)][o:o + 1024] = data[:1024]
+        pages[(bus, cau)][o + 1024:o + 1040] = meta
+        pages[(bus, cau)][o + 1040:o + CH] = data[1024:]
+    return pages
+
+
 if __name__ == "__main__":
     a = [x for x in sys.argv[1:] if not x.startswith("--")]
     flag = int(sys.argv[sys.argv.index("--flag") + 1]) if "--flag" in sys.argv else 1

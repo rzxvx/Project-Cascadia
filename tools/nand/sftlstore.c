@@ -10,6 +10,10 @@
  *   sftlstore info            list the store superblocks found (read-only)
  *   sftlstore read FILE       newest version -> FILE (16760832 bytes)        (read-only)
  *   sftlstore write FILE      FILE (exactly 16760832 bytes) becomes the newest version      [PPNW_I_UNDERSTAND]
+ *   sftlstore forget          erase every store superblock (maintenance/tests)               [PPNW_I_UNDERSTAND]
+ *
+ * `read` falls back to recovery when no store superblock exists: if iOS's garbage collector moved the chunks, they are
+ * collected through every closed superblock's BTOC (newest sequence per LBA) -- see recover().
  *
  * Needs iBEC's NAND init to have run (like nandctl/iosnand), and nothing else on the NAND buses.  Build:
  *   arm-linux-gnueabihf-gcc -static -O2 -DPPN_A6X -D_FILE_OFFSET_BITS=64 -o sftlstore sftlstore.c ppn.c
@@ -199,6 +203,122 @@ static int sb_fully_erased(int blk)
     return 1;
 }
 
+
+/* ---- recovery: the store's chunks, wherever the FTL (iOS's garbage collector) moved them ------------------------
+ * Every closed superblock's BTOC lists its chunks in order as runs {seqAdd, hi, lba, span}; chunk number i of the
+ * superblock is the i-th chunk of that list (user data, stats chunks lba 0x7735a3 and tokens lba 0xffff000x all take
+ * a slot), and its sequence is base + seqAdd + offset.  The live copy of an LBA is the one with the highest sequence.
+ * Checked against the metadata page table on 5.5 million chunks (docs/research/p102-nand.md).  Superblocks that are
+ * still open (no BTOC) are not looked at. */
+struct loc {
+    uint64_t seq;
+    int blk, idx;           /* idx: chunk number inside the superblock */
+};
+static struct loc best[STORE_N];
+
+static void btoc_page(int bus, int blk, uint8_t *data /* 4096 */, uint8_t *meta /* 16 */)
+{
+    uint8_t st = 0;
+    static uint8_t pg[PPN_PAGE_RAW] __attribute__((aligned(4)));
+    if (ppn_read_page(bus, 0, PPN_ROW(3, blk, 127), pg, PPN_PAGE_RAW, &st) || !PPN_ST_OK(st)) {
+        memset(data, 0, 4 * 4096);
+        memset(meta, 0xff, 16);
+        return;
+    }
+    for (int k = 0; k < 4; k++) {
+        memcpy(data + k * 4096, pg + k * PPN_CHUNK, 1024);
+        memcpy(data + k * 4096 + 1024, pg + k * PPN_CHUNK + PPN_META_OFF + 16, 3072);
+    }
+    memcpy(meta, pg + PPN_META_OFF, 16);
+}
+
+static int collect_sb(int blk)
+{
+    static uint8_t d[2 * 4 * 4096], m1[16], m0[16], junk[16];
+    btoc_page(1, blk, d + 4 * 4096, m1);
+    if (m1[0] != 0x1c)
+        return 0;
+    uint64_t base = le48(m1 + 2);
+    uint32_t nch = m1[12] | m1[13] << 8;
+    const uint8_t *e = d + 4 * 4096;
+    size_t n = 1024;
+    if (nch == 8) {
+        btoc_page(0, blk, d, m0);
+        e = d;
+        n = 2048;
+    } else if (nch != 4) {
+        return 0;
+    }
+    (void)junk;
+    uint32_t idx = 0;
+    for (size_t i = 0; i < n; i++, e += 16) {
+        uint32_t sa = le32(e), lba = le32(e + 8), span = le32(e + 12);
+        if (!span)
+            break;
+        if (lba < STORE_LBA + STORE_N && lba + span > STORE_LBA) {
+            for (uint32_t j = 0; j < span; j++) {
+                uint32_t l = lba + j;
+                if (l < STORE_LBA || l >= STORE_LBA + STORE_N)
+                    continue;
+                uint64_t q = base + sa + j;
+                struct loc *b = &best[l - STORE_LBA];
+                if (q > b->seq) {
+                    b->seq = q;
+                    b->blk = blk;
+                    b->idx = idx + j;
+                }
+            }
+        }
+        idx += span;
+    }
+    return 1;
+}
+
+static int recover(uint8_t *out)
+{
+    memset(best, 0, sizeof(best));
+    int sbs = 0;
+    for (int b = MIN_BLOCK; b < PPN_BLOCKS; b++)
+        sbs += collect_sb(b);
+    int missing = 0, blocks = 0, last = -1;
+    for (int i = 0; i < STORE_N; i++) {
+        if (!best[i].seq)
+            missing++;
+        else if (best[i].blk != last) {
+            blocks++;
+            last = best[i].blk;
+        }
+    }
+    printf("recovery: %d closed superblocks scanned, %d of %d store chunks found (%d missing)\n", sbs,
+           STORE_N - missing, STORE_N, missing);
+    if (missing)
+        return -1;
+    int cblk = -1, cpg = -1, cs = -1;
+    for (int i = 0; i < STORE_N; i++) {
+        int blk = best[i].blk, ix = best[i].idx, pg = ix / 32, s = (ix / 4) % NSLOT, k = ix % 4;
+        if (blk != cblk || pg != cpg || s != cs) {
+            uint8_t st = 0;
+            if (ppn_read_page(slot_bus(s), 0, PPN_ROW(slot_cau(s), blk, pg), scan_buf, PPN_PAGE_RAW, &st) ||
+                !PPN_ST_OK(st)) {
+                fprintf(stderr, "sftlstore: recovery read of block %d slot %d page %d failed\n", blk, s, pg);
+                return -1;
+            }
+            cblk = blk;
+            cpg = pg;
+            cs = s;
+        }
+        const uint8_t *c = scan_buf + k * PPN_CHUNK, *m = c + PPN_META_OFF;
+        if (m[0] != 1 || le48(m + 2) != best[i].seq || le32(m + 8) != STORE_LBA + i) {
+            fprintf(stderr, "sftlstore: recovered chunk %d (block %d, number %d) has unexpected metadata\n", i, blk, ix);
+            return -1;
+        }
+        memcpy(out + (size_t)i * 4096, c, 1024);
+        memcpy(out + (size_t)i * 4096 + 1024, c + PPN_META_OFF + 16, 3072);
+    }
+    printf("recovered from relocated chunks (%d superblocks)\n", blocks);
+    return 0;
+}
+
 static int do_write(void)
 {
     uint64_t cur = 0;
@@ -252,16 +372,17 @@ static int do_write(void)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2 || (strcmp(argv[1], "info") && argc != 3)) {
+    if (argc < 2 || (strcmp(argv[1], "info") && strcmp(argv[1], "forget") && argc != 3)) {
+        fprintf(stderr, "usage: sftlstore info | read FILE | write FILE | forget\n");
+        return 1;
+    }
+    int w = !strcmp(argv[1], "write"), r = !strcmp(argv[1], "read"), info = !strcmp(argv[1], "info"),
+        forget = !strcmp(argv[1], "forget");
+    if (!w && !r && !info && !forget) {
         fprintf(stderr, "usage: sftlstore info | read FILE | write FILE\n");
         return 1;
     }
-    int w = !strcmp(argv[1], "write"), r = !strcmp(argv[1], "read"), info = !strcmp(argv[1], "info");
-    if (!w && !r && !info) {
-        fprintf(stderr, "usage: sftlstore info | read FILE | write FILE\n");
-        return 1;
-    }
-    if (w && gate())
+    if ((w || forget) && gate())
         return 1;
     if (w) {
         FILE *f = fopen(argv[2], "rb");
@@ -277,6 +398,13 @@ int main(int argc, char **argv)
     scan_all();
     uint64_t base = 0;
     int cur = newest_store(&base);
+    if (forget) {
+        int bad = 0;
+        for (int i = 0; i < sc.nstores; i++)
+            bad |= erase_sb(sc.stores[i]);
+        printf("erased %d store superblock(s)%s\n", sc.nstores, bad ? ", SOME FAILED" : "");
+        return bad;
+    }
     if (info) {
         printf("%d closed store superblock(s), %d erased candidate(s), highest sequence end %llu\n", sc.nstores,
                sc.ncand, (unsigned long long)sc.maxend);
@@ -289,11 +417,13 @@ int main(int argc, char **argv)
     }
     if (r) {
         if (cur < 0) {
-            fprintf(stderr, "sftlstore: no store yet\n");
-            return 2;
-        }
-        if (read_store(cur, base, payload))
+            if (recover(payload)) {
+                fprintf(stderr, "sftlstore: no store yet\n");
+                return 2;
+            }
+        } else if (read_store(cur, base, payload)) {
             return 1;
+        }
         FILE *f = fopen(argv[2], "wb");
         if (!f || fwrite(payload, 1, STORE_BYTES, f) != STORE_BYTES || fclose(f)) {
             perror(argv[2]);

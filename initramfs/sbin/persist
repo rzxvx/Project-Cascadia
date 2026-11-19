@@ -19,9 +19,11 @@ case "$1" in
 load)
     mkdir -p $DIR
     awk '$2 == "/persist" { f = 1 } END { exit !f }' /proc/mounts || mount -t tmpfs -o size=20m,mode=755,nosuid,nodev persist $DIR
-    if ! sftlstore read $IMG >/dev/null 2>&1; then
+    if ! sftlstore read $IMG > /tmp/persist.read 2>&1; then
         echo "persist: no saved copy (empty /persist)"; exit 0
     fi
+    # iOS's garbage collector had moved the chunks: sftlstore found them again, write them back as a store superblock
+    grep -q "recovered from relocated" /tmp/persist.read && RESAVE=1
     if [ "$(head -c 19 $IMG)" != "CASCADIA-PERSIST v1" ]; then
         echo "persist: the store has no persist header (empty /persist)"; rm -f $IMG; exit 0
     fi
@@ -32,7 +34,8 @@ load)
         echo "persist: checksum mismatch, not unpacking"; rm -f $IMG /tmp/persist.tar; exit 1
     fi
     tar -xf /tmp/persist.tar -C $DIR && echo "persist: loaded $len bytes into $DIR"
-    rm -f $IMG /tmp/persist.tar
+    rm -f $IMG /tmp/persist.tar /tmp/persist.read
+    [ -n "$RESAVE" ] && { echo "persist: store had been relocated by iOS, saving it again"; "$0" save; }
     ;;
 save)
     tar -cf /tmp/persist.tar -C $DIR . || exit 1

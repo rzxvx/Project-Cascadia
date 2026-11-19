@@ -355,6 +355,17 @@ metadata map returns the same 16 MB (md5) as `sftlstore read`.
 `initramfs/sbin/persist load|save|info`: /persist is a tmpfs, saved as a tar behind a 128-byte header (len, sha256);
 stage 2 runs `persist load` in the background on the iPad 4; `persist save` writes it back.  Limits: 16760704 bytes of
 tar; each save programs one whole 16 MB superblock (wear: the target is random among the ~640 free ones, the old copy
-is erased); no periodic save.  Known gap: if iOS's garbage collector relocates the store's chunks (it has not so far)
-the superblock disappears and `read` reports "no store"; the data would still be in the FTL map under the same LBAs
-(recoverable with a metadata scan, not implemented).
+is erased); no periodic save.  If iOS's garbage collector relocates the store's chunks the superblock disappears; see the recovery below.
+
+### Recovery of a relocated store (2026-11-18)
+
+`sftlstore read` falls back to `recover()` when no store superblock exists: every closed superblock's BTOC is read (both
+BTOC pages when it has 8 chunks), the chunk number of each run entry is the running sum of the earlier spans (user chunks,
+stats chunks lba 0x7735a3 and tokens lba 0xffff000x all take a slot; checked on 5495209 user chunks of the whole NAND,
+no mismatch), the sequence is base + seqAdd + offset, and per store LBA the highest sequence wins.  The chunks are then
+read, their metadata verified (type 1, sequence, LBA) and assembled; `persist load` then writes a fresh store superblock.
+Test (`sftl-mksb.py build_runs`): the store split over two superblocks of 3 runs each (store LBAs 0..2045 / 2046..4091 plus
+filler runs in the free tail 7811100..7812399, the second one with a higher sequence), the real store superblock erased
+with `sftlstore forget`; `read` found "4092 of 4092 store chunks (0 missing)" in 3.1 s, md5 identical.  Chunks that sit
+in an open superblock (no BTOC yet) are not looked at; if any chunk is missing the read fails ("no store yet").
+`sftlstore forget` erases every store superblock (needs the env gate).
