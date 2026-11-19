@@ -25,6 +25,10 @@
  *   ppnw erase BUS CAU BLK            erase an ALREADY ERASED block (tests the erase sequence, changes nothing)
  *   ppnw cycle BUS CAU BLK            program page 0, read it back, erase the block, verify
  *   ppnw full BUS CAU BLK             the same with all 128 pages, in order, each read back and compared
+ *   ppnw image BUS CAU BLK FILE       program all 128 pages from FILE (128 x 16448 raw bytes) into an ERASED block,
+ *                                     read each back and compare, and LEAVE it programmed (nothing is erased)
+ *   ppnw unimage BUS CAU BLK FILE     the way back: the block must hold exactly FILE (every page compared); then
+ *                                     erase it and verify it is fully erased
  *
  * Build: arm-linux-gnueabihf-gcc -static -Os -DPPN_A6X -D_FILE_OFFSET_BITS=64 -o ppnw ppnw.c ppn.c
  */
@@ -268,10 +272,85 @@ static int gate(void)
     return 0;
 }
 
+static uint8_t imgbuf[PPN_PAGES][PPN_PAGE_RAW] __attribute__((aligned(4)));
+
+static int load_image(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        perror(path);
+        return -1;
+    }
+    size_t n = fread(imgbuf, 1, sizeof(imgbuf), f);
+    int extra = fgetc(f);
+    fclose(f);
+    if (n != sizeof(imgbuf) || extra != EOF) {
+        fprintf(stderr, "ppnw: %s must be exactly %zu bytes\n", path, sizeof(imgbuf));
+        return -1;
+    }
+    return 0;
+}
+
+/* image: erased block + FILE -> programmed block, every page compared.  unimage: block must equal FILE, then erase. */
+static int image_main(int unimage, int bus, int cau, int blk, const char *path)
+{
+    if (load_image(path))
+        return 1;
+    if (gate())
+        return 1;
+    ppn_open();
+    if (!ppn_claim(bus))
+        return 1;
+    if (!unimage) {
+        printf("bus %d cau %d block %d: checking it is fully erased\n", bus, cau, blk);
+        if (block_erased(bus, cau, blk)) {
+            printf("NOT erased: not touching it\n");
+            return 1;
+        }
+        for (int pg = 0; pg < PPN_PAGES; pg++) {
+            uint8_t st = 0;
+            if (program_page(bus, cau, blk, pg, imgbuf[pg], 0)) {
+                printf("program of page %d FAILED; block left as it is (use unimage with the same FILE to erase)\n", pg);
+                return 1;
+            }
+            if (ppn_read_page(bus, 0, PPN_ROW(cau, blk, pg), page, PPN_PAGE_RAW, &st) || st != 0x40 ||
+                memcmp(page, imgbuf[pg], PPN_PAGE_RAW)) {
+                printf("page %d: read back status 0x%02x, DATA DIFFERS or read failed\n", pg, st);
+                return 1;
+            }
+        }
+        printf("programmed and verified all 128 pages\n");
+        return 0;
+    }
+    printf("bus %d cau %d block %d: checking it holds exactly the image\n", bus, cau, blk);
+    for (int pg = 0; pg < PPN_PAGES; pg++) {
+        uint8_t st = 0;
+        if (ppn_read_page(bus, 0, PPN_ROW(cau, blk, pg), page, PPN_PAGE_RAW, &st) || st != 0x40 ||
+            memcmp(page, imgbuf[pg], PPN_PAGE_RAW)) {
+            printf("page %d differs from the image (status 0x%02x): not erasing\n", pg, st);
+            return 1;
+        }
+    }
+    int r = erase_block(bus, cau, blk);
+    printf("erase %s\n", r ? "REPORTED AN ERROR" : "ok");
+    int e = block_erased(bus, cau, blk);
+    printf("block afterwards: %s\n", e ? "NOT FULLY ERASED" : "fully erased");
+    return r || e;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 6 && (!strcmp(argv[1], "image") || !strcmp(argv[1], "unimage"))) {
+        int bus = atoi(argv[2]), cau = atoi(argv[3]), blk = atoi(argv[4]);
+        if (bus < 0 || bus >= PPN_BUSES || cau < 0 || cau >= PPN_CAUS || blk < MIN_BLOCK || blk >= PPN_BLOCKS) {
+            fprintf(stderr, "ppnw: refusing: bus 0..%d, cau 0..%d, block %d..%d\n", PPN_BUSES - 1, PPN_CAUS - 1,
+                    MIN_BLOCK, PPN_BLOCKS - 1);
+            return 1;
+        }
+        return image_main(!strcmp(argv[1], "unimage"), bus, cau, blk, argv[5]);
+    }
     if (argc != 5) {
-        fprintf(stderr, "usage: ppnw check|erase|cycle|full BUS CAU BLK\n");
+        fprintf(stderr, "usage: ppnw check|erase|cycle|full BUS CAU BLK | image|unimage BUS CAU BLK FILE\n");
         return 1;
     }
     int bus = atoi(argv[2]), cau = atoi(argv[3]), blk = atoi(argv[4]);

@@ -311,3 +311,18 @@ SBs 13, 34, 40, 315, 595, 720, 721, 815, **0 mismatches** (6 of them cross a 2^1
 
 Consequence for reading: a map of the whole NAND needs only 2088 BTOC pages (+ the open SB) instead of the 14 minute
 metadata scan: reading 2 x 2088 pages took about 15 s.
+
+### First superblock written and read back (2026-11-18, user-approved, undone afterwards)
+
+`tools/nand/sftl-mksb.py OUTDIR SEQ LBA` builds the 8 per-die images of a sequential superblock (generator checked: its
+metadata and BTOC page for SB 13's parameters equal the real dump's byte for byte).  `ppnw image|unimage BUS CAU BLK FILE`
+(same guards as before: env gate, block erased first / block must equal the image before it is erased) programs and
+removes it.  Test: SB 1025 (erased on all 8 dies, checked with `ppnw check`), SEQ 213446646 (= highest sequence on the NAND
++ 1), LBA 7807000..7811091 (inside the FTL's 7812500 LBAs but beyond LwVM's last mapped chunk, so no iOS partition uses
+it; LBA 7812499 holds something and was avoided), stream flag 1.  Result: all 8 dies, all 128 pages programmed and read
+back identical; `iosnand scan` saw exactly the 8 changed blocks, and `iosnand read 7807000 4092` returned the 4092 chunks
+of test data with 0 mismatches through the normal FTL map.  Then `ppnw unimage` on all 8 dies: erase ok, fully erased,
+`iosnand scan` back to 5430 erased.  iOS has NOT been booted with the superblock present (iOS is the launch pad for
+every Linux boot; if its FTL mishandled the block the device could be left needing a DFU restore): that is the open test.
+LwVM facts: 947 of the 953 disk chunks are assigned (System 78, Data 868, header 1); 6 chunks (947..952) are type 0xf111
+(reserved); nothing is free.
