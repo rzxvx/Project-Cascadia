@@ -325,12 +325,22 @@ if [ -x /sbin/p105-keys ]; then
 fi
 
 # ---------------------------------------------------------- persistent store ---
-# iPad 4: /persist is a tmpfs filled from the newest copy kept on the NAND (sftlstore; `persist save` writes it back).
-# In the background; iBEC's NAND init has already run.  /sbin/persist, docs/research/p102-nand.md.
+# iPad 4: /persist is a tmpfs filled from the newest copy kept on the NAND (sftlstore; `persist save` writes it back),
+# a few seconds, before Wi-Fi so what it holds can be applied: Wi-Fi networks added with `wifi connect` (the baked-in
+# ones come with the image) and extra ssh keys (appended to root's authorized_keys, never replacing them).
+# /sbin/persist, docs/research/p102-nand.md.
 case "$(cat /proc/device-tree/compatible 2>/dev/null)" in
 *ipad3,5*)
     if [ -x /sbin/sftlstore ] && [ -x /sbin/persist ]; then
-        setsid /sbin/persist load >/tmp/persist.log 2>&1 </dev/null &
+        timeout 40 /sbin/persist load >/tmp/persist.log 2>&1
+        msg "P102: $(tail -1 /tmp/persist.log)"
+        if [ -d /persist/wifi/networks ]; then
+            mkdir -p /etc/wifi/networks && cp -a /persist/wifi/networks/. /etc/wifi/networks/
+            [ -e /persist/wifi/auto ] && touch /etc/wifi/auto
+        fi
+        if [ -s /persist/ssh/authorized_keys ]; then
+            mkdir -p /root/.ssh && cat /persist/ssh/authorized_keys >> /root/.ssh/authorized_keys
+        fi
     fi
     ;;
 esac
