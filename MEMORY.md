@@ -401,3 +401,11 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
 - 2026-11-18: verified after a full cycle (baked-in image, Linux -> iOS 8.4.1 boot -> Linux): /persist restored automatically at boot from the NAND store (hello.txt and etc/x came back), the store superblock (block 983) was untouched by iOS's boot. /sbin/sftlstore and /sbin/persist are in the image (./cascadia build, BOARD=p102ap).
 - 2026-11-18: /persist wired in (4df53dd): stage 2 runs `persist load` (synchronously, timeout 40, ~7 s into boot) before Wi-Fi and overlays /persist/wifi/{networks,auto} onto /etc/wifi and appends /persist/ssh/authorized_keys to root's; `wifi connect|forget|auto` mirror to /persist and run `persist save` in the background. Verified over a reboot via iOS: a test network added only to /persist appeared in /etc/wifi/networks and Wi-Fi came up. Baked-in networks/keys (build/keep) still win/stay; forgetting a baked network does not persist. The store holds PSKs in plain text (as the image does).
 - 2026-11-18: store recovery done and tested (sftlstore read falls back to recover() via every BTOC when iOS's GC has moved the chunks; persist load re-saves afterwards). Tested by splitting the store over two fake relocated superblocks and erasing the real one: 4092/4092 chunks recovered, md5 identical, then cleaned up (test blocks erased, normal store rewritten). Chunk position inside a superblock = running sum of earlier BTOC spans (verified on 5.5M chunks). Not covered: chunks in an open superblock.
+
+## 2026-11-19: phoc + squeekboard on the iPad 4 (tools/desktop/phoc-setup.sh)
+phoc 0.55 runs on the SGX554 through KMS and our Mesa (`wl` after phoc-setup.sh). Traps: phoc must run through sgx-gl;
+needs seatd, eudev (libinput) and a D-Bus session (squeekboard visibility, `oskvis`); `-E` command exiting ends phoc;
+output `rotate = 90` plus LIBINPUT_CALIBRATION_MATRIX "0 1 0 -1 0 1" on event0 (touch is in framebuffer orientation);
+SGX_LINEAR_TEX=1 or Mesa's copy_texture (CPU twiddle, a divide a pixel) eats 50% CPU per commit.  fbkeyboard/touchd
+must not run alongside.  `phosh` itself is not in Alpine 3.24 (only phoc, squeekboard, stevia, phosh-tour...).
+Not baked into the image yet; touchd's three-finger toggle still drives fbkeyboard/svkbd, not oskvis.
