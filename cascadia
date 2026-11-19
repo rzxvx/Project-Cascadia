@@ -351,6 +351,12 @@ cmd_build() {
     in_docker "arm-linux-gnueabihf-gcc -static -Os $nand_def -D_FILE_OFFSET_BITS=64 -o build/initramfs-root/sbin/nandctl tools/nand/nandctl.c tools/nand/ppn.c && arm-linux-gnueabihf-gcc -static -O2 $nand_def -D_FILE_OFFSET_BITS=64 -o build/initramfs-root/sbin/iosnand tools/nand/iosnand.c tools/nand/ppn.c"
     [ -s "$ROOT/build/initramfs-root/sbin/iosnand" ] || fail "iosnand did not build"
     note "ok: /sbin/nandctl, /sbin/iosnand (static ARM)"
+    # sftlstore (iPad 4 only): the persistent 16 MB store, one superblock the iOS FTL accepts; /sbin/persist uses it.
+    if [ "$BOARD" = p102ap ]; then
+        in_docker "arm-linux-gnueabihf-gcc -static -O2 -DPPN_A6X -D_FILE_OFFSET_BITS=64 -o build/initramfs-root/sbin/sftlstore tools/nand/sftlstore.c tools/nand/ppn.c"
+        [ -s "$ROOT/build/initramfs-root/sbin/sftlstore" ] || fail "sftlstore did not build"
+        note "ok: /sbin/sftlstore (static ARM)"
+    fi
     # Wi-Fi's tools and the on-screen keyboard ride in the image (a RAM boot
     # has no network to apk add them with).  A tree made by an older
     # ./cascadia rootfs lacks them; add them rather than make it start over.

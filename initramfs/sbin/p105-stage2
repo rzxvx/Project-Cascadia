@@ -324,6 +324,17 @@ if [ -x /sbin/p105-keys ]; then
     setsid /sbin/p105-keys >/tmp/p105-keys.log 2>&1 </dev/null &
 fi
 
+# ---------------------------------------------------------- persistent store ---
+# iPad 4: /persist is a tmpfs filled from the newest copy kept on the NAND (sftlstore; `persist save` writes it back).
+# In the background; iBEC's NAND init has already run.  /sbin/persist, docs/research/p102-nand.md.
+case "$(cat /proc/device-tree/compatible 2>/dev/null)" in
+*ipad3,5*)
+    if [ -x /sbin/sftlstore ] && [ -x /sbin/persist ]; then
+        setsid /sbin/persist load >/tmp/persist.log 2>&1 </dev/null &
+    fi
+    ;;
+esac
+
 # ----------------------------------------------------------------- Wi-Fi ---
 # `wifi auto on` leaves /etc/wifi/auto: join the remembered networks.  In the
 # background -- it waits for wlan0, which brcmfmac makes a few seconds in.

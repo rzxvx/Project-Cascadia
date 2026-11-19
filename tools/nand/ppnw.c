@@ -338,6 +338,7 @@ static int image_main(int unimage, int bus, int cau, int blk, const char *path)
     return r || e;
 }
 
+#ifndef PPNW_LIB
 int main(int argc, char **argv)
 {
     if (argc == 6 && (!strcmp(argv[1], "image") || !strcmp(argv[1], "unimage"))) {
@@ -447,3 +448,4 @@ int main(int argc, char **argv)
     printf("block afterwards: %s\n", e ? "NOT FULLY ERASED -- stop, do not boot iOS before looking at this" : "fully erased, as before");
     return pr || rr || er || e;
 }
+#endif /* PPNW_LIB: sftlstore.c includes this file for the program / erase primitives */

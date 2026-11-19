@@ -341,3 +341,20 @@ and read the NAND again:
 - Then the SB was erased again with `ppnw unimage` (all 8 dies fully erased, 5374 erased blocks after iOS's writes).
 Restore path if iOS had refused (not needed): 10.3.4 is still signed (IPSW + shsh2 for ECID in Legacy-iOS-Kit/saved),
 then jailbreak and the earlier kDFU/kuroutadori downgrade to 8.4.1 (the user did that once from iOS 10).
+
+### Linux's persistent store: sftlstore + /persist (2026-11-18)
+
+`tools/nand/sftlstore.c` (includes ppnw.c's program/erase primitives with `-DPPNW_LIB`): `info | read FILE | write FILE`.
+The store is the LBA run 7807000..7811091 kept as one closed superblock; `write` picks a random fully erased superblock
+(all 8 dies checked erased), sets its sequence to (highest BTOC end on the NAND) + 32768, programs every page and reads
+each back, then erases the older store copies.  A failed write erases the partial superblock and leaves the previous
+version.  Timing on the device: scan 0.5 s, read 1.4 s, write 4.4 s.  Bug found and fixed while testing: the BTOC meta
+bytes 10, 11, 13 must be 0 (they were left 0xff by the 0xff-filled image; the tool then no longer recognised its own
+superblock; the fixed tool treats such a block as an old copy and erased it).  Cross-check: `iosnand`'s independent
+metadata map returns the same 16 MB (md5) as `sftlstore read`.
+`initramfs/sbin/persist load|save|info`: /persist is a tmpfs, saved as a tar behind a 128-byte header (len, sha256);
+stage 2 runs `persist load` in the background on the iPad 4; `persist save` writes it back.  Limits: 16760704 bytes of
+tar; each save programs one whole 16 MB superblock (wear: the target is random among the ~640 free ones, the old copy
+is erased); no periodic save.  Known gap: if iOS's garbage collector relocates the store's chunks (it has not so far)
+the superblock disappears and `read` reports "no store"; the data would still be in the FTL map under the same LBAs
+(recoverable with a metadata scan, not implemented).
