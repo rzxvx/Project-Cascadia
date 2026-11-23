@@ -77,6 +77,8 @@ static const struct nir_shader_compiler_options sgx_nir_options = {
    .support_indirect_outputs = 0,
 };
 
+void sgx_logf(const char *fmt, ...);
+
 static void
 sgx_screen_destroy(struct pipe_screen *pscreen)
 {
@@ -338,6 +340,8 @@ sgx_screen_create(int fd, const struct pipe_screen_config *config, struct render
    screen->frame = sgx_frame_create(&screen->dev, pack ? pack : "/usr/local/lib/sgx2d");
 
    sgx_compiler_model = screen->dev.model;
+   sgx_logf("screen create: SGX%u model, caps ES3 (UBO %d, varyings %d)\n", screen->dev.model,
+            SGX_MAX_UBOS, 12);
    mesa_logi("sgx: SGX%uMP%u rev %u.%u.%u, %s", screen->dev.model, screen->dev.num_cores,
              (screen->dev.core_rev >> 16) & 0xff, (screen->dev.core_rev >> 8) & 0xff,
              screen->dev.core_rev & 0xff,

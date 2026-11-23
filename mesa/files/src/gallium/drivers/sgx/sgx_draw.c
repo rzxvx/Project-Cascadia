@@ -722,6 +722,75 @@ static struct { const char *file; int line; unsigned n; } why[16];
 /* SGX_TRACE=1: a thread waits for each render and says how long it took
  * from its kick, and how long since the last one ended (debugging speed) */
 #include <pthread.h>
+
+/* SGX_LOG=1: per-process log /tmp/sgx-<comm>-<pid>.log -- build stamp, and every
+ * 64 end-of-frame flushes the counters of what the draws did (and why they were
+ * dropped), so a blank screen can be told from a hung GPU from a dropped draw */
+#include <stdio.h>
+#include <unistd.h>
+#include <stdarg.h>
+enum { ST_DRAW_CALLS, ST_GPU_VS, ST_CPU_VS, ST_FS_GREY, ST_SUBMITTED,
+       ST_DROP_NOVS, ST_DROP_NOTEMPLATE, ST_DROP_TARGET, ST_DROP_CLIP,
+       ST_DROP_NOTEX, ST_DROP_UPLOAD, ST_DROP_TOOBIG, ST_FLUSHES, ST_NUM };
+static const char *st_names[ST_NUM] = {
+   "draw_calls", "gpu_vs", "cpu_vs", "fs_grey", "submitted", "drop_no_vs_draw",
+   "drop_no_template", "drop_target", "drop_clip", "drop_no_texture", "drop_upload",
+   "drop_too_big", "flushes" };
+static unsigned long st_count[ST_NUM];
+static FILE *st_file;
+static int st_on = -1;
+
+void sgx_logf(const char *fmt, ...);
+void
+sgx_logf(const char *fmt, ...)
+{
+   va_list ap;
+
+   if (st_on < 0)
+      st_on = getenv("SGX_LOG") && atoi(getenv("SGX_LOG"));
+   if (!st_on)
+      return;
+   if (!st_file) {
+      char path[128], comm[32] = "?";
+      FILE *c = fopen("/proc/self/comm", "r");
+
+      if (c) {
+         if (fgets(comm, sizeof(comm), c))
+            comm[strcspn(comm, "\n")] = 0;
+         fclose(c);
+      }
+      snprintf(path, sizeof(path), "/tmp/sgx-%s-%d.log", comm, (int)getpid());
+      st_file = fopen(path, "a");
+      if (!st_file) {
+         st_on = 0;
+         return;
+      }
+      setvbuf(st_file, NULL, _IOLBF, 0);
+      fprintf(st_file, "sgx-mesa build %s %s pid %d\n", __DATE__, __TIME__, (int)getpid());
+   }
+   va_start(ap, fmt);
+   vfprintf(st_file, fmt, ap);
+   va_end(ap);
+}
+
+#define SGX_STAT(i) (st_count[i]++)
+#define SGX_DROP(i, ...) do { st_count[i]++; sgx_logf("drop %s: " __VA_ARGS__); sgx_logf("\n"); } while (0)
+
+void sgx_stats_flush(void);
+void
+sgx_stats_flush(void)
+{
+   if (st_on < 0)
+      sgx_logf("");
+   if (!st_on || (++st_count[ST_FLUSHES] & 63))
+      return;
+   sgx_logf("stats:");
+   for (unsigned i = 0; i < ST_NUM; i++)
+      sgx_logf(" %s=%lu", st_names[i], st_count[i]);
+   sgx_logf("\n");
+}
+
+
 static struct { struct sgx_fence *f; int64_t kick; } trace_q[64];
 static unsigned trace_head, trace_tail;
 static pthread_mutex_t trace_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1204,6 +1273,7 @@ add_vs_draw(struct sgx_context *ctx, struct sgx_vs *vs, const struct sgx_fs *fs,
       if (nbytes + 2 * nidx > SGX_FRAME_MAX_BYTES ||
           more_handles(ctx, tex, ntex, v->bos, v->nbos) > SGX_FRAME_MAX_HANDLES) {
          mesa_logw_once("sgx: a draw larger than a render takes: dropped");
+         SGX_DROP(ST_DROP_TOOBIG, "draw too large");
          return;
       }
    }
@@ -1353,6 +1423,7 @@ submit(struct sgx_context *ctx)
    if (vs ? !ctx->vtx.count : !ctx->nverts)
       return;
    if (!clip_to(ctx, vs, &st, ab)) {
+      SGX_DROP(ST_DROP_CLIP, "clip_to");
       ctx->nverts = 0;
       return;
    }
@@ -1379,12 +1450,15 @@ submit(struct sgx_context *ctx)
    }
    if (!screen->frame) {
       mesa_logw_once("sgx: no template frame (./cascadia gpu installs it): draws are dropped");
+      SGX_DROP(ST_DROP_NOTEMPLATE, "no template");
       ctx->nverts = 0;
       return;
    }
    if (!fb_target(ctx, &target) || !sgx_frame_can_render(screen->frame, &target)) {
       mesa_logw_once("sgx: draws only go into the B8G8R8A8 targets the template frame "
                      "can fill (up to 4096 x 4096); others are dropped");
+      SGX_DROP(ST_DROP_TARGET, "target %ux%u fmt %d", ctx->fb.width, ctx->fb.height,
+               ctx->fb.nr_cbufs && ctx->fb.cbufs[0].texture ? (int)ctx->fb.cbufs[0].format : -1);
       ctx->nverts = 0;
       return;
    }
@@ -1457,6 +1531,7 @@ submit(struct sgx_context *ctx)
                                          sa + fs->sampler_sa + 4 * i)) {
             mesa_logw_once("sgx: a draw samples a texture unit with nothing it can "
                            "sample bound: dropped");
+            SGX_DROP(ST_DROP_NOTEX, "unit %u", unit);
             ctx->nverts = 0;
             return;
          }
@@ -1471,6 +1546,7 @@ submit(struct sgx_context *ctx)
       if (sgx_frame_upload(screen->frame, &fs->prog) ||
           (vs && sgx_frame_upload_vs(screen->frame, vs))) {
          simple_mtx_unlock(&screen->frame_lock);
+         SGX_DROP(ST_DROP_UPLOAD, "program upload (vs=%d)", vs != NULL);
          ctx->nverts = 0;
          return;
       }
@@ -1540,6 +1616,7 @@ submit(struct sgx_context *ctx)
       b->nsa += nsa;
       done += n;
    }
+   SGX_STAT(ST_SUBMITTED);
    ctx->nverts = 0;
 }
 
@@ -2094,9 +2171,13 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    const void *indices = NULL;
    unsigned i;
 
-   if (indirect || !draw || !ctx->vs || !ctx->vs->draw)
+   if (indirect || !draw || !ctx->vs || !ctx->vs->draw) {
+      SGX_DROP(ST_DROP_NOVS, "indirect=%d draw=%d vs=%d vs->draw=%d", indirect != NULL,
+               draw != NULL, ctx->vs != NULL, ctx->vs && ctx->vs->draw);
       return;
+   }
    ctx->stat_draws += num_draws;
+   st_count[ST_DRAW_CALLS] += num_draws;
    if (ctx->stat_swap) {
       struct timespec ts;
 
@@ -2110,6 +2191,7 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    if (ctx->fs && !ctx->fs->compiled && !ctx->fs->colour.ok && !ctx->warned_fs) {
       mesa_logw("sgx: a fragment shader whose colour is not a varying, a constant or a "
                 "uniform per channel: drawn grey (M13a)");
+      sgx_logf("fs grey (M13a)\n");
       ctx->warned_fs = true;
    }
 
@@ -2135,12 +2217,14 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
       for (i = 0; i < num_draws; i++)
          if (!gpu_vs_draw(ctx, info, &draws[i]))
             break;
+      st_count[ST_GPU_VS] += i;
       if (i == num_draws)
          return;
       draws += i;
       num_draws -= i;
    }
 
+   st_count[ST_CPU_VS] += num_draws;
    /* the draw module's way: its buffers mapped for it */
    for (i = 0; i < PIPE_MAX_ATTRIBS; i++) {
       const struct pipe_vertex_buffer *vb = &ctx->vb[i];

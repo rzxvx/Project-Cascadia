@@ -106,6 +106,8 @@ sgx_context_screen_init(struct sgx_screen *screen)
 
 /* Renders are submitted as they are made, so a flush only hands out the
  * last one's fence. */
+void sgx_stats_flush(void);
+
 static void
 sgx_flush(struct pipe_context *pctx, struct pipe_fence_handle **fence, unsigned flags)
 {
@@ -113,6 +115,8 @@ sgx_flush(struct pipe_context *pctx, struct pipe_fence_handle **fence, unsigned 
    struct sgx_fence *f = NULL;
 
    sgx_trace_mark(flags & PIPE_FLUSH_END_OF_FRAME ? "flush, end of frame" : "flush");
+   if (flags & PIPE_FLUSH_END_OF_FRAME)
+      sgx_stats_flush();
    sgx_batch_flush(ctx);
    if (ctx->debug_fps && (flags & PIPE_FLUSH_END_OF_FRAME)) {
       struct timespec ts;
