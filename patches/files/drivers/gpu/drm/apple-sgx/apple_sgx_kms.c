@@ -108,8 +108,22 @@ static void sgx_kms_show(struct apple_sgx_kms *kms, const struct drm_plane_state
 	if (x2 <= x1 || clip->y2 <= clip->y1)
 		return;
 	va = apple_sgx_bo_va(fb->obj[0]) + fb->offsets[0] + clip->y1 * fb->pitches[0] + x1 * 4;
+	mutex_lock(&kms->sgx->lock);
 	ret = apple_sgx_fb_show(kms->sgx, va, fb->pitches[0] / 4, x1 - sx, clip->y1 - sy,
 				x2 - x1, clip->y2 - clip->y1);
+	if (ret == -ETIMEDOUT || ret == -EIO) {
+		drm_err_ratelimited(fb->dev, "2D copy failed (%d), restarting SGX microkernel\n", ret);
+		apple_sgx_report(kms->sgx, "2D copy failed");
+		mutex_unlock(&kms->sgx->lock);
+		if (!apple_sgx_restart(kms->sgx)) {
+			mutex_lock(&kms->sgx->lock);
+			ret = apple_sgx_fb_show(kms->sgx, va, fb->pitches[0] / 4, x1 - sx,
+						clip->y1 - sy, x2 - x1, clip->y2 - clip->y1);
+			mutex_unlock(&kms->sgx->lock);
+		}
+	} else {
+		mutex_unlock(&kms->sgx->lock);
+	}
 	if (ret)
 		drm_err_ratelimited(fb->dev, "the 2D engine's copy to the screen: %d\n", ret);
 }
@@ -124,6 +138,7 @@ static void sgx_kms_update(struct drm_simple_display_pipe *pipe,
 
 	if (!state->fb || !state->visible || !pipe->crtc.state->active)
 		return;
+	apple_sgx_drm_wait_idle(state->fb->dev);
 	drm_atomic_helper_damage_iter_init(&iter, old_state, state);
 	drm_atomic_for_each_plane_damage(&iter, &clip)
 		sgx_kms_show(kms, state, &clip);

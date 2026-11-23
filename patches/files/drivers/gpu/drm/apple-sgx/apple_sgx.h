@@ -218,6 +218,7 @@ bool apple_sgx_drm_busy(struct apple_sgx *sgx);
 int apple_sgx_drm_reserve(struct apple_sgx *sgx, int slot, u32 va, u32 size);
 void apple_sgx_drm_unreserve(struct apple_sgx *sgx, int slot);
 u32 apple_sgx_bo_va(struct drm_gem_object *obj);
+void apple_sgx_drm_wait_idle(struct drm_device *drm);
 
 /* apple_sgx_kms.c */
 int apple_sgx_kms_init(struct drm_device *drm, struct apple_sgx *sgx);

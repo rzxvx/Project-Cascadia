@@ -393,6 +393,14 @@ trap 'p105_down "powering off" poweroff' USR2
 trap 'p105_down "restarting" reboot' TERM
 trap 'p105_down "halt" halt' USR1
 
+case "$(cat /proc/device-tree/compatible 2>/dev/null)" in
+*ipad3,5*)
+    if [ -s /persist/sftlbd.extents ] && [ -x /sbin/sftlbd ] && [ -x /sbin/nura ]; then
+        setsid /sbin/nura start >/tmp/nura-boot.log 2>&1 </dev/null &
+        msg "P102: nura auto-mount + phosh starting"
+    fi
+    ;;
+esac
 msg "P105: stage2 done, shell on tty0"
 # PID 1 from here on, and a shell exec'd as PID 1 got two things wrong:
 # typing exit on the glass ended PID 1, which is a kernel panic, and it never

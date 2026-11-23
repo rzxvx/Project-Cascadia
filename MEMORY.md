@@ -337,6 +337,18 @@ Writing AMC 0x20c=0x20400100 then 0x438=0x100010ff (the ADT/iOS values) vs iBoot
 - Do not kill litera1n mid-exploit: the DFU session is then unusable until the device is re-entered into DFU.
 - The NAND write path now exists in userspace (tools/nand/ppnw.c, tested on erased block 1008 of each die); the "never
   issue program/erase" line above is superseded: it is allowed only on erased blocks >= 64, gated by PPNW_I_UNDERSTAND.
+- 2026-11-22 wire-dig conclusion (capture 2026-11-22): the litera1n request shape is NOT the bug.  The device walks its
+  DFU state machine dfuManifestSync -> dfuManifest -> dfuManifestWaitReset (states 6/7/8), then litera1n sends the
+  trigger Download (64-byte zero-payload, same as openra1n's stage_reset) and the device never answers it -- the host
+  side reports the request as timed out/unexpected exactly when the host timeout fires.  Per the USB DFU 1.1 spec,
+  dfuMANIFEST-WAIT-RESET is a terminal state where the device does nothing in response to any request ("the device
+  probably cannot detect receipt of anything at all") -- the A6X device is manifestation-tolerant nowhere and does not
+  process the trigger download.  openra1n's canonical checkm8 flow (16-byte Download, 0-byte Download, three Get Status,
+  64-byte Download) reproduces byte-for-byte, so the stall is device-side: the trigger cannot complete for this device.
+  litera1n does contain a separate "legacy" trigger path (stage names ra1n_stage_legacy_trigger exist in its binary;
+  standard trigger payload 0x49e bytes vs legacy 0x379 bytes, device-selected by CPID), but which path it takes for
+  CPID 0x8955 is unverified (the binary is statically linked and stripped; the selector compares a stage byte that is
+  never visibly set in the capture).  Retrying the same flow on the same host will produce the same result.
 
 ## 2026-11-17: iPad 4 battery gauge works under Linux; charging notes
 - `dts/p102ap.dts` gained the `battery: hdq@2a00000` node (same bq27540 on UART5 as the mini; no driver change needed).

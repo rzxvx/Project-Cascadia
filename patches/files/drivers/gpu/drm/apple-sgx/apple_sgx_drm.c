@@ -77,7 +77,7 @@
 
 #include "apple_sgx.h"
 
-static unsigned int render_timeout_ms = 2000;
+static unsigned int render_timeout_ms = 120;
 module_param(render_timeout_ms, uint, 0444);
 MODULE_PARM_DESC(render_timeout_ms, "a render not done after this restarts the microkernel");
 
@@ -763,6 +763,12 @@ static struct dma_fence *sgx_job_run(struct drm_sched_job *sched_job)
 	}
 	mutex_unlock(&sgx->lock);
 
+	if (ret == -ETIMEDOUT) {
+		drm_err_ratelimited(&sdrm->drm, "TA not taken (-ETIMEDOUT), restarting SGX microkernel\n");
+		apple_sgx_report(sgx, "TA not taken");
+		apple_sgx_restart(sgx);
+	}
+
 	if (ret) {
 		drm_dbg(&sdrm->drm, "render not queued: %d\n", ret);
 		dma_fence_set_error(fence, ret);
@@ -1074,6 +1080,7 @@ static const struct drm_driver sgx_drm_driver = {
 	.num_ioctls = ARRAY_SIZE(sgx_ioctls),
 	.fops = &sgx_drm_fops,
 	.gem_create_object = sgx_gem_create_object,
+	.gem_prime_import_sg_table = drm_gem_shmem_prime_import_sg_table,
 	.dumb_create = sgx_dumb_create,
 	.name = "apple_sgx",
 	.desc = "Apple S5L8940X PowerVR SGX543MP2",
@@ -1123,6 +1130,22 @@ void apple_sgx_drm_unreserve(struct apple_sgx *sgx, int slot)
 	if (drm_mm_node_allocated(&sdrm->extra[slot]))
 		drm_mm_remove_node(&sdrm->extra[slot]);
 	mutex_unlock(&sdrm->va_lock);
+}
+
+void apple_sgx_drm_wait_idle(struct drm_device *drm)
+{
+	struct apple_sgx_drm *sdrm = to_sgx_drm(drm);
+	struct dma_fence *fence = NULL;
+	unsigned long flags;
+
+	spin_lock_irqsave(&sdrm->job_lock, flags);
+	if (sdrm->active && sdrm->active->hw_fence)
+		fence = dma_fence_get(sdrm->active->hw_fence);
+	spin_unlock_irqrestore(&sdrm->job_lock, flags);
+	if (fence) {
+		dma_fence_wait_timeout(fence, false, msecs_to_jiffies(render_timeout_ms + 50));
+		dma_fence_put(fence);
+	}
 }
 
 static void sgx_drm_release(struct drm_device *drm, void *data)

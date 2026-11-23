@@ -345,7 +345,11 @@ sgx_bo_cache_get(struct sgx_device *dev, uint32_t size)
       sgx_bo_destroy(found);
       return NULL;
    }
-   found->cached = true;
+   {
+      const char *e = getenv("SGX_NO_BO_CACHE");
+      if (!(e ? atoi(e) : (dev->model == 554)))
+         found->cached = true;
+   }
    return found;
 }
 
