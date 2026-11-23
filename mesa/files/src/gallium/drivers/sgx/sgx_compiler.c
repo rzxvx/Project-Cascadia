@@ -2054,13 +2054,18 @@ sgx_compile_fs(const nir_shader *fs, const struct sgx_blend_key *blend, char *wh
 
       /* the linear sampler reads B G R A: other orders swizzled back */
       for (unsigned u = 0; blend && u < 8; u++) {
-         if (!((blend->tex_swap | blend->tex_x8) >> u & 1))
+         bool do_swap = (blend->tex_swap >> u) & 1;
+         bool do_x8 = (blend->tex_x8 >> u) & 1;
+         bool do_swz = (blend->tex_has_swizzle >> u) & 1;
+
+         if (!do_swap && !do_x8 && !do_swz)
             continue;
+         uint8_t base[4] = { do_swap ? 2 : 0, 1, do_swap ? 0 : 2, do_x8 ? PIPE_SWIZZLE_1 : 3 };
          tex.swizzle_result |= 1u << u;
-         tex.swizzles[u][0] = blend->tex_swap >> u & 1 ? 2 : 0;
-         tex.swizzles[u][1] = 1;
-         tex.swizzles[u][2] = blend->tex_swap >> u & 1 ? 0 : 2;
-         tex.swizzles[u][3] = blend->tex_x8 >> u & 1 ? PIPE_SWIZZLE_1 : 3;
+         for (unsigned ch = 0; ch < 4; ch++) {
+            unsigned sw = do_swz ? ((blend->tex_swizzle[u] >> (3 * ch)) & 7) : ch;
+            tex.swizzles[u][ch] = sw < 4 ? base[sw] : sw;
+         }
       }
       NIR_PASS(_, s, nir_lower_tex, &tex);
    }

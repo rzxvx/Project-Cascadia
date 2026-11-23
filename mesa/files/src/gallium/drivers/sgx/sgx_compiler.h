@@ -33,6 +33,8 @@ struct sgx_blend_key {
    uint8_t colormask;
    uint8_t tex_swap, tex_x8;
    uint8_t front_ccw;      /* gallium's, for gl_FrontFacing (0 when not read) */
+   uint8_t tex_has_swizzle;
+   uint16_t tex_swizzle[8];
 };
 
 #define SGX_FS_MAX_SAMPLERS 8

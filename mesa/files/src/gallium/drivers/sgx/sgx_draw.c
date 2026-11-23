@@ -564,13 +564,24 @@ fs_for_draw(struct sgx_context *ctx)
       if (unit < 8 && view && sgx_resource_linear(sgx_resource(view->texture), &swap, &x8)) {
          key.tex_swap |= swap << unit;
          key.tex_x8 |= x8 << unit;
+         key.tex_x8 |= x8 << unit;
+      }
+      if (unit < 8 && view &&
+          (view->swizzle_r != PIPE_SWIZZLE_X || view->swizzle_g != PIPE_SWIZZLE_Y ||
+           view->swizzle_b != PIPE_SWIZZLE_Z || view->swizzle_a != PIPE_SWIZZLE_W)) {
+         key.tex_has_swizzle |= 1u << unit;
+         key.tex_swizzle[unit] = (view->swizzle_r & 7) |
+                                 ((view->swizzle_g & 7) << 3) |
+                                 ((view->swizzle_b & 7) << 6) |
+                                 ((view->swizzle_a & 7) << 9);
       }
    }
    /* gl_FrontFacing: which winding is the front */
    if (ctx->rast && ctx->rast->front_ccw &&
        BITSET_TEST(sh->nir->info.system_values_read, SYSTEM_VALUE_FRONT_FACE))
       key.front_ccw = 1;
-   if (!key.enable && key.colormask == 0xf && !key.tex_swap && !key.tex_x8 && !key.front_ccw)
+   if (!key.enable && key.colormask == 0xf && !key.tex_swap && !key.tex_x8 &&
+       !key.tex_has_swizzle && !key.front_ccw)
       return sh->compiled;
    for (unsigned i = 0; i < sh->nvariants; i++)
       if (sh->variant[i]->blend.enable == key.enable &&
@@ -583,7 +594,9 @@ fs_for_draw(struct sgx_context *ctx)
           sh->variant[i]->blend.colormask == key.colormask &&
           sh->variant[i]->blend.tex_swap == key.tex_swap &&
           sh->variant[i]->blend.tex_x8 == key.tex_x8 &&
-          sh->variant[i]->blend.front_ccw == key.front_ccw)
+          sh->variant[i]->blend.front_ccw == key.front_ccw &&
+          sh->variant[i]->blend.tex_has_swizzle == key.tex_has_swizzle &&
+          !memcmp(sh->variant[i]->blend.tex_swizzle, key.tex_swizzle, sizeof(key.tex_swizzle)))
          return sh->variant[i];
    if (!(fs = sgx_compile_fs(sh->nir, &key, why, sizeof(why)))) {
       mesa_logw_once("sgx: a variant of a fragment shader (blending, texture orders) "
