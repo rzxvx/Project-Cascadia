@@ -1851,6 +1851,13 @@ translate(struct comp *c, nir_shader *s)
                continue;
             nir_alu_instr *alu = nir_instr_as_alu(instr);
             const nir_op_info *info = &nir_op_infos[alu->op];
+            bool is_bool_only = alu->def.bit_size == 1;
+            for (unsigned i = 0; i < info->num_inputs; i++) {
+               if (alu->src[i].src.ssa->bit_size != 1)
+                  is_bool_only = false;
+            }
+            if (is_bool_only)
+               continue;
             switch (alu->op) {
             case nir_op_mov: case nir_op_vec2: case nir_op_vec3: case nir_op_vec4:
             case nir_op_bcsel: case nir_op_b2i32: case nir_op_i2f32: case nir_op_u2f32:
