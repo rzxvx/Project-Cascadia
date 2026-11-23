@@ -1232,6 +1232,52 @@ add_vs_draw(struct sgx_context *ctx, struct sgx_vs *vs, const struct sgx_fs *fs,
    b->nidx += nidx;
 }
 
+static void
+note_bo(struct sgx_context *ctx, struct sgx_bo *bo)
+{
+   struct sgx_batch *b = &ctx->batch;
+
+   if (bo->batch_ctx == ctx && bo->batch_seq == b->seq)
+      return;
+   if (b->nbos >= ARRAY_SIZE(b->bos))
+      return;
+   sgx_bo_ref(bo);
+   bo->batch_ctx = ctx;
+   bo->batch_seq = b->seq;
+   b->bos[b->nbos++] = bo;
+}
+
+static uint32_t
+ubo_va_m4(struct sgx_context *ctx, const struct pipe_constant_buffer *cb)
+{
+   if (cb->buffer && !cb->user_buffer) {
+      struct sgx_bo *bo = sgx_resource(cb->buffer)->bo;
+
+      if (bo) {
+         note_bo(ctx, bo);
+         return bo->va + cb->buffer_offset - 4;
+      }
+   } else if (cb->user_buffer && cb->buffer_size) {
+      struct pipe_resource *res = NULL;
+      unsigned off = 0;
+
+      u_upload_data(ctx->base.const_uploader, 0, cb->buffer_size, 16,
+                    cb->user_buffer, &off, &res, NULL);
+      if (res) {
+         struct sgx_bo *bo = sgx_resource(res)->bo;
+         uint32_t va = 0;
+
+         if (bo) {
+            note_bo(ctx, bo);
+            va = bo->va + off - 4;
+         }
+         pipe_resource_reference(&res, NULL);
+         return va;
+      }
+   }
+   return 0;
+}
+
 /* One draw added to the gathered render: the draw module's triangles
  * (ctx->verts, ctx->nverts), in pieces when they are more than one draw of
  * a render takes -- or, with ctx->gpu_vs, a vertex shader's (ctx->vtx) */
@@ -1405,6 +1451,9 @@ submit(struct sgx_context *ctx)
       }
       if (fs->blend_sa >= 0)
          memcpy(sa + fs->blend_sa, ctx->blend_color.color, 4 * sizeof(float));
+      for (unsigned u = 1; u < SGX_MAX_UBOS; u++)
+         if (fs->ubo_used & (1u << u))
+            sa[fs->ubo_sa[u]] = ubo_va_m4(ctx, &ctx->cb[1][u]);
       simple_mtx_lock(&screen->frame_lock);
       if (sgx_frame_upload(screen->frame, &fs->prog) ||
           (vs && sgx_frame_upload_vs(screen->frame, vs))) {
@@ -1968,7 +2017,7 @@ gpu_vs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    /* its uniforms: constant buffer 0's words, then the constant
     * attributes' */
    if (vs->nuniforms) {
-      const struct pipe_constant_buffer *cb = &ctx->cb[0];
+      const struct pipe_constant_buffer *cb = &ctx->cb[0][0];
       const uint8_t *p = cb->user_buffer;
       size_t size;
 
@@ -1988,6 +2037,10 @@ gpu_vs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
          memset((uint8_t *)(ctx->vs_sa + vs->nuniforms) + m, 0, vs->nubuf * 4 - m);
       }
    }
+   if (vs->ubo_used)
+      for (unsigned u = 1; u < SGX_MAX_UBOS; u++)
+         if (vs->ubo_used & (1u << u))
+            ctx->vs_sa[vs->ubo_sa[u]] = ubo_va_m4(ctx, &ctx->cb[0][u]);
    for (unsigned a = 0; a < vs->nattrs; a++) {
       float *c = (float *)ctx->vs_sa + vs->attr_sa[a];
 
@@ -2050,7 +2103,7 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    /* the fragment shader's constants (the vertex shader's: gpu_vs_draw's,
     * or the draw module's below) */
    {
-      const struct pipe_constant_buffer *cb = &ctx->cb[1];
+      const struct pipe_constant_buffer *cb = &ctx->cb[1][0];
       const uint8_t *p = cb->user_buffer;
 
       if (!p && cb->buffer) {
@@ -2097,7 +2150,7 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
       draw_set_indexes(draw, indices, info->index_size, size);
    }
    {
-      const struct pipe_constant_buffer *cb = &ctx->cb[0];
+      const struct pipe_constant_buffer *cb = &ctx->cb[0][0];
       const uint8_t *p = cb->user_buffer;
 
       if (!p && cb->buffer) {

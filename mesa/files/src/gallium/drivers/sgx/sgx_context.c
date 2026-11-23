@@ -663,8 +663,8 @@ sgx_set_constant_buffer(struct pipe_context *pctx, mesa_shader_stage shader,
 {
    struct sgx_context *ctx = sgx_context(pctx);
 
-   if (index == 0 && (shader == MESA_SHADER_VERTEX || shader == MESA_SHADER_FRAGMENT))
-      util_copy_constant_buffer(&ctx->cb[shader == MESA_SHADER_FRAGMENT], cb);
+   if (index < SGX_MAX_UBOS && (shader == MESA_SHADER_VERTEX || shader == MESA_SHADER_FRAGMENT))
+      util_copy_constant_buffer(&ctx->cb[shader == MESA_SHADER_FRAGMENT][index], cb);
 }
 
 static void
@@ -744,8 +744,9 @@ sgx_context_destroy(struct pipe_context *pctx)
       pipe_sampler_view_reference(&ctx->fs_views[i], NULL);
    util_unreference_framebuffer_state(&ctx->fb);
    util_set_vertex_buffers_mask(ctx->vb, &ctx->vb_mask, NULL, 0);
-   for (unsigned i = 0; i < ARRAY_SIZE(ctx->cb); i++)
-      pipe_resource_reference(&ctx->cb[i].buffer, NULL);
+   for (unsigned i = 0; i < 2; i++)
+      for (unsigned j = 0; j < SGX_MAX_UBOS; j++)
+         pipe_resource_reference(&ctx->cb[i][j].buffer, NULL);
    if (pctx->stream_uploader)
       u_upload_destroy(pctx->stream_uploader);
    sgx_fence_reference(&ctx->last, NULL);

@@ -84,6 +84,7 @@ struct comp {
     * the rest -- otherwise words 0..sa_uniforms in sa, and all of them in
     * memory, read by VLDST from the address (less 4) in sa word ubuf_sa */
    unsigned uwords, sa_uniforms, ubuf_sa;
+   uint8_t ubo_used, ubo_sa[SGX_MAX_UBOS];
    bool ubuf;
    /* a fragment program whose branches go alike for every pixel (M33):
     * the pixels run together, the branches all of theirs -- or one with
@@ -619,6 +620,15 @@ scan(struct comp *c, nir_function_impl *impl)
                /* an array read through an index: all of it (M21) */
                at = (nir_intrinsic_base(in) + nir_intrinsic_range(in)) * 4;
                c->uwords = MAX2(c->uwords, at);
+            } else if (in->intrinsic == nir_intrinsic_load_ubo &&
+                       nir_src_is_const(in->src[0]) && nir_src_as_uint(in->src[0]) > 0) {
+               unsigned buf = nir_src_as_uint(in->src[0]);
+
+               if (buf >= SGX_MAX_UBOS) {
+                  fail(c, "ubo %u >= %u", buf, SGX_MAX_UBOS);
+                  return;
+               }
+               c->ubo_used |= 1u << buf;
             } else if ((in->intrinsic == nir_intrinsic_load_uniform ||
                         in->intrinsic == nir_intrinsic_load_ubo) && uniform_word(c, in, &at)) {
                c->uwords = MAX2(c->uwords, at + in->def.num_components);
@@ -665,8 +675,9 @@ scan(struct comp *c, nir_function_impl *impl)
 
       for (unsigned a = 0; c->vs && a < c->nattrs; a++)
          nconst += SGX_ATTR_KIND(c->attr[a]) == SGX_ATTR_CONST;
-      extra = c->vs ? 4 * nconst + 4 :
-                      (c->nsamplers ? 3 + 4 * c->nsamplers : 0) + (c->blend_sa >= 0 ? 4 : 0);
+      extra = (c->vs ? 4 * nconst + 4 :
+                       (c->nsamplers ? 3 + 4 * c->nsamplers : 0) + (c->blend_sa >= 0 ? 4 : 0)) +
+              util_bitcount(c->ubo_used);
       c->ubuf = c->uwords + extra > 128;
       if (c->ubuf) {
          c->sa_uniforms = MIN2(c->uwords, (128 - extra - 4) & ~3u);
@@ -675,6 +686,9 @@ scan(struct comp *c, nir_function_impl *impl)
       } else {
          c->sa_uniforms = c->nuniforms = c->uwords;
       }
+      for (unsigned b = 1; b < SGX_MAX_UBOS; b++)
+         if (c->ubo_used & (1u << b))
+            c->ubo_sa[b] = c->nuniforms++;
    }
    c->sampler_sa = align(c->nuniforms, 4);
    c->pa_base = 4 * MAX2(c->nattrs, 1);
@@ -785,6 +799,43 @@ memory_uniform(struct comp *c, nir_intrinsic_instr *in, unsigned at, bool indexe
 }
 
 static void
+memory_ubo(struct comp *c, nir_intrinsic_instr *in, uint8_t base_sa)
+{
+   unsigned id = in->def.index * 4, n = in->def.num_components, r = block(c, n, 1);
+   struct scratch s = { 0 };
+
+   if (nir_src_is_const(in->src[1])) {
+      unsigned at = nir_src_as_uint(in->src[1]) / 4;
+
+      if (at < 128) {
+         emit(c, usse_ldr_imm(treg(c, r), base_sa, at, n));
+      } else {
+         struct usse_reg t = treg(c, scratch_take(c, &s));
+
+         emit(c, usse_limm(t, 4u << 16 | at));
+         emit(c, usse_ldr_reg(treg(c, r), base_sa, t, n));
+      }
+   } else {
+      struct operand off = resolve(nir_get_scalar(in->src[1].ssa, 0));
+      struct usse_reg t = treg(c, scratch_take(c, &s));
+
+      emit(c, usse_fmad(t, get(c, off, TAKES_ABS | TAKES_LANE_Y, &s), constant(c, &s, 0.25f),
+                        constant(c, &s, 8388608.0f)));
+      emit(c, usse_vbw_and(t, t, 0xffff));
+      emit(c, usse_vbw_or_rot(t, t, 4, 16));
+      emit(c, usse_ldr_reg(treg(c, r), base_sa, t, n));
+   }
+   emit(c, USSE_WDF0);
+   scratch_give_back(c, &s);
+   for (unsigned i = 0; i < n; i++) {
+      c->loc[id + i] = treg(c, r + i);
+      c->owned[id + i] = c->last_use[id + i] >= 0;
+      if (!c->owned[id + i])
+         give_back(c, r + i);
+   }
+}
+
+static void
 intrinsic(struct comp *c, nir_intrinsic_instr *in)
 {
    nir_src *offset;
@@ -860,6 +911,15 @@ intrinsic(struct comp *c, nir_intrinsic_instr *in)
       }
       FALLTHROUGH;
    case nir_intrinsic_load_ubo:
+      if (nir_src_is_const(in->src[0]) && nir_src_as_uint(in->src[0]) > 0) {
+         unsigned buf = nir_src_as_uint(in->src[0]);
+
+         if (buf < SGX_MAX_UBOS && (c->ubo_used & (1u << buf)))
+            memory_ubo(c, in, c->ubo_sa[buf]);
+         else
+            fail(c, "ubo %u", buf);
+         return;
+      }
       if (!uniform_word(c, in, &at))
          return;
       if (at + in->def.num_components > c->sa_uniforms) {
@@ -2026,6 +2086,8 @@ sgx_compile_fs(const nir_shader *fs, const struct sgx_blend_key *blend, char *wh
    c.fs->nuniforms = c.sa_uniforms;
    c.fs->prog.nubuf = c.ubuf ? c.uwords : 0;
    c.fs->prog.ubuf_sa = c.ubuf_sa;
+   c.fs->ubo_used = c.ubo_used;
+   memcpy(c.fs->ubo_sa, c.ubo_sa, sizeof(c.ubo_sa));
    c.fs->nsamplers = c.nsamplers;
    c.fs->sampler_sa = c.sampler_sa;
    c.fs->prog.nsa = c.blend_sa >= 0 ? c.blend_sa + 4 :
@@ -2127,6 +2189,8 @@ sgx_compile_vs(const nir_shader *vs, const unsigned *varying_slot, unsigned nvar
    c.vs->nuniforms = c.nuniforms;
    c.vs->nubuf = c.ubuf ? c.uwords : 0;
    c.vs->ubuf_sa = c.ubuf_sa;
+   c.vs->ubo_used = c.ubo_used;
+   memcpy(c.vs->ubo_sa, c.ubo_sa, sizeof(c.vs->ubo_sa));
 
 out:
    util_dynarray_fini(&c.code);

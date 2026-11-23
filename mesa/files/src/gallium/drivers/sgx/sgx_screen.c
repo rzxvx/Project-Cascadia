@@ -175,7 +175,7 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
     * tracker keeps room for (it took them out of the 128: 119, M32) --
     * past sa's words they are in memory */
    caps->max_const_buffer0_size = (128 + 8 + 1) * 4 * sizeof(float);
-   caps->max_const_buffers = 1;
+   caps->max_const_buffers = SGX_MAX_UBOS;
    caps->max_temps = 64;
 
    caps = (struct pipe_shader_caps *)&pscreen->shader_caps[MESA_SHADER_FRAGMENT];
@@ -185,7 +185,7 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
    caps->max_inputs = 8;
    caps->max_outputs = 1;
    caps->max_const_buffer0_size = 64 * 4 * sizeof(float);
-   caps->max_const_buffers = 1;
+   caps->max_const_buffers = SGX_MAX_UBOS;
    caps->max_temps = 64;
    caps->max_texture_samplers = caps->max_sampler_views = 8;
 }

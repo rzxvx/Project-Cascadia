@@ -36,6 +36,7 @@ struct sgx_blend_key {
 };
 
 #define SGX_FS_MAX_SAMPLERS 8
+#define SGX_MAX_UBOS 8
 
 /* A compiled fragment shader.  Its secondary attributes (prog.nsa words)
  * are constant buffer 0's words 0..nuniforms, then from sampler_sa four
@@ -45,6 +46,7 @@ struct sgx_fs {
    struct sgx_pixel_program prog;
    unsigned input_slot[SGX_FRAME_MAX_VARYINGS];   /* gl_varying_slot, input i */
    unsigned nuniforms, nsamplers, sampler_sa;
+   uint8_t ubo_used, ubo_sa[SGX_MAX_UBOS];
    unsigned sampler_unit[SGX_FS_MAX_SAMPLERS];
    int blend_sa;                                  /* -1: no blend colour */
    struct sgx_blend_key blend;                    /* what it was compiled for */
@@ -93,6 +95,7 @@ struct sgx_vs {
    /* uniform words in memory after the nuniforms of sa (M32), their
     * address less 4 in sa word ubuf_sa -- as a pixel program's */
    unsigned nubuf, ubuf_sa;
+   uint8_t ubo_used, ubo_sa[SGX_MAX_UBOS];
    unsigned varying_slot[SGX_FRAME_MAX_VARYINGS];
    unsigned nvaryings;
    bool branches;                   /* the code branches (M22) */

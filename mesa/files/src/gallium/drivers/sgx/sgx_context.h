@@ -126,7 +126,7 @@ struct sgx_context {
    struct pipe_framebuffer_state fb;
    struct pipe_vertex_buffer vb[PIPE_MAX_ATTRIBS];
    uint32_t vb_mask;
-   struct pipe_constant_buffer cb[2];   /* buffer 0: the vertex, fragment shader's */
+   struct pipe_constant_buffer cb[2][SGX_MAX_UBOS];
    struct sgx_shader *vs, *fs;
    /* blending, depth (M14) */
    const struct pipe_blend_state *blend;
