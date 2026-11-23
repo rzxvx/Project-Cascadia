@@ -128,3 +128,34 @@ index 55f10dc..2b46aef 100644
               [with_gallium_d3d12, ['d3d12']],
               [with_gallium_zink, ['zink']],
               [with_gallium_asahi, ['asahi']]]
+diff --git a/src/gallium/auxiliary/tgsi/tgsi_exec.c b/src/gallium/auxiliary/tgsi/tgsi_exec.c
+index eaaa1e1..e4edc05 100644
+--- a/src/gallium/auxiliary/tgsi/tgsi_exec.c
++++ b/src/gallium/auxiliary/tgsi/tgsi_exec.c
+@@ -3696,6 +3696,26 @@ exec_load_membuf(struct tgsi_exec_machine *mach,
+       break;
+ 
+    case TGSI_FILE_CONSTANT:
++      /* LOAD from a constant buffer: its number is the register's
++       * dimension (nir_to_tgsi's load_ubo), not the register index */
++      if (inst->Src[0].Register.Dimension) {
++         unit = inst->Src[0].Dimension.Index;
++         if (inst->Src[0].Dimension.Indirect) {
++            union tgsi_exec_channel dindex, didx;
++
++            dindex.i[0] = dindex.i[1] = dindex.i[2] = dindex.i[3] =
++               inst->Src[0].DimIndirect.Index;
++            fetch_src_file_channel(mach, inst->Src[0].DimIndirect.File,
++                                   inst->Src[0].DimIndirect.Swizzle, &dindex,
++                                   &ZeroVec, &didx);
++            for (int k = 0; k < TGSI_QUAD_SIZE; k++) {
++               if (mach->ExecMask & (1 << k)) {
++                  unit += didx.i[k];
++                  break;
++               }
++            }
++         }
++      }
+       if (unit < ARRAY_SIZE(mach->Consts)) {
+          ptr = mach->Consts[unit];
+          size = mach->ConstsSize[unit];

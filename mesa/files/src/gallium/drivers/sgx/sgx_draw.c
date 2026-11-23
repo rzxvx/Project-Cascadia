@@ -731,11 +731,11 @@ static struct { const char *file; int line; unsigned n; } why[16];
 #include <stdarg.h>
 enum { ST_DRAW_CALLS, ST_GPU_VS, ST_CPU_VS, ST_FS_GREY, ST_SUBMITTED,
        ST_DROP_NOVS, ST_DROP_NOTEMPLATE, ST_DROP_TARGET, ST_DROP_CLIP,
-       ST_DROP_NOTEX, ST_DROP_UPLOAD, ST_DROP_TOOBIG, ST_FLUSHES, ST_NUM };
+       ST_DROP_NOTEX, ST_DROP_UPLOAD, ST_DROP_TOOBIG, ST_FLUSHES, ST_EMPTY, ST_CPU_VERTS, ST_NUM };
 static const char *st_names[ST_NUM] = {
    "draw_calls", "gpu_vs", "cpu_vs", "fs_grey", "submitted", "drop_no_vs_draw",
    "drop_no_template", "drop_target", "drop_clip", "drop_no_texture", "drop_upload",
-   "drop_too_big", "flushes" };
+   "drop_too_big", "flushes", "empty_after_draw", "cpu_verts_out" };
 static unsigned long st_count[ST_NUM];
 static FILE *st_file;
 static int st_on = -1;
@@ -782,7 +782,10 @@ sgx_stats_flush(void)
 {
    if (st_on < 0)
       sgx_logf("");
-   if (!st_on || (++st_count[ST_FLUSHES] & 63))
+   if (!st_on)
+      return;
+   ++st_count[ST_FLUSHES];
+   if (st_count[ST_FLUSHES] > 8 && (st_count[ST_FLUSHES] & 31))
       return;
    sgx_logf("stats:");
    for (unsigned i = 0; i < ST_NUM; i++)
@@ -2261,8 +2264,32 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    }
 
    update_vertex_info(ctx);
-   draw_vbo(draw, info, drawid_offset, NULL, draws, num_draws, 0);
-   draw_flush(draw);
+   {
+      static unsigned logged;
+      unsigned before = ctx->nverts;
+
+      draw_vbo(draw, info, drawid_offset, NULL, draws, num_draws, 0);
+      draw_flush(draw);
+      st_count[ST_CPU_VERTS] += ctx->nverts - before;
+      if (ctx->nverts == before)
+         st_count[ST_EMPTY]++;
+      if (logged < 24) {
+         logged++;
+         for (unsigned b = 0; b < 4; b++) {
+            const struct pipe_constant_buffer *cb = &ctx->cb[0][b];
+            const float *f = (const float *)(cb->user_buffer ? cb->user_buffer : NULL);
+
+            sgx_logf("  vs cb%u: user=%d buf=%d off=%u size=%u first=%g %g %g %g\n", b,
+                     cb->user_buffer != NULL, cb->buffer != NULL, cb->buffer_offset,
+                     cb->buffer_size, f ? f[0] : 0, f ? f[1] : 0, f ? f[2] : 0, f ? f[3] : 0);
+         }
+         sgx_logf("cpu draw: mode %u count %u start %u inst %u idx %u elems %u cb0 %s/%s rast cull %u clip_halfz %d -> nverts +%u\n",
+                  info->mode, draws[0].count, draws[0].start, info->instance_count, info->index_size,
+                  ctx->velems ? ctx->velems->count : 0, ctx->cb[0][0].user_buffer ? "user" : "-",
+                  ctx->cb[0][0].buffer ? "buf" : "-", ctx->rast ? ctx->rast->cull_face : 0,
+                  ctx->rast ? ctx->rast->clip_halfz : 0, ctx->nverts - before);
+      }
+   }
 
    for (i = 0; i < PIPE_MAX_ATTRIBS; i++)
       if (ctx->vb_mask & 1u << i)
