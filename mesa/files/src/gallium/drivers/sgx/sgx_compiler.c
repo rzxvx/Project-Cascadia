@@ -84,7 +84,8 @@ struct comp {
     * the rest -- otherwise words 0..sa_uniforms in sa, and all of them in
     * memory, read by VLDST from the address (less 4) in sa word ubuf_sa */
    unsigned uwords, sa_uniforms, ubuf_sa;
-   uint8_t ubo_used, ubo_sa[SGX_MAX_UBOS];
+   uint16_t ubo_used;
+   uint8_t ubo_sa[SGX_MAX_UBOS];
    bool ubuf;
    /* a fragment program whose branches go alike for every pixel (M33):
     * the pixels run together, the branches all of theirs -- or one with
@@ -1843,6 +1844,43 @@ translate(struct comp *c, nir_shader *s)
    optimize(s);
    NIR_PASS(_, s, nir_shader_intrinsics_pass, fold_uniform_offset, nir_metadata_control_flow,
             NULL);
+   nir_foreach_function_impl(fi, s) {
+      nir_foreach_block(b, fi) {
+         nir_foreach_instr(instr, b) {
+            if (instr->type != nir_instr_type_alu)
+               continue;
+            nir_alu_instr *alu = nir_instr_as_alu(instr);
+            const nir_op_info *info = &nir_op_infos[alu->op];
+            switch (alu->op) {
+            case nir_op_mov: case nir_op_vec2: case nir_op_vec3: case nir_op_vec4:
+            case nir_op_bcsel: case nir_op_b2i32: case nir_op_i2f32: case nir_op_u2f32:
+            case nir_op_f2i32: case nir_op_f2u32:
+            case nir_op_ilt: case nir_op_ige: case nir_op_ieq: case nir_op_ine:
+            case nir_op_ult: case nir_op_uge:
+            case nir_op_iadd: case nir_op_isub: case nir_op_imul: case nir_op_idiv:
+            case nir_op_iabs: case nir_op_ineg:
+            case nir_op_imax: case nir_op_imin: case nir_op_umax: case nir_op_umin:
+            case nir_op_ball_iequal2: case nir_op_ball_iequal3: case nir_op_ball_iequal4:
+            case nir_op_bany_inequal2: case nir_op_bany_inequal3: case nir_op_bany_inequal4:
+            case nir_op_i32csel_gt: case nir_op_i32csel_ge:
+               continue;
+            default:
+               break;
+            }
+            bool has_int = nir_alu_type_get_base_type(info->output_type) == nir_type_int ||
+                           nir_alu_type_get_base_type(info->output_type) == nir_type_uint;
+            for (unsigned i = 0; i < info->num_inputs; i++) {
+               nir_alu_type t = nir_alu_type_get_base_type(info->input_types[i]);
+               if (t == nir_type_int || t == nir_type_uint)
+                  has_int = true;
+            }
+            if (has_int) {
+               fail(c, "unhandled int op %s", info->name);
+               return false;
+            }
+         }
+      }
+   }
    NIR_PASS(_, s, nir_lower_int_to_float);
    NIR_PASS(_, s, nir_shader_alu_pass, lower_ftrunc, nir_metadata_control_flow, NULL);
    NIR_PASS(_, s, nir_lower_bool_to_float, true);

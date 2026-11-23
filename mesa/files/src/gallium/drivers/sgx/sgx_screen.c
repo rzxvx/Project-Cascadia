@@ -49,6 +49,26 @@ static const struct nir_shader_compiler_options sgx_nir_options = {
    .lower_insert_word = true,
    .lower_extract_byte = true,
    .lower_extract_word = true,
+   .lower_bitfield_insert = true,
+   .lower_bitfield_extract = true,
+   .lower_bitfield_reverse = true,
+   .lower_pack_unorm_2x16 = true,
+   .lower_pack_snorm_2x16 = true,
+   .lower_pack_unorm_4x8 = true,
+   .lower_pack_snorm_4x8 = true,
+   .lower_pack_half_2x16 = true,
+   .lower_unpack_unorm_2x16 = true,
+   .lower_unpack_snorm_2x16 = true,
+   .lower_unpack_unorm_4x8 = true,
+   .lower_unpack_snorm_4x8 = true,
+   .lower_unpack_half_2x16 = true,
+   .lower_uadd_carry = true,
+   .lower_usub_borrow = true,
+   .lower_mul_2x32_64 = true,
+   .lower_ifind_msb = true,
+   .lower_find_lsb = true,
+   .lower_bit_count = true,
+   .lower_mul_high = true,
    .lower_uniforms_to_ubo = false,
    .force_indirect_unrolling = nir_var_all,
    .force_indirect_unrolling_sampler = true,
@@ -176,16 +196,19 @@ sgx_init_shader_caps(struct pipe_screen *pscreen)
     * past sa's words they are in memory */
    caps->max_const_buffer0_size = (128 + 8 + 1) * 4 * sizeof(float);
    caps->max_const_buffers = SGX_MAX_UBOS;
+   caps->indirect_const_addr = true;
+   caps->integers = true;
    caps->max_temps = 64;
 
    caps = (struct pipe_shader_caps *)&pscreen->shader_caps[MESA_SHADER_FRAGMENT];
    caps->max_instructions = caps->max_alu_instructions = 16384;
    caps->max_tex_instructions = caps->max_tex_indirections = 16384;
    caps->max_control_flow_depth = 32;
-   caps->max_inputs = 8;
+   caps->max_inputs = 12;
    caps->max_outputs = 1;
    caps->max_const_buffer0_size = 64 * 4 * sizeof(float);
    caps->max_const_buffers = SGX_MAX_UBOS;
+   caps->indirect_const_addr = true;
    caps->max_temps = 64;
    caps->max_texture_samplers = caps->max_sampler_views = 8;
 }
@@ -222,7 +245,7 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    caps->max_texture_cube_levels = 12;
    caps->max_texture_3d_levels = 0;
    caps->max_texture_array_layers = 0;
-   caps->max_varyings = 8;
+   caps->max_varyings = 12;
    caps->fs_coord_origin_upper_left = true;
    caps->fs_coord_pixel_center_half_integer = true;
    caps->fs_position_is_sysval = true;
@@ -243,6 +266,10 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    caps->max_point_size = caps->max_point_size_aa = 512;
    caps->point_size_granularity = caps->line_width_granularity = 0.1f;
    caps->max_texture_lod_bias = 15.0f;
+   caps->max_constant_buffer_size = 65536;
+   caps->vs_instanceid = true;
+   caps->vertex_element_instance_divisor = true;
+   caps->load_constbuf = true;
 }
 
 struct pipe_screen *

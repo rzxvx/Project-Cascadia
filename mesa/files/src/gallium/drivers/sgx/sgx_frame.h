@@ -73,7 +73,7 @@ int sgx_frame_clear(struct sgx_frame *f, struct sgx_resource *rt, const float rg
  * f32 is set; varying colour is the pixel's colour, interpolated between
  * the vertices and packed to 8 bits a channel, the way iOS's GL driver
  * colours gl_FragColor = v (the corpus's v00_vec4 and v07_highp). */
-#define SGX_FRAME_MAX_VARYINGS 8
+#define SGX_FRAME_MAX_VARYINGS 12
 /* the iterate source of the pixel's position, window coordinates in F32
  * (iOS's gl_FragCoord: corpus v08, control word 0x0fc0d00f) */
 #define SGX_ITERATE_POSITION 13

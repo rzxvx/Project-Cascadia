@@ -73,7 +73,7 @@
 #define ITER_PROG_F32   0x30
 #define VERTEX_PROGS    0x40
 static uint32_t vdm_bit16(const struct sgx_frame *f);
-#define PROGS_SIZE      0x1e0
+#define PROGS_SIZE      0x400
 #define EOT_SLOT        0x70
 #define MAX_EOT         256
 #define CODE_BO_SIZE    (PROGS_SIZE + MAX_EOT * EOT_SLOT)
@@ -82,10 +82,10 @@ static uint32_t vdm_bit16(const struct sgx_frame *f);
  * fetch, one for each number of varyings */
 #define EXT_ITER_PDS    0x100
 #define ITER_PDS_SIZE   0x20
-#define EXT_FETCH_PDS   0x400
-#define FETCH_PDS_SIZE  0x100
+#define EXT_FETCH_PDS   0x500
+#define FETCH_PDS_SIZE  0x180
 /* our pixel programs' PDS programs (M13c), one slot each, never reused */
-#define EXT_PROG_PDS    0x1000
+#define EXT_PROG_PDS    0x2000
 #define EXT_PROG_PDS_END 0x80000
 #define PROG_PDS_SLOT   0x80
 /* per render, in the frame's part of the EXT window: the secondary
@@ -1014,7 +1014,7 @@ put_ours(struct sgx_frame *f)
    memcpy(f->code_map + ITER_PROG, iterated, sizeof(iterated));
    memcpy(f->code_map + ITER_PROG_F32, iterated_f32, sizeof(iterated_f32));
    for (unsigned n = 0; n <= SGX_FRAME_MAX_VARYINGS; n++) {
-      uint64_t prog[8];
+      uint64_t prog[16];
       unsigned len = vertex_program(prog, n);
 
       f->vertex_prog[n] = f->code_va + at;
