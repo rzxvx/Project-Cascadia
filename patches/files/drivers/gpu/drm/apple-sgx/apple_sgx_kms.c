@@ -217,7 +217,7 @@ int apple_sgx_kms_init(struct drm_device *drm, struct apple_sgx *sgx)
 	drm->mode_config.funcs = &sgx_kms_mode_config_funcs;
 
 	ret = drmm_connector_init(drm, &kms->connector, &sgx_kms_connector_funcs,
-				  DRM_MODE_CONNECTOR_Unknown, NULL);
+				  DRM_MODE_CONNECTOR_eDP, NULL);
 	if (ret)
 		return ret;
 	drm_connector_helper_add(&kms->connector, &sgx_kms_connector_helper);

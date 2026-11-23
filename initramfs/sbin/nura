@@ -42,6 +42,7 @@ do_mount() {
 
 do_phosh() {
     [ -x "$MNT/usr/local/bin/start-phosh" ] || { echo "nura: start-phosh missing"; return 1; }
+    [ -x /bin/peek ] && peek w 3f100290 a0000001 >/dev/null 2>&1 || true
     killall fbkeyboard touchd 2>/dev/null || true
     nohup chroot "$MNT" /usr/local/bin/start-phosh >"$MNT/tmp/phosh.log" 2>&1 </dev/null &
     msg "P102: phosh started"
