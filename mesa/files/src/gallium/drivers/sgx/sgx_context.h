@@ -35,6 +35,7 @@ struct sgx_shader {
                                            attributes' formats (M26) */
    unsigned nvs;
    unsigned vs_nattrs;                  /* the attributes it reads (sgx_vs_attr_count) */
+   bool vs_ids;                         /* it reads gl_VertexID / gl_InstanceID */
    bool vs_failed;                      /* it cannot be compiled: the draw module's */
 };
 

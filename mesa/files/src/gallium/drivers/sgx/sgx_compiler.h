@@ -100,6 +100,10 @@ struct sgx_vs {
    unsigned nubuf, ubuf_sa;
    uint16_t ubo_used;
    uint8_t ubo_sa[SGX_MAX_UBOS];
+   /* a vertex shader reads a constant buffer's words from sa, copied there
+    * by the draw (the TA's USSE hangs on a load from memory): ubo_sa[n] is
+    * the first, ubo_words[n] how many */
+   uint8_t ubo_words[SGX_MAX_UBOS];
    unsigned varying_slot[SGX_FRAME_MAX_VARYINGS];
    unsigned nvaryings;
    bool branches;                   /* the code branches (M22) */
@@ -108,6 +112,10 @@ struct sgx_vs {
 
 /* the attributes (vertex elements) a vertex shader reads, all told */
 unsigned sgx_vs_attr_count(const struct nir_shader *vs);
+/* gl_VertexID / gl_InstanceID: read from one extra F32 attribute, the
+ * last of sgx_vs_attr_count() (x the vertex's id, y the instance's), which
+ * the draw makes (sgx_draw.c, gpu_vs_draw_expanded) */
+bool sgx_vs_uses_ids(const struct nir_shader *vs);
 /* attr: an SGX_ATTR for each of the sgx_vs_attr_count() attributes */
 struct sgx_vs *sgx_compile_vs(const struct nir_shader *vs, const unsigned *varying_slot,
                               unsigned nvaryings, const uint8_t *attr, char *why,

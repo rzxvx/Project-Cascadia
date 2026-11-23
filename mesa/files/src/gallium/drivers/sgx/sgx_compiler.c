@@ -68,6 +68,8 @@ struct loop_span {
    int start, end;
 };
 
+void sgx_logf(const char *fmt, ...);
+
 struct comp {
    struct sgx_fs *fs;                   /* a fragment shader's, or */
    struct sgx_vs *vs;                   /* a vertex shader's */
@@ -125,6 +127,8 @@ struct comp {
     * attributes it reads */
    const unsigned *varying_slot;
    unsigned nvaryings, nattrs;
+   unsigned ubo_words[SGX_MAX_UBOS];    /* a vertex shader: the words of each UBO it reads */
+   int id_attr;                         /* a vertex shader's id attribute, or -1 */
    unsigned pa_base;                    /* a vertex program's temporaries: pa from here */
    const uint8_t *attr;                 /* how each attribute comes (M26) */
    struct operand vout[1 + SGX_FRAME_MAX_VARYINGS][4];
@@ -651,6 +655,16 @@ texture(struct comp *c, nir_tex_instr *tex, struct scratch *s)
 
 /* Before anything is emitted: how many uniform words the shader reads (the
  * texture states go after them) and a slot for each texture unit. */
+static unsigned
+vs_ubo_words(const struct comp *c)
+{
+   unsigned n = 0;
+
+   for (unsigned b = 0; b < SGX_MAX_UBOS; b++)
+      n += c->ubo_words[b];
+   return n;
+}
+
 static void
 scan(struct comp *c, nir_function_impl *impl)
 {
@@ -665,15 +679,25 @@ scan(struct comp *c, nir_function_impl *impl)
                /* an array read through an index: all of it (M21) */
                at = (nir_intrinsic_base(in) + nir_intrinsic_range(in)) * 4;
                c->uwords = MAX2(c->uwords, at);
-            } else if (in->intrinsic == nir_intrinsic_load_ubo &&
-                       nir_src_is_const(in->src[0]) && nir_src_as_uint(in->src[0]) > 0) {
-               unsigned buf = nir_src_as_uint(in->src[0]);
+            } else if (in->intrinsic == nir_intrinsic_load_ubo && nir_src_is_const(in->src[0])) {
+               /* GL block n is constant buffer n + 1 (cb 0 is the default
+                * uniform block: st binds them so, nir_to_tgsi's
+                * lower_uniforms_to_ubo numbers them so) */
+               unsigned buf = nir_src_as_uint(in->src[0]) + 1;
 
                if (buf >= SGX_MAX_UBOS) {
                   fail(c, "ubo %u >= %u", buf, SGX_MAX_UBOS);
                   return;
                }
                c->ubo_used |= 1u << buf;
+               if (c->vs) {
+                  if (!nir_src_is_const(in->src[1]) || (nir_src_as_uint(in->src[1]) & 3)) {
+                     fail(c, "an indirect read of a constant buffer in a vertex shader");
+                     return;
+                  }
+                  c->ubo_words[buf] = MAX2(c->ubo_words[buf],
+                                           nir_src_as_uint(in->src[1]) / 4 + in->def.num_components);
+               }
             } else if ((in->intrinsic == nir_intrinsic_load_uniform ||
                         in->intrinsic == nir_intrinsic_load_ubo) && uniform_word(c, in, &at)) {
                c->uwords = MAX2(c->uwords, at + in->def.num_components);
@@ -683,6 +707,15 @@ scan(struct comp *c, nir_function_impl *impl)
                 in->intrinsic == nir_intrinsic_demote ||
                 in->intrinsic == nir_intrinsic_demote_if)
                c->kills = true;
+            if (c->vs && (in->intrinsic == nir_intrinsic_load_vertex_id ||
+                          in->intrinsic == nir_intrinsic_load_vertex_id_zero_base ||
+                          in->intrinsic == nir_intrinsic_load_instance_id)) {
+               if (c->id_attr < 0) {
+                  fail(c, "an id attribute the draw does not make");
+                  return;
+               }
+               c->nattrs = MAX2(c->nattrs, c->id_attr + 1);
+            }
             if (c->vs && in->intrinsic == nir_intrinsic_load_input &&
                 nir_src_is_const(*nir_get_io_offset_src(in)))
                c->nattrs = MAX2(c->nattrs, nir_intrinsic_base(in) +
@@ -722,7 +755,7 @@ scan(struct comp *c, nir_function_impl *impl)
          nconst += SGX_ATTR_KIND(c->attr[a]) == SGX_ATTR_CONST;
       extra = (c->vs ? 4 * nconst + 4 :
                        (c->nsamplers ? 3 + 4 * c->nsamplers : 0) + (c->blend_sa >= 0 ? 4 : 0)) +
-              util_bitcount(c->ubo_used);
+              (c->vs ? vs_ubo_words(c) : util_bitcount(c->ubo_used));
       c->ubuf = c->uwords + extra > 128;
       if (c->ubuf) {
          c->sa_uniforms = MIN2(c->uwords, (128 - extra - 4) & ~3u);
@@ -732,8 +765,10 @@ scan(struct comp *c, nir_function_impl *impl)
          c->sa_uniforms = c->nuniforms = c->uwords;
       }
       for (unsigned b = 1; b < SGX_MAX_UBOS; b++)
-         if (c->ubo_used & (1u << b))
-            c->ubo_sa[b] = c->nuniforms++;
+         if (c->ubo_used & (1u << b)) {
+            c->ubo_sa[b] = c->nuniforms;
+            c->nuniforms += c->vs ? c->ubo_words[b] : 1;
+         }
    }
    c->sampler_sa = align(c->nuniforms, 4);
    c->pa_base = 4 * MAX2(c->nattrs, 1);
@@ -887,6 +922,13 @@ intrinsic(struct comp *c, nir_intrinsic_instr *in)
    unsigned at, id = in->def.index * 4;
 
    switch (in->intrinsic) {
+   case nir_intrinsic_load_vertex_id:
+   case nir_intrinsic_load_vertex_id_zero_base:
+   case nir_intrinsic_load_instance_id:
+      /* a float (integers are floats here), from the id attribute */
+      c->loc[id] = usse_reg(USSE_PA, 4 * c->id_attr +
+                                     (in->intrinsic == nir_intrinsic_load_instance_id));
+      return;
    case nir_intrinsic_load_frag_coord:
    case nir_intrinsic_load_input: {
       unsigned slot, comp = 0;
@@ -956,10 +998,13 @@ intrinsic(struct comp *c, nir_intrinsic_instr *in)
       }
       FALLTHROUGH;
    case nir_intrinsic_load_ubo:
-      if (nir_src_is_const(in->src[0]) && nir_src_as_uint(in->src[0]) > 0) {
-         unsigned buf = nir_src_as_uint(in->src[0]);
+      if (in->intrinsic == nir_intrinsic_load_ubo && nir_src_is_const(in->src[0])) {
+         unsigned buf = nir_src_as_uint(in->src[0]) + 1;
 
-         if (buf < SGX_MAX_UBOS && (c->ubo_used & (1u << buf)))
+         if (c->vs && buf < SGX_MAX_UBOS && (c->ubo_used & (1u << buf))) {
+            for (unsigned i = 0; i < in->def.num_components; i++)
+               c->loc[id + i] = usse_reg(USSE_SA, c->ubo_sa[buf] + nir_src_as_uint(in->src[1]) / 4 + i);
+         } else if (buf < SGX_MAX_UBOS && (c->ubo_used & (1u << buf)))
             memory_ubo(c, in, c->ubo_sa[buf]);
          else
             fail(c, "ubo %u", buf);
@@ -1426,6 +1471,12 @@ sop2_blend(const struct sgx_blend_key *k, struct usse_sop2 *f, bool *swap)
                             rev ? &f->amod1 : &f->amod2);
 }
 
+/* A retry's way (sgx_compile_fs): the flattening limit (-1: the default)
+ * and whether the sinking and moving of loads, constants and comparisons
+ * near their uses is left out, each changing how many registers are live */
+static int variant_flatten = -1;
+static bool variant_no_sink;
+
 static void
 optimize(nir_shader *s)
 {
@@ -1433,7 +1484,8 @@ optimize(nir_shader *s)
     * branch -- an unrolled loop with a break flattened whole needed 65
     * registers a pixel (M20).  SGX_FLATTEN_LIMIT=n to try others. */
    const nir_opt_peephole_select_options flatten = {
-      .limit = getenv("SGX_FLATTEN_LIMIT") ? atoi(getenv("SGX_FLATTEN_LIMIT")) : 32,
+      .limit = variant_flatten >= 0 ? variant_flatten :
+               getenv("SGX_FLATTEN_LIMIT") ? atoi(getenv("SGX_FLATTEN_LIMIT")) : 32,
       .indirect_load_ok = true, .expensive_alu_ok = true,
       .discard_ok = true,        /* if (c) discard: terminate_if(c) */
    };
@@ -1539,6 +1591,33 @@ fold_uniform_offset(nir_builder *b, nir_intrinsic_instr *in, void *data)
    nir_intrinsic_set_base(in, nir_intrinsic_base(in) + nir_src_as_uint(in->src[0]));
    nir_src_rewrite(&in->src[0], nir_imm_int(b, 0));
    return true;
+}
+
+/* A load_ubo's constant buffer and offset, as integers again:
+ * nir_lower_int_to_float types them as integers (the intrinsic's own
+ * source types) and makes the constants floats -- an offset of 64 is
+ * 0x42800000, word 278921216.  A real one is under 64 KB, so a constant
+ * from 1.0 up is a float made of one */
+static bool
+restore_ubo_consts(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   bool progress = false;
+
+   if (in->intrinsic != nir_intrinsic_load_ubo)
+      return false;
+   b->cursor = nir_before_instr(&in->instr);
+   for (unsigned i = 0; i < 2; i++) {
+      uint32_t bits;
+
+      if (!nir_src_is_const(in->src[i]) || in->src[i].ssa->bit_size != 32)
+         continue;
+      bits = nir_src_as_uint(in->src[i]);
+      if (bits < 0x3f800000u)
+         continue;
+      nir_src_rewrite(&in->src[i], nir_imm_int(b, (int)uif(bits)));
+      progress = true;
+   }
+   return progress;
 }
 
 /* ftrunc (int(x), made by nir_lower_int_to_float after the options'
@@ -1933,6 +2012,8 @@ translate(struct comp *c, nir_shader *s)
       }
    }
    NIR_PASS(_, s, nir_lower_int_to_float);
+   NIR_PASS(_, s, nir_shader_intrinsics_pass, restore_ubo_consts, nir_metadata_control_flow,
+            NULL);
    NIR_PASS(_, s, nir_shader_alu_pass, lower_ftrunc, nir_metadata_control_flow, NULL);
    NIR_PASS(_, s, nir_lower_bool_to_float, true);
    NIR_PASS(_, s, nir_opt_algebraic_late);
@@ -1940,12 +2021,14 @@ translate(struct comp *c, nir_shader *s)
    NIR_PASS(_, s, nir_opt_copy_prop);
    NIR_PASS(_, s, nir_opt_cse);
    NIR_PASS(_, s, nir_opt_dce);
-   NIR_PASS(_, s, nir_opt_sink,
-            nir_move_const_undef | nir_move_load_ubo | nir_move_load_input |
-            nir_move_comparisons | nir_move_copies);
-   NIR_PASS(_, s, nir_opt_move,
-            nir_move_const_undef | nir_move_load_ubo | nir_move_load_input |
-            nir_move_comparisons | nir_move_copies);
+   if (!variant_no_sink) {
+      NIR_PASS(_, s, nir_opt_sink,
+               nir_move_const_undef | nir_move_load_ubo | nir_move_load_input |
+               nir_move_comparisons | nir_move_copies);
+      NIR_PASS(_, s, nir_opt_move,
+               nir_move_const_undef | nir_move_load_ubo | nir_move_load_input |
+               nir_move_comparisons | nir_move_copies);
+   }
    if (c->vs)
       store_outputs_early(s);
 
@@ -2053,9 +2136,40 @@ translate(struct comp *c, nir_shader *s)
 
 unsigned sgx_compiler_model;
 
+static struct sgx_fs *compile_fs_once(const nir_shader *fs, const struct sgx_blend_key *blend,
+                                      char *why, unsigned why_size);
+
+/* A shader that does not fit the pixel's 64 registers is tried again the
+ * other ways optimize() and translate() have (less flattening, more
+ * flattening, no sinking): a few registers over (an entry's 66) often come
+ * under in one of them */
 struct sgx_fs *
 sgx_compile_fs(const nir_shader *fs, const struct sgx_blend_key *blend, char *why,
                unsigned why_size)
+{
+   static const struct { int flatten; bool no_sink; } ways[] = {
+      { -1, false }, { 0, false }, { 8, false }, { 128, false }, { -1, true }, { 0, true },
+   };
+   struct sgx_fs *r = NULL;
+
+   for (unsigned i = 0; i < ARRAY_SIZE(ways); i++) {
+      variant_flatten = ways[i].flatten;
+      variant_no_sink = ways[i].no_sink;
+      r = compile_fs_once(fs, blend, why, why_size);
+      if (r || !strstr(why, "registers a pixel"))
+         break;
+   }
+   if (r && (variant_flatten >= 0 || variant_no_sink))
+      sgx_logf("fs fits the registers with flatten %d%s\n", variant_flatten,
+               variant_no_sink ? ", no sinking" : "");
+   variant_flatten = -1;
+   variant_no_sink = false;
+   return r;
+}
+
+static struct sgx_fs *
+compile_fs_once(const nir_shader *fs, const struct sgx_blend_key *blend, char *why,
+                unsigned why_size)
 {
    struct comp c = { 0 };
    bool blending = blend && (blend->enable || blend->colormask != 0xf);
@@ -2209,14 +2323,36 @@ out:
    return c.fs;
 }
 
+bool
+sgx_vs_uses_ids(const nir_shader *vs)
+{
+   nir_foreach_function_impl(impl, vs) {
+      nir_foreach_block(b, impl) {
+         nir_foreach_instr(instr, b) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            switch (nir_instr_as_intrinsic(instr)->intrinsic) {
+            case nir_intrinsic_load_vertex_id:
+            case nir_intrinsic_load_vertex_id_zero_base:
+            case nir_intrinsic_load_instance_id:
+               return true;
+            default:
+               break;
+            }
+         }
+      }
+   }
+   return false;
+}
+
 unsigned
 sgx_vs_attr_count(const nir_shader *vs)
 {
-   unsigned n = 0;
+   unsigned n = 0, ids = sgx_vs_uses_ids(vs);
 
    nir_foreach_shader_in_variable(var, vs)
       n = MAX2(n, var->data.driver_location + glsl_count_attribute_slots(var->type, true));
-   return MIN2(n, SGX_VS_MAX_ATTRIBS);
+   return MIN2(n, SGX_VS_MAX_ATTRIBS - ids) + ids;
 }
 
 struct sgx_vs *
@@ -2236,6 +2372,7 @@ sgx_compile_vs(const nir_shader *vs, const unsigned *varying_slot, unsigned nvar
    for (unsigned i = 0; i < ARRAY_SIZE(c.slot_of_unit); i++)
       c.slot_of_unit[i] = -1;
    c.blend_sa = -1;
+   c.id_attr = sgx_vs_uses_ids(vs) ? (int)nattr - 1 : -1;
    c.varying_slot = varying_slot;
    c.nvaryings = nvaryings;
    memcpy(c.vs->varying_slot, varying_slot, nvaryings * sizeof(*varying_slot));
@@ -2287,10 +2424,20 @@ sgx_compile_vs(const nir_shader *vs, const unsigned *varying_slot, unsigned nvar
    c.vs->branches = c.branches;
    c.vs->nattrs = MAX2(c.nattrs, 1);
    c.vs->nuniforms = c.nuniforms;
+   {
+      uint32_t h;
+
+      memcpy(&h, vs->info.source_blake3, sizeof(h));
+      sgx_logf("vs compiled: hash %08x\n", h);
+   }
+   sgx_logf("vs compiled: uwords %u ubuf %d sa_uniforms %u nuniforms %u ubuf_sa %u nattrs %u ids %d\n",
+            c.uwords, c.ubuf, c.sa_uniforms, c.nuniforms, c.ubuf_sa, c.nattrs, c.id_attr);
    c.vs->nubuf = c.ubuf ? c.uwords : 0;
    c.vs->ubuf_sa = c.ubuf_sa;
    c.vs->ubo_used = c.ubo_used;
    memcpy(c.vs->ubo_sa, c.ubo_sa, sizeof(c.vs->ubo_sa));
+   for (unsigned b = 0; b < SGX_MAX_UBOS; b++)
+      c.vs->ubo_words[b] = c.ubo_words[b];
 
 out:
    util_dynarray_fini(&c.code);

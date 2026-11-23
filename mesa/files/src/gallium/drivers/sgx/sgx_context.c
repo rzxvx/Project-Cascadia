@@ -456,7 +456,7 @@ sgx_create_shader_state(struct pipe_context *pctx, const struct pipe_shader_stat
       return sh;
    sh->nir = s->ir.nir;
    if (sh->nir->info.stage == MESA_SHADER_VERTEX)
-      sh->vs_nattrs = sgx_vs_attr_count(sh->nir);
+      sh->vs_nattrs = sgx_vs_attr_count(sh->nir), sh->vs_ids = sgx_vs_uses_ids(sh->nir);
    if (sh->nir->info.stage == MESA_SHADER_VERTEX && ctx->draw) {
       struct pipe_shader_state copy = *s;
 

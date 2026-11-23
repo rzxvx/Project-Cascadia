@@ -86,13 +86,8 @@ colour_source(nir_scalar s, struct sgx_fs_colour *c, unsigned i)
       c->ch[i].slot = (nir_intrinsic_base(in) + nir_src_as_uint(in->src[0])) * 4 + s.comp;
       return true;
    case nir_intrinsic_load_ubo:
-      /* bytes, buffer 0 */
-      if (!nir_src_is_const(in->src[0]) || nir_src_as_uint(in->src[0]) ||
-          !nir_src_is_const(in->src[1]))
-         return false;
-      c->ch[i].src = SGX_SRC_UNIFORM;
-      c->ch[i].slot = nir_src_as_uint(in->src[1]) / 4 + s.comp;
-      return true;
+      /* (a GL block is constant buffer n + 1, not the uniforms') */
+      return false;
    default:
       return false;
    }
@@ -1848,10 +1843,32 @@ gpu_vs_can_draw(struct sgx_context *ctx, const struct pipe_draw_info *info)
       off = debug_get_bool_option("SGX_CPU_VS", false);
    if (off || !ctx->draw_fs || !r || !ctx->velems || !ctx->vs || !ctx->vs->nir)
       return false;
+   /* SGX_CPU_VS_HASH=394b5cd2,...: those shaders (their source's first hash
+    * word, which SGX_LOG=1 gives) the draw module's, to find which a wrong
+    * picture is */
+   {
+      static const char *list;
+      static bool got;
+
+      if (!got) {
+         list = getenv("SGX_CPU_VS_HASH");
+         got = true;
+      }
+      if (list) {
+         char word[16];
+
+         uint32_t h;
+
+         memcpy(&h, ctx->vs->nir->info.source_blake3, sizeof(h));
+         snprintf(word, sizeof(word), "%08x", h);
+         if (strstr(list, word))
+            return false;
+      }
+   }
    if (info->mode != MESA_PRIM_TRIANGLES && info->mode != MESA_PRIM_TRIANGLE_STRIP &&
        info->mode != MESA_PRIM_TRIANGLE_FAN)
       return false;
-   if (info->primitive_restart || info->instance_count != 1 ||
+   if (info->primitive_restart ||
        r->cull_face == PIPE_FACE_FRONT_AND_BACK ||
        r->fill_front != PIPE_POLYGON_MODE_FILL || r->fill_back != PIPE_POLYGON_MODE_FILL ||
        r->clip_plane_enable || r->flatshade ||
@@ -1874,6 +1891,86 @@ grow_bytes(uint8_t **p, unsigned *max, unsigned want)
       return false;
    *p = q;
    *max = want;
+   return true;
+}
+
+/* The rest of a GPU vertex-shader draw, the vertices in ctx->vtx: the
+ * shader's uniforms, then the render.  src: where each constant
+ * attribute's value is (NULL: 0 0 0 1). */
+static bool
+gpu_vs_submit(struct sgx_context *ctx, struct sgx_vs *vs, const uint8_t **src)
+{
+   const struct sgx_vertex_elements *ve = ctx->velems;
+   struct sgx_vtx *v = &ctx->vtx;
+
+   /* its uniforms: constant buffer 0's words, then the constant
+    * attributes' */
+   if (vs->nuniforms) {
+      const struct pipe_constant_buffer *cb = &ctx->cb[0][0];
+      const uint8_t *p = cb->user_buffer;
+      size_t size;
+
+      if (!p && cb->buffer && (p = map_buffer(cb->buffer, &size)))
+         p += cb->buffer_offset;
+      unsigned n = p ? MIN2(vs->nuniforms * 4, cb->buffer_size) : 0;
+
+      if (p)
+         memcpy(ctx->vs_sa, p, n);
+      memset((uint8_t *)ctx->vs_sa + n, 0, vs->nuniforms * 4 - n);
+      /* those past sa's, all of them in memory after it (M32) */
+      if (vs->nubuf) {
+         unsigned m = p ? MIN2(vs->nubuf * 4, cb->buffer_size) : 0;
+
+         if (p)
+            memcpy(ctx->vs_sa + vs->nuniforms, p, m);
+         memset((uint8_t *)(ctx->vs_sa + vs->nuniforms) + m, 0, vs->nubuf * 4 - m);
+      }
+   }
+   /* the constant buffers it reads: their words in sa */
+   if (vs->ubo_used)
+      for (unsigned u = 1; u < SGX_MAX_UBOS; u++) {
+         const struct pipe_constant_buffer *ub = &ctx->cb[0][u];
+         const uint8_t *q;
+         size_t size;
+         unsigned n;
+
+         if (!(vs->ubo_used & (1u << u)))
+            continue;
+         q = ub->user_buffer;
+         if (!q && ub->buffer && (q = map_buffer(ub->buffer, &size)))
+            q += ub->buffer_offset;
+         n = q ? MIN2(vs->ubo_words[u] * 4, ub->buffer_size) : 0;
+         if (n)
+            memcpy(ctx->vs_sa + vs->ubo_sa[u], q, n);
+         memset((uint8_t *)(ctx->vs_sa + vs->ubo_sa[u]) + n, 0, vs->ubo_words[u] * 4 - n);
+      }
+   for (unsigned a = 0; a < vs->nattrs; a++) {
+      float *c = (float *)ctx->vs_sa + vs->attr_sa[a];
+
+      if (SGX_ATTR_KIND(vs->attr[a]) != SGX_ATTR_CONST || vs->attr_sa[a] == 0xff)
+         continue;
+      if (src[a]) {
+         util_format_unpack_rgba(ve->e[a].src_format, c, src[a], 1);
+      } else {
+         c[0] = c[1] = c[2] = 0;
+         c[3] = 1;
+      }
+   }
+
+   if (ctx->debug_draw) {
+      mesa_logi("sgx: a vertex shader's draw: %u vertices%s, %s, stride %u, %u buffers",
+                v->count, v->indexed ? " indexed" : "", v->repacked ? "repacked" : "direct",
+                v->stride, v->nbos);
+      for (unsigned a = 0; a < vs->nattrs; a++)
+         mesa_logi("sgx:   attribute %u: %02x at 0x%08x", a, vs->attr[a], v->base[a]);
+   }
+   ctx->layout.nvaryings = vs->nvaryings;
+   ctx->layout.f32 = (1u << vs->nvaryings) - 1;
+   ctx->layout.colour = 0;
+   ctx->gpu_vs = vs;
+   submit(ctx);
+   ctx->gpu_vs = NULL;
+   v->count = 0;
    return true;
 }
 
@@ -2107,60 +2204,165 @@ gpu_vs_draw(struct sgx_context *ctx, const struct pipe_draw_info *info,
    copied:;
    }
 
-   /* its uniforms: constant buffer 0's words, then the constant
-    * attributes' */
-   if (vs->nuniforms) {
-      const struct pipe_constant_buffer *cb = &ctx->cb[0][0];
-      const uint8_t *p = cb->user_buffer;
+   return gpu_vs_submit(ctx, vs, src);
+}
+
+/* A draw whose vertices the GPU cannot fetch as they are: instanced (an
+ * attribute with a divisor, or several instances) or reading gl_VertexID /
+ * gl_InstanceID.  The CPU makes one stream of triangle lists, an instance
+ * after another (a piece of the instances at a time, the stream being 16
+ * bits of vertices at most): every attribute that varies is four floats,
+ * and the last attribute (sgx_vs_uses_ids) is the vertex's id and the
+ * instance's.  False: not done, the draw module's. */
+static bool
+gpu_vs_draw_expanded(struct sgx_context *ctx, const struct pipe_draw_info *info,
+                     const struct pipe_draw_start_count_bias *draw)
+{
+   const struct sgx_vertex_elements *ve = ctx->velems;
+   struct sgx_shader *sh = ctx->vs;
+   struct sgx_vtx *v = &ctx->vtx;
+   struct sgx_screen *screen = sgx_screen(ctx->base.screen);
+   const uint8_t *src[SGX_VS_MAX_ATTRIBS];
+   unsigned divisor[SGX_VS_MAX_ATTRIBS], at_of[SGX_VS_MAX_ATTRIBS];
+   uint8_t attr[SGX_VS_MAX_ATTRIBS];
+   const void *indices = NULL;
+   struct sgx_vs *vs;
+   unsigned nattrs = sh->vs_nattrs, nreal = nattrs - sh->vs_ids, stride = 0, ntri, nv;
+   unsigned chunk, ninst = MAX2(info->instance_count, 1);
+   int bias = info->index_size ? draw->index_bias : 0;
+
+   ntri = info->mode == MESA_PRIM_TRIANGLES ? draw->count / 3 :
+          draw->count >= 3 ? draw->count - 2 : 0;
+   if (!ntri)
+      return true;
+   nv = 3 * ntri;
+
+   for (unsigned a = 0; a < SGX_VS_MAX_ATTRIBS; a++) {
+      src[a] = NULL;
+      divisor[a] = 0;
+      attr[a] = SGX_ATTR(SGX_ATTR_CONST, 4);
+   }
+   for (unsigned a = 0; a < nreal; a++) {
+      const struct pipe_vertex_element *e = a < ve->count ? &ve->e[a] : NULL;
+      const struct pipe_vertex_buffer *vb =
+         e && (ctx->vb_mask & 1u << e->vertex_buffer_index) ? &ctx->vb[e->vertex_buffer_index] :
+                                                               NULL;
+
+      if (vb && vb->is_user_buffer) {
+         src[a] = vb->buffer.user;
+      } else if (vb && vb->buffer.resource) {
+         struct sgx_resource *res = sgx_resource(vb->buffer.resource);
+
+         src[a] = res->data ? res->data : res->bo ? sgx_bo_map(res->bo) : NULL;
+      }
+      if (src[a])
+         src[a] += vb->buffer_offset + e->src_offset;
+      if (!src[a] || !e->src_stride)
+         continue;                      /* a constant */
+      divisor[a] = e->instance_divisor;
+      attr[a] = SGX_ATTR(SGX_ATTR_F32, 4);
+   }
+   if (sh->vs_ids)
+      attr[nreal] = SGX_ATTR(SGX_ATTR_F32, 4);
+   if (!(vs = vs_for_draw(ctx, ctx->draw_fs, attr)))
+      return false;
+
+   memset(at_of, 0, sizeof(at_of));
+   for (unsigned a = 0; a < vs->nattrs; a++) {
+      at_of[a] = stride;
+      if (SGX_ATTR_KIND(vs->attr[a]) != SGX_ATTR_CONST)
+         stride += 4 * sgx_attr_words(vs->attr[a]);
+   }
+   stride = MAX2(stride, 4);
+   chunk = MIN2(0xffffu, SGX_FRAME_MAX_BYTES / stride) / nv;
+   if (!chunk)
+      return false;
+   chunk = MIN2(chunk, ninst);
+
+   if (info->index_size) {
       size_t size;
 
-      if (!p && cb->buffer && (p = map_buffer(cb->buffer, &size)))
-         p += cb->buffer_offset;
-      unsigned n = p ? MIN2(vs->nuniforms * 4, cb->buffer_size) : 0;
-
-      if (p)
-         memcpy(ctx->vs_sa, p, n);
-      memset((uint8_t *)ctx->vs_sa + n, 0, vs->nuniforms * 4 - n);
-      /* those past sa's, all of them in memory after it (M32) */
-      if (vs->nubuf) {
-         unsigned m = p ? MIN2(vs->nubuf * 4, cb->buffer_size) : 0;
-
-         if (p)
-            memcpy(ctx->vs_sa + vs->nuniforms, p, m);
-         memset((uint8_t *)(ctx->vs_sa + vs->nuniforms) + m, 0, vs->nubuf * 4 - m);
-      }
-   }
-   if (vs->ubo_used)
-      for (unsigned u = 1; u < SGX_MAX_UBOS; u++)
-         if (vs->ubo_used & (1u << u))
-            ctx->vs_sa[vs->ubo_sa[u]] = ubo_va_m4(ctx, &ctx->cb[0][u]);
-   for (unsigned a = 0; a < vs->nattrs; a++) {
-      float *c = (float *)ctx->vs_sa + vs->attr_sa[a];
-
-      if (SGX_ATTR_KIND(vs->attr[a]) != SGX_ATTR_CONST || vs->attr_sa[a] == 0xff)
-         continue;
-      if (src[a]) {
-         util_format_unpack_rgba(ve->e[a].src_format, c, src[a], 1);
-      } else {
-         c[0] = c[1] = c[2] = 0;
-         c[3] = 1;
-      }
+      indices = info->has_user_indices ? info->index.user : map_buffer(info->index.resource, &size);
+      if (!indices)
+         return false;
+      indices = (const uint8_t *)indices + draw->start * info->index_size;
    }
 
-   if (ctx->debug_draw) {
-      mesa_logi("sgx: a vertex shader's draw: %u vertices%s, %s, stride %u, %u buffers",
-                v->count, v->indexed ? " indexed" : "", v->repacked ? "repacked" : "direct",
-                v->stride, v->nbos);
+   for (unsigned i0 = 0; i0 < ninst; i0 += chunk) {
+      unsigned n = MIN2(chunk, ninst - i0), N = n * nv;
+
+      v->repacked = true;
+      v->nverts = N;
+      v->nbos = 0;
+      v->stride = stride;
+      v->count = N;
+      v->max_index = N - 1;
       for (unsigned a = 0; a < vs->nattrs; a++)
-         mesa_logi("sgx:   attribute %u: %02x at 0x%08x", a, vs->attr[a], v->base[a]);
+         v->base[a] = at_of[a];
+      if (N * stride > ctx->maxvdata && !grow_bytes(&ctx->vdata, &ctx->maxvdata, N * stride))
+         return false;
+      v->indexed = N > sgx_frame_list_max(screen->frame);
+      if (v->indexed) {
+         if (N > ctx->maxindices) {
+            uint16_t *p = realloc(ctx->indices, N * sizeof(uint16_t));
+
+            if (!p)
+               return false;
+            ctx->indices = p;
+            ctx->maxindices = N;
+         }
+         for (unsigned k = 0; k < N; k++)
+            ctx->indices[k] = k;
+      }
+      for (unsigned i = 0; i < n; i++) {
+         unsigned inst = i0 + i;
+
+         for (unsigned t = 0; t < ntri; t++) {
+            unsigned k[3];
+
+            if (info->mode == MESA_PRIM_TRIANGLES) {
+               k[0] = 3 * t, k[1] = 3 * t + 1, k[2] = 3 * t + 2;
+            } else if (info->mode == MESA_PRIM_TRIANGLE_STRIP) {
+               k[0] = t + (t & 1), k[1] = t + 1 - (t & 1), k[2] = t + 2;
+            } else {
+               k[0] = 0, k[1] = t + 1, k[2] = t + 2;
+            }
+            for (unsigned j = 0; j < 3; j++) {
+               uint8_t *out = ctx->vdata + ((size_t)(i * nv + 3 * t + j)) * stride;
+               unsigned x = 0, vid;
+
+               if (indices) {
+                  if (!index_at(indices, info->index_size, k[j], &x))
+                     return false;
+               } else {
+                  x = draw->start + k[j];
+               }
+               vid = x + bias;
+               for (unsigned a = 0; a < nreal; a++) {
+                  const struct pipe_vertex_element *e = &ve->e[a];
+                  unsigned idx;
+
+                  /* (an attribute the shader declares but never reads has no room) */
+                  if (a >= vs->nattrs || SGX_ATTR_KIND(vs->attr[a]) == SGX_ATTR_CONST)
+                     continue;
+                  idx = divisor[a] ? inst / divisor[a] + info->start_instance : vid;
+                  util_format_unpack_rgba(e->src_format, (float *)(out + at_of[a]),
+                                          src[a] + (size_t)idx * e->src_stride, 1);
+               }
+               if (sh->vs_ids) {
+                  float *f = (float *)(out + at_of[nreal]);
+
+                  f[0] = (float)vid;
+                  f[1] = (float)inst;
+                  f[2] = 0;
+                  f[3] = 1;
+               }
+            }
+         }
+      }
+      if (!gpu_vs_submit(ctx, vs, src))
+         return false;
    }
-   ctx->layout.nvaryings = vs->nvaryings;
-   ctx->layout.f32 = (1u << vs->nvaryings) - 1;
-   ctx->layout.colour = 0;
-   ctx->gpu_vs = vs;
-   submit(ctx);
-   ctx->gpu_vs = NULL;
-   v->count = 0;
    return true;
 }
 
@@ -2217,8 +2419,13 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
 
    /* the vertex shader on the GPU, where it can be (M18) */
    if (gpu_vs_can_draw(ctx, info)) {
+      bool expanded = ctx->vs->vs_ids || info->instance_count > 1;
+
+      for (unsigned a = 0; !expanded && ctx->velems && a < ctx->velems->count; a++)
+         expanded = ctx->velems->e[a].instance_divisor != 0;
       for (i = 0; i < num_draws; i++)
-         if (!gpu_vs_draw(ctx, info, &draws[i]))
+         if (!(expanded ? gpu_vs_draw_expanded(ctx, info, &draws[i])
+                        : gpu_vs_draw(ctx, info, &draws[i])))
             break;
       st_count[ST_GPU_VS] += i;
       if (i == num_draws)
