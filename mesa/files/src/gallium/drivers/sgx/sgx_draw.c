@@ -2162,8 +2162,8 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
                 map_buffer(info->index.resource, &size);
       draw_set_indexes(draw, indices, info->index_size, size);
    }
-   {
-      const struct pipe_constant_buffer *cb = &ctx->cb[0][0];
+   for (unsigned b = 0; b < SGX_MAX_UBOS; b++) {
+      const struct pipe_constant_buffer *cb = &ctx->cb[0][b];
       const uint8_t *p = cb->user_buffer;
 
       if (!p && cb->buffer) {
@@ -2173,7 +2173,7 @@ sgx_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
          if (p)
             p += cb->buffer_offset;
       }
-      draw_set_mapped_constant_buffer(draw, MESA_SHADER_VERTEX, 0, p, p ? cb->buffer_size : 0);
+      draw_set_mapped_constant_buffer(draw, MESA_SHADER_VERTEX, b, p, p ? cb->buffer_size : 0);
    }
 
    update_vertex_info(ctx);
