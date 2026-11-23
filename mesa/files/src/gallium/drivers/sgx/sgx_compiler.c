@@ -1896,6 +1896,12 @@ translate(struct comp *c, nir_shader *s)
    NIR_PASS(_, s, nir_opt_copy_prop);
    NIR_PASS(_, s, nir_opt_cse);
    NIR_PASS(_, s, nir_opt_dce);
+   NIR_PASS(_, s, nir_opt_sink,
+            nir_move_const_undef | nir_move_load_ubo | nir_move_load_input |
+            nir_move_comparisons | nir_move_copies);
+   NIR_PASS(_, s, nir_opt_move,
+            nir_move_const_undef | nir_move_load_ubo | nir_move_load_input |
+            nir_move_comparisons | nir_move_copies);
    if (c->vs)
       store_outputs_early(s);
 
