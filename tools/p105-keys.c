@@ -17,6 +17,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <linux/uinput.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,7 +102,7 @@ int main(void)
 {
 	char path[300];
 	struct input_event ev;
-	int keys, touch = -1, max, level, off = 0;
+	int keys, touch = -1, ufd = -1, max, level, off = 0;
 
 	for (int tries = 0; (keys = find(is_buttons, path, sizeof(path))) < 0; tries++) {
 		if (tries == 30) {
@@ -116,8 +117,22 @@ int main(void)
 	if (max <= 0 || level < 0)
 		fprintf(stderr, "p105-keys: no backlight at " BL "\n");
 
+	ufd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+	if (ufd >= 0) {
+		struct uinput_setup us = { .name = "p105-home", .id = { .bustype = BUS_VIRTUAL } };
+		ioctl(ufd, UI_SET_EVBIT, EV_KEY);
+		ioctl(ufd, UI_SET_KEYBIT, KEY_LEFTMETA);
+		ioctl(ufd, UI_DEV_SETUP, &us);
+		ioctl(ufd, UI_DEV_CREATE);
+	}
 	while (read(keys, &ev, sizeof(ev)) == sizeof(ev)) {
-		if (ev.type == EV_KEY && ev.value && (ev.code == KEY_VOLUMEUP || ev.code == KEY_VOLUMEDOWN)) {
+		if (ev.type == EV_KEY && ev.code == KEY_HOMEPAGE && ufd >= 0) {
+			struct input_event out[2] = {
+				{ .type = EV_KEY, .code = KEY_LEFTMETA, .value = ev.value },
+				{ .type = EV_SYN, .code = SYN_REPORT, .value = 0 },
+			};
+			write(ufd, out, sizeof(out));
+		} else if (ev.type == EV_KEY && ev.value && (ev.code == KEY_VOLUMEUP || ev.code == KEY_VOLUMEDOWN)) {
 			if (off || max <= 0)
 				continue;
 			level = rd_int(BL "brightness");	/* someone else may have set it */
