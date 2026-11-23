@@ -193,9 +193,9 @@ block_try(struct comp *c, unsigned n, unsigned align)
 }
 
 static unsigned
-take(struct comp *c)            /* an even temporary */
+take(struct comp *c)
 {
-   return block(c, 1, 2);
+   return block(c, 1, 1);
 }
 
 static void
@@ -220,6 +220,28 @@ scratch_take(struct comp *c, struct scratch *s)
 
    assert(s->n < ARRAY_SIZE(s->reg));
    s->reg[s->n++] = r;
+   return r;
+}
+
+static unsigned
+scratch_take_even(struct comp *c, struct scratch *s)
+{
+   unsigned r = block(c, 1, 2);
+
+   assert(s->n < ARRAY_SIZE(s->reg));
+   s->reg[s->n++] = r;
+   return r;
+}
+
+static struct usse_reg
+even_reg(struct comp *c, struct scratch *s, struct usse_reg r, bool no_sa)
+{
+   if ((no_sa && r.bank == USSE_SA) || (r.num & 1)) {
+      struct usse_reg e = treg(c, scratch_take_even(c, s));
+
+      emit(c, usse_fmov(e, r));
+      return e;
+   }
    return r;
 }
 
@@ -377,7 +399,7 @@ static void
 comparison(struct comp *c, nir_alu_instr *alu, struct scratch *s)
 {
    struct operand a = alu_operand(alu, 0), b = alu_operand(alu, 1);
-   struct usse_reg diff = treg(c, scratch_take(c, s)), one, zero, ra, rb;
+   struct usse_reg diff = treg(c, scratch_take_even(c, s)), one, zero, ra, rb;
    enum usse_test test = alu->op == nir_op_slt || alu->op == nir_op_sge ?
                          USSE_TEST_LT0 : USSE_TEST_EQ0;
    bool swap = alu->op == nir_op_sge || alu->op == nir_op_sne;
@@ -390,10 +412,19 @@ comparison(struct comp *c, nir_alu_instr *alu, struct scratch *s)
    ra = get(c, a, TAKES_ALL & ~TAKES_NEG, s);
    rb = get(c, b, TAKES_ALL, s);
    emit(c, usse_fop(USSE_NMAD_ADD, diff, rb, ra));
-   one = constant(c, s, 1.0f);
-   zero = constant(c, s, 0.0f);
-   usse_fmovc(&w, test, define(c, &alu->def), diff, swap ? zero : one, swap ? one : zero);
+   one = treg(c, scratch_take_even(c, s));
+   emit(c, usse_limm(one, f32_bits(1.0f)));
+   zero = treg(c, scratch_take_even(c, s));
+   emit(c, usse_limm(zero, f32_bits(0.0f)));
+   struct usse_reg dest = define(c, &alu->def), out = dest;
+
+   if (out.num & 1)
+      out = treg(c, scratch_take_even(c, s));
+   if (!usse_fmovc(&w, test, out, diff, swap ? zero : one, swap ? one : zero))
+      fail(c, "a comparison's operands in different lanes");
    emit(c, w);
+   if (out.num != dest.num)
+      emit(c, usse_fmov(dest, out));
 }
 
 static void
@@ -407,9 +438,22 @@ select_(struct comp *c, nir_alu_instr *alu, struct scratch *s)
    struct usse_reg rb = get(c, alu_operand(alu, 2), TAKES_SA, s);
    uint64_t w;
 
-   if (!usse_fmovc(&w, USSE_TEST_NE0, define(c, &alu->def), rc, ra, rb))
+   if ((rc.bank == USSE_SA || (rc.num & 1)) ||
+       (ra.num & 1) || (rb.num & 1) ||
+       ((ra.num ^ rc.num) & 1) || ((rb.num ^ rc.num) & 1)) {
+      rc = even_reg(c, s, rc, true);
+      ra = even_reg(c, s, ra, false);
+      rb = even_reg(c, s, rb, false);
+   }
+   struct usse_reg dest = define(c, &alu->def), out = dest;
+
+   if (out.num & 1)
+      out = treg(c, scratch_take_even(c, s));
+   if (!usse_fmovc(&w, USSE_TEST_NE0, out, rc, ra, rb))
       fail(c, "a select's operands in different lanes");
    emit(c, w);
+   if (out.num != dest.num)
+      emit(c, usse_fmov(dest, out));
 }
 
 static void
