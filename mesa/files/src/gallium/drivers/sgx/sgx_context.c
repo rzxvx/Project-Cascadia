@@ -754,6 +754,41 @@ sgx_context_destroy(struct pipe_context *pctx)
    FREE(ctx);
 }
 
+static struct pipe_stream_output_target *
+sgx_create_stream_output_target(struct pipe_context *pipe,
+                                struct pipe_resource *res,
+                                unsigned buffer_offset,
+                                unsigned buffer_size)
+{
+   struct pipe_stream_output_target *t = CALLOC_STRUCT(pipe_stream_output_target);
+
+   if (!t)
+      return NULL;
+   pipe_reference_init(&t->reference, 1);
+   pipe_resource_reference(&t->buffer, res);
+   t->context = pipe;
+   t->buffer_offset = buffer_offset;
+   t->buffer_size = buffer_size;
+   return t;
+}
+
+static void
+sgx_stream_output_target_destroy(struct pipe_context *pipe,
+                                 struct pipe_stream_output_target *target)
+{
+   pipe_resource_reference(&target->buffer, NULL);
+   FREE(target);
+}
+
+static void
+sgx_set_stream_output_targets(struct pipe_context *pipe,
+                              unsigned num_targets,
+                              struct pipe_stream_output_target **targets,
+                              const unsigned *offsets,
+                              enum mesa_prim output_prim)
+{
+}
+
 struct pipe_context *
 sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
 {
@@ -781,6 +816,9 @@ sgx_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
    p->blit = sgx_blit;
    p->flush_resource = sgx_flush_resource;
    p->draw_vbo = sgx_draw_vbo;
+   p->create_stream_output_target = sgx_create_stream_output_target;
+   p->stream_output_target_destroy = sgx_stream_output_target_destroy;
+   p->set_stream_output_targets = sgx_set_stream_output_targets;
    ctx->debug_draw = debug_get_bool_option("SGX_DEBUG_DRAW", false);
    ctx->debug_fps = getenv("SGX_DEBUG") && strstr(getenv("SGX_DEBUG"), "fps");
    ctx->debug_sync = getenv("SGX_DEBUG") && strstr(getenv("SGX_DEBUG"), "sync");

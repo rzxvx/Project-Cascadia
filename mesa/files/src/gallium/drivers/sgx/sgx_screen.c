@@ -127,22 +127,33 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
    case PIPE_TEXTURE_2D:
    case PIPE_TEXTURE_RECT:
    case PIPE_TEXTURE_CUBE:
+   case PIPE_TEXTURE_3D:
+   case PIPE_TEXTURE_2D_ARRAY:
       break;
    default:
       return false;
    }
-   if (!desc || desc->layout != UTIL_FORMAT_LAYOUT_PLAIN)
+   if (!desc || (desc->layout != UTIL_FORMAT_LAYOUT_PLAIN &&
+                 format != PIPE_FORMAT_R11G11B10_FLOAT &&
+                 format != PIPE_FORMAT_R9G9B9E5_FLOAT &&
+                 format != PIPE_FORMAT_Z32_FLOAT_S8X24_UINT))
       return false;
 
    /* what the pixel back end writes linear (the framebuffer's format) */
    if (usage & (PIPE_BIND_RENDER_TARGET | PIPE_BIND_DISPLAY_TARGET |
                 PIPE_BIND_SCANOUT | PIPE_BIND_SHARED)) {
-      if (format != PIPE_FORMAT_B8G8R8A8_UNORM && format != PIPE_FORMAT_B8G8R8X8_UNORM)
+      if (format != PIPE_FORMAT_B8G8R8A8_UNORM && format != PIPE_FORMAT_B8G8R8X8_UNORM &&
+          format != PIPE_FORMAT_R8_UNORM &&
+          format != PIPE_FORMAT_R8G8_UNORM && format != PIPE_FORMAT_B8G8R8A8_SRGB &&
+          format != PIPE_FORMAT_R11G11B10_FLOAT &&
+          format != PIPE_FORMAT_R10G10B10A2_UNORM && format != PIPE_FORMAT_R16G16B16A16_FLOAT &&
+          format != PIPE_FORMAT_R32G32B32A32_FLOAT)
          return false;
    }
    if (usage & PIPE_BIND_DEPTH_STENCIL) {
       if (format != PIPE_FORMAT_Z24_UNORM_S8_UINT && format != PIPE_FORMAT_Z16_UNORM &&
-          format != PIPE_FORMAT_Z24X8_UNORM)
+          format != PIPE_FORMAT_Z24X8_UNORM && format != PIPE_FORMAT_Z32_FLOAT &&
+          format != PIPE_FORMAT_Z32_FLOAT_S8X24_UINT)
          return false;
    }
    if (usage & PIPE_BIND_SAMPLER_VIEW) {
@@ -162,6 +173,18 @@ sgx_is_format_supported(struct pipe_screen *pscreen, enum pipe_format format,
       case PIPE_FORMAT_Z16_UNORM:
       case PIPE_FORMAT_Z24X8_UNORM:
       case PIPE_FORMAT_Z24_UNORM_S8_UINT:
+      case PIPE_FORMAT_R8_UNORM:
+      case PIPE_FORMAT_R8G8_UNORM:
+      case PIPE_FORMAT_R8G8B8A8_SRGB:
+      case PIPE_FORMAT_B8G8R8A8_SRGB:
+      case PIPE_FORMAT_R8G8B8A8_SNORM:
+      case PIPE_FORMAT_R16G16B16A16_FLOAT:
+      case PIPE_FORMAT_R32G32B32A32_FLOAT:
+      case PIPE_FORMAT_R11G11B10_FLOAT:
+      case PIPE_FORMAT_R9G9B9E5_FLOAT:
+      case PIPE_FORMAT_R10G10B10A2_UNORM:
+      case PIPE_FORMAT_Z32_FLOAT:
+      case PIPE_FORMAT_Z32_FLOAT_S8X24_UINT:
          break;
       default:
          return false;
@@ -240,11 +263,11 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    caps->native_fence_fd = true;
    caps->blend_equation_separate = true;
    caps->uma = true;
-   caps->max_render_targets = 1;
+   caps->max_render_targets = 4;
    caps->max_texture_2d_size = 4096;      /* iOS's on the A5; SGX_RT_MAX_SIZE */
    caps->max_texture_cube_levels = 12;
-   caps->max_texture_3d_levels = 0;
-   caps->max_texture_array_layers = 0;
+   caps->max_texture_3d_levels = 9;
+   caps->max_texture_array_layers = 256;
    caps->max_varyings = 12;
    caps->fs_coord_origin_upper_left = true;
    caps->fs_coord_pixel_center_half_integer = true;
@@ -270,6 +293,15 @@ sgx_init_screen_caps(struct pipe_screen *pscreen)
    caps->vs_instanceid = true;
    caps->vertex_element_instance_divisor = true;
    caps->load_constbuf = true;
+   caps->glsl_feature_level = 300;
+   caps->fragment_shader_texture_lod = true;
+   caps->texture_half_float_linear = true;
+   caps->texture_float_linear = true;
+   caps->mixed_framebuffer_sizes = true;
+   caps->primitive_restart_fixed_index = true;
+   caps->max_stream_output_buffers = 4;
+   caps->max_stream_output_interleaved_components = 64;
+   caps->max_stream_output_separate_components = 4;
 }
 
 struct pipe_screen *
