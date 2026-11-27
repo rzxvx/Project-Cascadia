@@ -8,5 +8,11 @@ SRCS := nandtest.c $(APPLE)/sftl_map.c $(APPLE)/sftl_mount.c $(APPLE)/sftl_forma
 nandtest: $(SRCS) $(wildcard $(APPLE)/*.h) ../nand-rung3/rung3.h ../nand-rung4/rung4.h ../nand-rung5/rung5.h ../nand-rung6/rung6.h ../nand-rung7/rung7.h ../nand-volume/lwvmw.h ../nand-recover/recover.h
 	$(CC) $(CFLAGS) -o $@ $(SRCS)
 
+vfltest: vfltest.c $(APPLE)/sftl_mount.c $(APPLE)/sftl_map.c $(APPLE)/sftl_format.c $(APPLE)/sftl_write.c $(APPLE)/sftl_lwvm.c $(wildcard $(APPLE)/*.h)
+	$(CC) $(CFLAGS) -o $@ vfltest.c $(APPLE)/sftl_map.c $(APPLE)/sftl_mount.c $(APPLE)/sftl_format.c $(APPLE)/sftl_write.c $(APPLE)/sftl_lwvm.c
+
+test: vfltest
+	./vfltest
+
 clean:
-	rm -f nandtest
+	rm -f nandtest vfltest
