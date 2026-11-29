@@ -58,8 +58,12 @@ and binding dwc2 again gives the gadget back.
   `apple,tune-device` in the device tree: the ADT's uotgtune1/2, 0x54f/0x6df3
   for the host, 0x549/0x2ff3 for the device, which iBoot leaves) and pulses the
   PHY reset.
-- OHCI0 (`usb@6500000`) is enabled, on the host PHY with EHCI (phy_power_on is
-  counted, so the two share it).
+- OHCI0 (`usb@6500000`) is enabled on a PHY output of its own (`<&otgphy 2>`),
+  which only switches the controllers' PMGR states on.  On the host PHY with
+  EHCI it kept that PHY powered: `wifi reset` powers the Wi-Fi chip off by
+  unbinding EHCI, and with OHCI0 still holding the PHY the chip's REG_ON never
+  dropped -- a boot from the app whose chip did not come up stayed without
+  Wi-Fi.
 - dwc2 stays peripheral-only, exactly as before.
 - Kernel config: CDC ACM, the common USB-serial drivers (CH341,
   FTDI, CP210x, PL2303), USB mass storage with SCSI and sd, OHCI's platform

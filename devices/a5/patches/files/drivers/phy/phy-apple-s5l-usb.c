@@ -124,7 +124,7 @@ struct s5l_usbphy {
 	struct regulator *lpo_supply;	/* the chip's 32 kHz sleep clock */
 	bool lpo_supply_on;
 	struct device *dev;
-	struct phy *phys[2];		/* [0] OTG, [1] host/HSIC */
+	struct phy *phys[3];		/* [0] OTG, [1] host/HSIC, [2] OHCI0 */
 	/* The OTG PHY's two tuning registers (+0x40, +0x44) for each role,
 	 * from the device tree (apple,tune-host / apple,tune-device, the ADT's
 	 * uotgtune1/2-host and -device); have_tunes is 0 without them.
@@ -413,6 +413,30 @@ static const struct phy_ops s5l_hostphy_ops = {
 };
 
 /*
+ * <&otgphy 2>: OHCI0, EHCI's companion for port 1 (the Lightning port as a
+ * host, usb-host on).  It needs the two controllers' PMGR states and nothing
+ * of the Wi-Fi chip's: on the host PHY above it would hold that PHY powered,
+ * and `wifi reset` -- EHCI unbound and bound again, the host PHY's power_off
+ * dropping REG_ON -- would no longer power-cycle the chip.  Nothing is
+ * switched off again; the gates stay on as the host PHY leaves them.
+ */
+static int s5l_ohciphy_power_on(struct phy *phy)
+{
+	struct s5l_usbphy *p = phy_get_drvdata(phy);
+	int ret;
+
+	ret = s5l_pmgr_on(p, PMGR_USB_EHCI);
+	if (ret)
+		return ret;
+	return s5l_pmgr_on(p, PMGR_USB_OHCI0);
+}
+
+static const struct phy_ops s5l_ohciphy_ops = {
+	.power_on = s5l_ohciphy_power_on,
+	.owner    = THIS_MODULE,
+};
+
+/*
  * The A5X's second USB complex (iPad3,1: the Wi-Fi's HSIC port), a PHY of
  * its own -- ADT otgphyctrl1 at 0x36800000 -- that iBoot leaves off, with
  * its EHCI at 0x36c00000.  This is what iOS's setPower(1) does, measured on
@@ -534,7 +558,8 @@ static int s5l_usb1phy_probe(struct platform_device *pdev)
 }
 
 /* <&otgphy 0> is the OTG PHY dwc2 has always had, <&otgphy 1> the host
- * side.  With #phy-cells = <0> there are no args, and that is the OTG PHY. */
+ * side, <&otgphy 2> OHCI0's gates.  With #phy-cells = <0> there are no args,
+ * and that is the OTG PHY. */
 static struct phy *s5l_usbphy_xlate(struct device *dev,
 				    const struct of_phandle_args *args)
 {
@@ -604,6 +629,14 @@ static int s5l_usbphy_probe(struct platform_device *pdev)
 	}
 	phy_set_drvdata(phy, p);
 	p->phys[1] = phy;
+
+	phy = devm_phy_create(&pdev->dev, NULL, &s5l_ohciphy_ops);
+	if (IS_ERR(phy)) {
+		dev_err(&pdev->dev, "failed to create OHCI PHY\n");
+		return PTR_ERR(phy);
+	}
+	phy_set_drvdata(phy, p);
+	p->phys[2] = phy;
 
 	provider = devm_of_phy_provider_register(&pdev->dev, s5l_usbphy_xlate);
 	if (IS_ERR(provider))

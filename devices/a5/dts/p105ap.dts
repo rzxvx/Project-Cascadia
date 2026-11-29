@@ -687,14 +687,17 @@
 		 * OTG PHY is handed to the host side (usb-complex USB_CTL bit 0,
 		 * as iOS's AppleS5L8930XUSBArbitrator does for a host cable):
 		 * full- and low-speed devices -- USB-serial chips among
-		 * them -- end up here.  ADT usb-ohci0 / usb-ohci0-port1.  The host PHY's power-on
-		 * switches its PMGR state on; phy_power_on is counted, so EHCI
-		 * and this one share it.  docs/research/p105-usb-host.md */
+		 * them -- end up here.  ADT usb-ohci0 / usb-ohci0-port1.
+		 * <&otgphy 2> switches its PMGR state on and nothing else: on
+		 * the host PHY (<&otgphy 1>) it would keep that one powered, and
+		 * `wifi reset`, which powers the Wi-Fi chip off by unbinding
+		 * EHCI, would no longer power-cycle it.
+		 * docs/research/p105-usb-host.md */
 		ohci0: usb@6500000 {
 			compatible = "apple,s5l8940x-ohci", "generic-ohci";
 			reg = <0x6500000 0x10000>;
 			interrupts = <13>;
-			phys = <&otgphy 1>;
+			phys = <&otgphy 2>;
 			phy-names = "usb";
 			status = "okay";
 		};
