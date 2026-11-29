@@ -304,6 +304,14 @@ elif [ -x /usr/bin/wifi ] && [ "$BOARD" != k93 ]; then
     setsid /usr/bin/wifi chip >/tmp/wifi.log 2>&1 </dev/null &
 fi
 
+# -------------------------------------------------------------- USB host ---
+# /etc/usb-host/auto: the Lightning port is the host from the boot on, the
+# console and network over the cable given up for it.  `usb-host off` gives them back until the next boot.
+if [ -e /etc/usb-host/auto ] && [ -x /usr/bin/usb-host ] && [ "$BOARD" != k93 ]; then
+    setsid /usr/bin/usb-host on >/tmp/usb-host.log 2>&1 </dev/null &
+    msg "P105: USB -- the port is the host (/etc/usb-host/auto, /tmp/usb-host.log)"
+fi
+
 # ------------------------------------------------------------------ clock --
 # No clock chip that Linux reads: stage 1 set the build date, and the clock
 # stood there at every boot (the desktop's said the hour the image was

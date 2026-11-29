@@ -628,6 +628,12 @@
 			#phy-cells = <1>;
 			hsic-supply = <&wlan_reg_on>;
 			lpo-supply = <&wlan_lpo>;
+			/* The OTG PHY's tuning (+0x40, +0x44) per role: ADT
+			 * otgphyctrl uotgtune1/2-host and -device.  The device
+			 * pair is what iBoot leaves; the host pair goes in when
+			 * otg_role (sysfs) hands the PHY to EHCI port 1. */
+			apple,tune-host = <0x54f 0x6df3>;
+			apple,tune-device = <0x549 0x2ff3>;
 			status = "okay";
 		};
 
@@ -677,11 +683,20 @@
 			};
 		};
 
+		/* EHCI's companion for its port 1, the Lightning port when the
+		 * OTG PHY is handed to the host side (usb-complex USB_CTL bit 0,
+		 * as iOS's AppleS5L8930XUSBArbitrator does for a host cable):
+		 * full- and low-speed devices -- USB-serial chips among
+		 * them -- end up here.  ADT usb-ohci0 / usb-ohci0-port1.  The host PHY's power-on
+		 * switches its PMGR state on; phy_power_on is counted, so EHCI
+		 * and this one share it.  docs/research/p105-usb-host.md */
 		ohci0: usb@6500000 {
 			compatible = "apple,s5l8940x-ohci", "generic-ohci";
 			reg = <0x6500000 0x10000>;
 			interrupts = <13>;
-			status = "disabled";
+			phys = <&otgphy 1>;
+			phy-names = "usb";
+			status = "okay";
 		};
 
 		/* The NAND: Apple's H2FMI driving two Hynix PPN packages, one on

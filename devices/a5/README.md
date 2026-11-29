@@ -173,11 +173,18 @@ see [K93 bring-up and limitations](docs/k93-bringup.md).
       partition; the app also updates that kernel from the newest release
       (checked by SHA-256, with this iPad's own layer kept) and rolls it
       back
-- [ ] USB host mode — a flash drive, or a keyboard, or both behind a hub. The
-      controller is a full OTG core with internal DMA and hub support, and the
-      ADT carries Apple's host-mode PHY tuning; the port costs the console and
-      the network, which Wi-Fi now covers, and the open question is VBUS — in
-      host mode the iPad has to power the bus itself
+- [x] **USB host mode** — the Lightning port as a host, switched at run
+      time (`usb-host on` / `off`, or at every boot with
+      `/etc/usb-host/auto`). The host is not dwc2 but EHCI's port 1, with
+      OHCI0 for full- and low-speed devices: usb-complex USB_CTL bit 0 hands
+      the OTG PHY over, as iOS's USB arbitrator does for a host cable. A
+      CP2102 USB-serial adapter is `/dev/ttyUSB0`, 142 round trips a second
+      at 250000 baud without a loss; ACM, CH341, FTDI, CP210x, PL2303 and
+      USB disks are in the kernel. The
+      iPad puts no 5 V on the port: with a plain Lightning–USB-A cable (not
+      an OTG adapter, which needs a Tristar driver Linux does not have) and
+      5 V spliced into the cable's VBUS, the device is powered and the iPad
+      charges while it hosts. See `docs/research/p105-usb-host.md`
 - [x] Graphical Acceleration (SGX543MP2) — **the GPU draws** (2026-10-02).
       A kernel driver (`drivers/gpu/drm/apple-sgx`)
       powers the GPU with iOS's own sequence and boots **iOS's own GPU
@@ -267,7 +274,7 @@ Measured on the device, 2026-09-29 (the NFS row again 2026-10-24, the NAND root
 | NFS root, over the Lightning cable | 7.0 MB/s | 8.9 MB/s |
 | The NAND root (ext4 through the FTL driver) | 8–10 MB/s | ~8 MB/s |
 | The NAND, read-only, userspace PIO (no FTL) | — | 14.6 MB/s |
-| A USB flash drive in host mode | *unproven, see below* | |
+| A USB flash drive in host mode | *not measured yet, see below* | |
 
 NFS is not what limits the second row: neither the rsize nor the readahead
 changes it, ssh is slower still, the CPU sits idle and the Mac's nfsd at 8%,
@@ -290,16 +297,10 @@ and DMA is where the rest is.
 
 ### A USB flash drive
 
-The controller can do it: `GHWCFG2` reads back a full HNP/SRP-capable OTG core
-with **internal DMA**, 14 host channels and hub support, and the ADT carries
-Apple's host-mode PHY tuning beside the device-mode values this port uses —
-this is the Camera Connection Kit path. A stick should land around 15–30 MB/s,
-limited first by the stick and then by the controller's 8 KB of FIFO.
-
-What is not solved: in host mode the iPad has to supply VBUS itself, which is a
-PMU function nobody has looked for yet, and it does not charge while it is the
-host. The port also stops being the console and the network — survivable now
-that Wi-Fi works, but not free.
+Host mode works (`usb-host on`, `docs/research/p105-usb-host.md`), so this is
+a measurement nobody has made yet: the port's host is EHCI (USB 2.0 high
+speed), and the stick needs 5 V on the cable's VBUS from outside, since the
+iPad does not power its own port.
 
 ## Seven problems worth reading about
 
@@ -632,11 +633,15 @@ child: ports 1 and 2 are not described, so nothing is wired to them. Anything
 plugged into the Lightning port therefore has to come from dwc2 in host mode,
 which is mutually exclusive with the ACM console and the network there.
 
-That was written when the cable was the only way in. It is less final now: Wi-Fi
-carries the network, the UART and the glass carry the console, `GHWCFG2` says the
-core is HNP/SRP-capable with hub support, so one port can still host a keyboard
-and a disk at once. What has not been looked for is VBUS — the host has to power
-the bus, and on this board that is the PMU's job.
+That was written when the cable was the only way in, and the first half of it
+was wrong: the ADT does describe port 1, as `usb-ehci-port1` beside the Wi-Fi
+chip's node, with `usb-ohci0-port1` as its companion, and that port *is* the
+Lightning port once usb-complex's USB_CTL bit 0 hands the OTG PHY over --
+which is how iOS hosts a camera adapter. dwc2 itself refuses to be a host
+here (every host register access is a mode mismatch). Nor is VBUS the PMU's
+job: a Lightning iPad never puts 5 V on its power pin, only accessory power on
+an ACC pin. With a plain cable the device is powered from outside, and the
+same 5 V charges the iPad (`docs/research/p105-usb-host.md`).
 
 ## Technical notes
 
@@ -863,11 +868,13 @@ Build products (`output/`) and stock firmware are not tracked; everything in
   ~~a desktop~~ ✓ (labwc) → ~~the second core~~ ✓ → ~~Wi-Fi via HSIC/EHCI~~ ✓
   → ~~the L2 cache~~ ✓ → ~~iOS's files off the NAND~~ ✓ (read-only) →
   ~~the GPU~~ ✓ (OpenGL ES 2.0 / GL 2.1) → ~~the NAND as Linux's own disk,
-  next to iOS~~ ✓ → ~~started from iOS, no computer~~ ✓ (the Cascadia app).
+  next to iOS~~ ✓ → ~~started from iOS, no computer~~ ✓ (the Cascadia app) →
+  ~~USB host mode~~ ✓ (the Lightning port).
 - **Open** — the NAND install on iOS versions other than 8.4.1
   ([docs/research/p105-nand-other-ios.md](docs/research/p105-nand-other-ios.md)),
   a write cache for the NAND (small fsyncs are slow) and TRIM,
-  DMA for the NAND and the USB link, USB host mode, the headphone jack and
+  DMA for the NAND and the USB link, a Tristar driver (a Lightning plug
+  put in under Linux, OTG adapters), the headphone jack and
   the microphones, GLSL 1.30 for the GPU.
 
 ### iPad 2 — A5 (experimental)

@@ -125,6 +125,12 @@ struct s5l_usbphy {
 	bool lpo_supply_on;
 	struct device *dev;
 	struct phy *phys[2];		/* [0] OTG, [1] host/HSIC */
+	/* The OTG PHY's two tuning registers (+0x40, +0x44) for each role,
+	 * from the device tree (apple,tune-host / apple,tune-device, the ADT's
+	 * uotgtune1/2-host and -device); have_tunes is 0 without them.
+	 * otg_role (sysfs) writes them. */
+	u32 tune_host[2], tune_device[2];
+	bool have_tunes;
 };
 
 /* XNU's clock_gate_switch: request the state in bits 3:0, wait for bits 7:4
@@ -257,6 +263,69 @@ static int s5l_usbphy_exit(struct phy *phy)
 {
 	return 0;
 }
+
+/*
+ * Who has the OTG PHY -- the Lightning port: dwc2, the gadget (the default,
+ * what iBoot leaves), or EHCI port 1 with OHCI0 as its companion, the host.
+ * usb-complex USB_CTL bit 0 picks, as iOS's AppleS5L8930XUSBArbitrator
+ * (handleUSBCableTypeChange, 12H321 0x80b3a238) sets it from the cable type:
+ * USB_CTL = (USB_CTL & ~1) | host.  The PHY gets the role's tuning with it
+ * (ADT otgphyctrl uotgtune1/2-host and -device, from the device tree) and a
+ * reset, as at init.  dwc2 must be unbound before the PHY goes to the host
+ * (/usr/bin/usb-host does it).  docs/research/p105-usb-host.md.
+ */
+#define USBCPLX_OTG_TO_HOST	BIT(0)
+
+static void s5l_usbphy_tune(struct s5l_usbphy *p, const u32 *t)
+{
+	if (!p->have_tunes ||
+	    (readl(p->base + 0x40) == t[0] && readl(p->base + OPHYUNK2) == t[1]))
+		return;
+	writel(t[0], p->base + 0x40);
+	writel(t[1], p->base + OPHYUNK2);
+}
+
+static ssize_t otg_role_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct s5l_usbphy *p = dev_get_drvdata(dev);
+
+	if (!p->usbcplx)
+		return sysfs_emit(buf, "device\n");
+	return sysfs_emit(buf, "%s\n", readl(p->usbcplx) & USBCPLX_OTG_TO_HOST ?
+			  "host" : "device");
+}
+
+static ssize_t otg_role_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t n)
+{
+	struct s5l_usbphy *p = dev_get_drvdata(dev);
+	bool host;
+	u32 v;
+
+	if (sysfs_streq(buf, "host"))
+		host = true;
+	else if (sysfs_streq(buf, "device"))
+		host = false;
+	else
+		return -EINVAL;
+	if (!p->usbcplx)
+		return -ENODEV;
+
+	v = readl(p->usbcplx);
+	writel((v & ~USBCPLX_OTG_TO_HOST) | (host ? USBCPLX_OTG_TO_HOST : 0),
+	       p->usbcplx);
+	s5l_usbphy_tune(p, host ? p->tune_host : p->tune_device);
+	writel(readl(p->base + ORSTCON) | ORSTCON_PHYSWRESET, p->base + ORSTCON);
+	udelay(20);
+	writel(readl(p->base + ORSTCON) & ~ORSTCON_PHYSWRESET, p->base + ORSTCON);
+	udelay(1000);
+	dev_info(dev, "OTG PHY to the %s: USB_CTL 0x%08x -> 0x%08x, R40=0x%x U44=0x%x\n",
+		 host ? "host (EHCI port 1)" : "gadget (dwc2)", v, readl(p->usbcplx),
+		 readl(p->base + 0x40), readl(p->base + OPHYUNK2));
+	return n;
+}
+static DEVICE_ATTR_RW(otg_role);
 
 static const struct phy_ops s5l_usbphy_ops = {
 	.init  = s5l_usbphy_init,
@@ -514,6 +583,12 @@ static int s5l_usbphy_probe(struct platform_device *pdev)
 	}
 	platform_set_drvdata(pdev, p);
 
+	p->have_tunes =
+		!of_property_read_u32_array(pdev->dev.of_node, "apple,tune-host",
+					    p->tune_host, 2) &&
+		!of_property_read_u32_array(pdev->dev.of_node, "apple,tune-device",
+					    p->tune_device, 2);
+
 	phy = devm_phy_create(&pdev->dev, NULL, &s5l_usbphy_ops);
 	if (IS_ERR(phy)) {
 		dev_err(&pdev->dev, "failed to create PHY\n");
@@ -533,6 +608,13 @@ static int s5l_usbphy_probe(struct platform_device *pdev)
 	provider = devm_of_phy_provider_register(&pdev->dev, s5l_usbphy_xlate);
 	if (IS_ERR(provider))
 		return PTR_ERR(provider);
+
+	if (p->usbcplx) {
+		int ret = device_create_file(&pdev->dev, &dev_attr_otg_role);
+
+		if (ret)
+			dev_warn(&pdev->dev, "no otg_role (%d)\n", ret);
+	}
 
 	dev_info(&pdev->dev, "Apple S5L USB PHY registered\n");
 	return 0;
