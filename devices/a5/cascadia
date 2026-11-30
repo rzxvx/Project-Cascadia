@@ -654,6 +654,15 @@ make_overlay_p105() {
     else
         note "note: no GPU microkernel -- ./cascadia a5 firmware extracts it from the IPSW"
     fi
+    # The camera ISP's firmware and the sensors' set-files, for
+    # drivers/media/platform/apple/apple-h4isp.c (scripts/extract-h4isp-firmware.py).
+    if [ -s "$ROOT/build/firmware/apple/h4isp-firmware.bin" ]; then
+        mkdir -p "$OVL/lib/firmware/apple"
+        cp "$ROOT"/build/firmware/apple/h4isp-*.bin "$OVL/lib/firmware/apple/"
+        note "ok: camera ISP firmware and set-files from the IPSW (build/firmware/apple/h4isp-*.bin)"
+    else
+        note "note: no camera ISP firmware -- ./cascadia a5 firmware extracts it from the IPSW"
+    fi
     # Not fatal: without it the image boots as before, just without touch.
     if [ ! -s "$OVL/lib/firmware/P105.mtprops" ] && [ ! -s "$BOARD_KEEP/lib/firmware/P105.mtprops" ]; then
         note "note: no touch firmware -- touch stays off; ./cascadia a5 firmware extracts it from the IPSW"

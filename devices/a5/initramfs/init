@@ -169,8 +169,7 @@ p105_refresh_root() {
              /lib/firmware/K93.mtprops /lib/firmware/brcm/brcmfmac4329-sdio.bin \
              /lib/firmware/brcm/brcmfmac4329-sdio.txt /lib/firmware/brcm/BCM4329C0.hcd \
              /lib/firmware/apple/sgx543.fw $p105_motd /etc/asound.conf \
-             /lib/firmware/apple/h4isp-firmware.bin /lib/firmware/apple/h4isp-setfile-9726.bin \
-             /lib/firmware/apple/h4isp-setfile-7739.bin; do
+             /lib/firmware/apple/h4isp-firmware.bin /lib/firmware/apple/h4isp-setfile-*.bin; do
         [ -f "$f" ] || continue
         mkdir -p "/newroot${f%/*}" 2>/dev/null
         # unchanged files are not rewritten: on a NAND root every write wears

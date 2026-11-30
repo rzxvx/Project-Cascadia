@@ -43,7 +43,7 @@ including the parts that didn't work.
 
 | Device | Model | Chip | Board ID | Status | Where |
 |--------|-------|------|----------|--------|-------|
-| iPad mini 1 (Wi-Fi) | iPad2,5 / A1432 | Apple A5 (S5L8942X) | p105ap | desktop, touch, Wi-Fi, GPU | this README, repository root |
+| iPad mini 1 (Wi-Fi) | iPad2,5 / A1432 | Apple A5 (S5L8942X) | p105ap | desktop, touch, Wi-Fi, GPU, both cameras | this README, repository root |
 | iPad 2 (Wi-Fi) *(experimental)* | iPad2,1 / A1395 | Apple A5 (S5L8940X) | k93ap | desktop (NFS), touch, Wi-Fi, Bluetooth, speaker, headphones, built-in and headset microphones, both cameras, volume buttons, GPU, sensors; boots from iOS without a computer | [docs/k93-bringup.md](docs/k93-bringup.md) |
 | iPhone 11 | iPhone12,1 | Apple A13 (T8030) | n104ap | shell, network over USB, touch, XFCE, Wi-Fi, Bluetooth, internal storage | [`a13/`](../a13/README.md) |
 
@@ -185,6 +185,13 @@ see [K93 bring-up and limitations](docs/k93-bringup.md).
       an OTG adapter, which needs a Tristar driver Linux does not have) and
       5 V spliced into the cable's VBUS, the device is powered and the iPad
       charges while it hosts. See `docs/research/p105-usb-host.md`
+- [x] **Cameras** — `/dev/video0` the rear (5 MP, up to 2592x1944) and
+      `/dev/video1` the front (1.2 MP), YUYV, V4L2: the A5's camera ISP runs
+      iOS's own firmware behind its IOMMU, as on the iPad 2, with the mini's
+      sensors, their set-files and MIPI settings, and every size scaled by
+      the firmware from the sensor's whole picture. The firmware and the
+      set-files come out of the IPSW with `./cascadia a5 firmware`. See
+      `docs/research/p105-camera.md`
 - [x] Graphical Acceleration (SGX543MP2) — **the GPU draws** (2026-10-02).
       A kernel driver (`drivers/gpu/drm/apple-sgx`)
       powers the GPU with iOS's own sequence and boots **iOS's own GPU
@@ -869,7 +876,8 @@ Build products (`output/`) and stock firmware are not tracked; everything in
   → ~~the L2 cache~~ ✓ → ~~iOS's files off the NAND~~ ✓ (read-only) →
   ~~the GPU~~ ✓ (OpenGL ES 2.0 / GL 2.1) → ~~the NAND as Linux's own disk,
   next to iOS~~ ✓ → ~~started from iOS, no computer~~ ✓ (the Cascadia app) →
-  ~~USB host mode~~ ✓ (the Lightning port).
+  ~~USB host mode~~ ✓ (the Lightning port) → ~~the cameras~~ ✓ (V4L2,
+  both).
 - **Open** — the NAND install on iOS versions other than 8.4.1
   ([docs/research/p105-nand-other-ios.md](docs/research/p105-nand-other-ios.md)),
   a write cache for the NAND (small fsyncs are slow) and TRIM,

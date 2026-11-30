@@ -30,6 +30,9 @@
 #   sgx543.fw                   the GPU's microkernel and PDS templates, out of
 #                               the kernelcache's IMGSGX543 kext
 #                               (scripts/extract-sgx-firmware.py)
+#   apple/h4isp-firmware.bin    the camera ISP's firmware and the sensors'
+#   apple/h4isp-setfile-*.bin   set-files, out of the dyld shared cache's
+#                               H4ISPServices (scripts/extract-h4isp-firmware.py)
 #   kernelcache.12H321.macho    the decrypted kernelcache itself; the GPU's 2D
 #                               pack is computed from its GPU kext
 #                               (tools/sgx/mkpack.py, docs/GPU.md)
@@ -178,6 +181,10 @@ fi
 echo "==> GPU microkernel out of the kernelcache"
 python3 "$ROOT/scripts/extract-sgx-firmware.py" "$IPSW" "$OUT/sgx543.fw" \
     "$OUT/kernelcache.12H321.macho"
+
+echo "==> camera ISP firmware and set-files out of the root filesystem"
+mkdir -p "$OUT/apple"
+python3 "$ROOT/scripts/extract-h4isp-firmware.py" --board p105 "$IPSW" "$OUT/apple"
 
 # The 3D pass's event PDS program: a template in iOS's GL driver
 # (IMGSGX543GLDriver, in the dyld shared cache), 0xa8 bytes the 2D pack
