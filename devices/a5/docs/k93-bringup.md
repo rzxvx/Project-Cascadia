@@ -223,9 +223,10 @@ an NFS root came up, with every Apple file from the 12H321 IPSW
 - **The GPU pack from the K93's own IPSW**: IMGSGX543 loads at `0x80a34000`
   in the K93's 12H321 kernelcache, `0x1bd000` below where it sits in the
   mini's.  `KC841=<the K93's kernelcache> RT_KEXT_SLIDE=-0x1bd000` for
-  `tools/sgx/mkpack.py` (the slide is `tools/iosgpu/rtemu.py`'s, 0 by
-  default); the event template is the mini's 168 bytes, at `0x46dbd8` in the
-  K93's dyld cache.  `gltri` then passes 11 of 11 and the desktop draws.
+  `tools/sgx/mkpack.py`, or for `./cascadia a5 dev gpu` and the desktop
+  root's `gpu` step, which pass both into the build image (the slide is
+  `tools/iosgpu/rtemu.py`'s, 0 by default); the event template is the
+  mini's 168 bytes, at `0x46dbd8` in the K93's dyld cache.  `gltri` then passes 11 of 11 and the desktop draws.
   Without a pack, glamor starts and X copies black frames, with no error
   anywhere.
 - The 12H321 touch firmware sends 30-byte touch records, the mini's;
