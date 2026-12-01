@@ -79,6 +79,9 @@ struct device {
 	unsigned int fail_count;	/* how many failures to inject in a row */
 	long fail_erase_nth;		/* the Nth block erase from now fails */
 	bool fail_erase_all;		/* every erase fails (a dead controller) */
+
+	/* VFL header superblock counts (u16 at 12, 14) read back instead: -1 = off. */
+	int vfl_hdr_sb[2];
 };
 
 static const struct dump_seg *seg_find(const struct dump_seg *segs, unsigned int n,
@@ -176,6 +179,11 @@ static int dev_read(void *hw, unsigned int bank, unsigned int block, unsigned in
 	raw_to_data_meta(raw, data, meta);
 	if (slc && st == 0x61)
 		st = SFTL_ST_OK;
+	if (slc && data && meta && d->vfl_hdr_sb[0] >= 0 &&
+	    meta[0] == SFTL_MT_VFL && sftl_get16(meta + 1) == 0xffff) {
+		sftl_put16(data + 12, (u16)d->vfl_hdr_sb[0]);
+		sftl_put16(data + 14, (u16)d->vfl_hdr_sb[1]);
+	}
 	*status = st;
 	return 0;
 }
@@ -333,6 +341,7 @@ static int dev_open(struct device *d, const char *dir)
 	d->fail_prog_type = -1;
 	d->fail_erase_nth = -1;
 	d->fail_erase_all = false;
+	d->vfl_hdr_sb[0] = d->vfl_hdr_sb[1] = -1;
 	if (dev_scan(dir, d->seg, d->nseg, SFTL_MLC_PAGES))
 		return -1;
 	snprintf(path, sizeof(path), "%s/slc", dir);
@@ -741,6 +750,67 @@ static void header_check(const char *prefix)
 		       (unsigned long long)lv.part[i].start, (unsigned long long)lv.part[i].end,
 		       lv.part[i].nchunks);
 	CHECK(lv.nparts == 3 && !strcmp(lv.part[2].name, "Linux"), "third volume is Linux");
+}
+
+/* ---- superblock count from the VFL header ---------------------------- */
+
+static int vfl_with_count(struct device *d, int a, int b)
+{
+	struct sftl *fs = calloc(1, sizeof(*fs));
+	int ret;
+
+	d->vfl_hdr_sb[0] = a;
+	d->vfl_hdr_sb[1] = b;
+	assert(fs && !sftl_init(fs, &dev_ops, d));
+	ret = sftl_load_vfl(fs);
+	d->vfl_hdr_sb[0] = d->vfl_hdr_sb[1] = -1;
+	sftl_exit(fs);
+	free(fs);
+	return ret;
+}
+
+/*
+ * Units of one package differ in their superblock count (the VFL header's
+ * u16 at 12 and 14), and iOS sizes its context sections by it.  The layouts
+ * checked here are the ones read off iOS's own media: 040471P with 1047 SBs
+ * (sections 4, 4, 4, 8, 4) and 030800P with 2079 (4, 4, 8, 12, 4).
+ */
+static void vfl_count_tests(struct device *d)
+{
+	struct sftl_geo saved = sftl_geo;
+	u32 n = SFTL_NUM_SB;
+	int ret;
+
+	printf("== superblock count from the VFL header\n");
+	assert(!sftl_geo_select(1064, 256, 128));
+	CHECK(!sftl_geo_set_num_sb(1047) && SFTL_CTX_TREE_VBA == 24 &&
+	      sftl_geo.sec_lbas[2] == 4 && sftl_geo.sec_lbas[3] == 8,
+	      "1047 SBs: fixed context of 24 LBAs (%u)", SFTL_CTX_TREE_VBA);
+	CHECK(!sftl_geo_set_num_sb(500) && SFTL_CTX_TREE_VBA == 20,
+	      "500 SBs: fixed context of 20 LBAs (%u)", SFTL_CTX_TREE_VBA);
+	CHECK(sftl_geo_set_num_sb(1063) == -EINVAL && SFTL_NUM_SB == 500,
+	      "1063 SBs refused (the VFL blocks are 1062, 1063), count kept");
+	CHECK(sftl_geo_set_num_sb(0) == -EINVAL, "0 SBs refused");
+	assert(!sftl_geo_select(2088, 128, 64));
+	CHECK(SFTL_CTX_TREE_VBA == 32 && !sftl_geo_set_num_sb(2070) && SFTL_CTX_TREE_VBA == 32,
+	      "030800P: fixed context of 32 LBAs for 2079 and 2070 SBs");
+	sftl_geo = saved;
+
+	ret = vfl_with_count(d, n, n);
+	CHECK(!ret && SFTL_NUM_SB == n, "header saying %u, as the media: loads (%d)", n, ret);
+	ret = vfl_with_count(d, n - 1, n - 1);
+	CHECK(!ret && SFTL_NUM_SB == n - 1, "header saying %u: loads with %u SBs (%d)",
+	      n - 1, SFTL_NUM_SB, ret);
+	sftl_geo = saved;
+	ret = vfl_with_count(d, n - 1, n);
+	CHECK(ret == -EIO && SFTL_NUM_SB == n, "header fields %u and %u disagree: refused (%d)",
+	      n - 1, n, ret);
+	ret = vfl_with_count(d, saved.vfl_a + 1, saved.vfl_a + 1);
+	CHECK(ret == -EIO && SFTL_NUM_SB == n, "header saying %u, into the VFL blocks: refused (%d)",
+	      saved.vfl_a + 1, ret);
+	ret = vfl_with_count(d, 0, 0);
+	CHECK(ret == -EIO && SFTL_NUM_SB == n, "header saying 0: refused (%d)", ret);
+	sftl_geo = saved;
 }
 
 /* ---- writer tests (overlay only) ------------------------------------- */
@@ -1457,6 +1527,7 @@ int main(int argc, char **argv)
 		       d->reads, d->progs, d->erases, d->pages_gapped);
 		goto done;
 	}
+	vfl_count_tests(d);
 	fs = calloc(1, sizeof(*fs));
 	assert(!sftl_init(fs, &dev_ops, d));
 

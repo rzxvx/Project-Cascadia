@@ -580,6 +580,13 @@ Header page (latest `0xffff` page of the log):
 | 0x100 | (u16 block, u16 bank)×8 | context copies: 0x427 ×4 banks, 0x426 ×4 banks | `[W0C]` |
 | 0x200 + 32·n | u32 | log position of bank table `n` (the latest copy) | `[W0C]` |
 
+The superblock count is a property of the unit, not of the package: other
+units carry other counts in these two fields (reported: 1054 on an 080100P
+unit with the reference geometry, 1047 on a 040471P unit with 1056 blocks).
+The context's SB array, user sequences and read counts are sized by it, so a
+reader takes it from this header, both fields equal and below the VFL blocks,
+rather than from the package.
+
 Bank table page: u16[1064] = per-block usage, then `0xffff` to the end of the page:
 
 | value | meaning | evidence |

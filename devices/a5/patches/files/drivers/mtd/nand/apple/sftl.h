@@ -43,7 +43,9 @@ typedef uint64_t u64;
  *
  * Everything below follows from blocks, pages and the superblock count; the
  * tree minimum and one word of the signature block are as found on media.
- * sftl_geo_select() sets the profile before sftl_init().
+ * sftl_geo_select() sets the profile before sftl_init(); the superblock count
+ * differs between units of one package, and sftl_load_vfl() replaces the
+ * profile's with the VFL header's (sftl_geo_set_num_sb()).
  */
 struct sftl_geo {
 	const char *name;
@@ -62,11 +64,13 @@ struct sftl_geo {
 
 extern struct sftl_geo sftl_geo;
 int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages);
+int sftl_geo_set_num_sb(u32 num_sb);
 
 /* Upper bounds over the known packages, for arrays sized at build time. */
 #define SFTL_MAX_BLOCKS		2088u
 #define SFTL_MAX_PAGES		256u
-#define SFTL_MAX_SB		2079u
+/* Superblocks lie below the two VFL blocks at the end of each bank. */
+#define SFTL_MAX_SB		(SFTL_MAX_BLOCKS - 2)
 #define SFTL_MAX_CTX_TREE_VBA	32u
 
 #define SFTL_BLOCKS		(sftl_geo.blocks)
