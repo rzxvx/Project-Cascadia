@@ -158,18 +158,13 @@ static int hdq_get_property(struct power_supply *psy, enum power_supply_property
 	}
 	mutex_lock(&b->lock);
 	ret = hdq_refresh(b);
-	mutex_unlock(&b->lock);
-	if (psp == POWER_SUPPLY_PROP_PRESENT) {
-		/* A refresh failure leaves battery presence unknown. */
-		if (ret)
-			return ret;
-		val->intval = 1;
-		return 0;
-	}
 	if (ret)
-		return ret;
+		goto out;
 
 	switch (psp) {
+	case POWER_SUPPLY_PROP_PRESENT:
+		val->intval = 1;
+		break;
 	case POWER_SUPPLY_PROP_STATUS:
 		if (b->flags & BQ_FLAG_FC)
 			val->intval = POWER_SUPPLY_STATUS_FULL;
@@ -190,7 +185,11 @@ static int hdq_get_property(struct power_supply *psy, enum power_supply_property
 		val->intval = b->ai * 1000;
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
-		val->intval = b->temp - 2731;
+		/* An all-ones temperature would imply 6280.4 degrees Celsius. */
+		if (b->temp == 0xffff)
+			ret = -ENODATA;
+		else
+			val->intval = b->temp - 2731;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_NOW:
 		val->intval = b->rm * 1000;
@@ -205,9 +204,11 @@ static int hdq_get_property(struct power_supply *psy, enum power_supply_property
 		val->intval = b->cyct;
 		break;
 	default:
-		return -EINVAL;
+		ret = -EINVAL;
 	}
-	return 0;
+out:
+	mutex_unlock(&b->lock);
+	return ret;
 }
 
 static const enum power_supply_property hdq_props[] = {

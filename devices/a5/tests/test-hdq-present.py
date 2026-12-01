@@ -94,6 +94,18 @@ int main(int argc, char **argv)
   value.intval=1234;
   assert(hdq_get_property(&p,POWER_SUPPLY_PROP_PRESENT,&value)==0 && value.intval==1);
   assert(refresh_calls==1 && locks==1 && unlocks==1 && !b.lock.held);
+ } else if (!strcmp(argv[1], "all-ones-temperature")) {
+  b.temp=0xffff;
+  value.intval=1234;
+  assert(hdq_get_property(&p,POWER_SUPPLY_PROP_TEMP,&value)==-ENODATA);
+  assert(value.intval==1234);
+  assert(hdq_get_property(&p,POWER_SUPPLY_PROP_PRESENT,&value)==0 && value.intval==1);
+  assert(hdq_get_property(&p,POWER_SUPPLY_PROP_VOLTAGE_NOW,&value)==0 && value.intval==3900000);
+  b.ai=-1;
+  assert(hdq_get_property(&p,POWER_SUPPLY_PROP_CURRENT_NOW,&value)==0 && value.intval==-1000);
+  b.temp=2931;
+  assert(hdq_get_property(&p,POWER_SUPPLY_PROP_TEMP,&value)==0 && value.intval==200);
+  assert(refresh_calls==5 && locks==5 && unlocks==5 && !b.lock.held);
  } else if (!strcmp(argv[1], "other")) {
   refresh_result=-EIO; value.intval=1234;
   assert(hdq_get_property(&p,POWER_SUPPLY_PROP_CURRENT_NOW,&value)==-EIO && value.intval==1234);
@@ -133,6 +145,9 @@ int main(int argc, char **argv)
 
     def test_success_reports_present(self):
         self.run_fixture('present')
+
+    def test_all_ones_temperature_preserves_other_readings_and_recovers(self):
+        self.run_fixture('all-ones-temperature')
 
     def test_other_properties_keep_error_and_unit_behavior(self):
         self.run_fixture('other')
