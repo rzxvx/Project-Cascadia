@@ -47,7 +47,7 @@ static u32 spare_count(struct sftl *fs, bool four_banks)
 {
 	u32 sb, n = 0;
 
-	for (sb = 0; sb < SFTL_NUM_SB; sb++) {
+	for (sb = 0; sb < fs->num_sb; sb++) {
 		const struct sftl_sb_rec *r = &fs->rec[sb];
 
 		if (r->type != SFTL_SB_ERASED &&
@@ -92,10 +92,10 @@ static int take_spare(struct sftl *fs, bool four_banks)
 	unsigned int tries;
 
 	for (tries = 0; tries < 4; tries++) {
-		u32 sb, best = SFTL_NUM_SB;
+		u32 sb, best = fs->num_sb;
 		int ret;
 
-		for (sb = 0; sb < SFTL_NUM_SB; sb++) {
+		for (sb = 0; sb < fs->num_sb; sb++) {
 			const struct sftl_sb_rec *r = &fs->rec[sb];
 
 			if (r->type != SFTL_SB_ERASED &&
@@ -108,10 +108,10 @@ static int take_spare(struct sftl *fs, bool four_banks)
 				continue;
 			if (fs->wr->fenced && sb != fs->wr->fence_sb)
 				continue;
-			if (best == SFTL_NUM_SB || r->erases < fs->rec[best].erases)
+			if (best == fs->num_sb || r->erases < fs->rec[best].erases)
 				best = sb;
 		}
-		if (best == SFTL_NUM_SB)
+		if (best == fs->num_sb)
 			return -ENOSPC;
 		ret = erase_sb(fs, best);
 		if (!ret)
@@ -645,7 +645,7 @@ int sftl_writer_fence(struct sftl *fs, u32 sb, bool allow_commit)
 
 	if (!w)
 		return -EROFS;
-	if (sb >= SFTL_NUM_SB || fs->rec[sb].type != SFTL_SB_ERASED ||
+	if (sb >= fs->num_sb || fs->rec[sb].type != SFTL_SB_ERASED ||
 	    fs->shape[sb].width != SFTL_BANKS || w->fr.sb != SFTL_UNMAPPED)
 		return -EINVAL;
 	w->fenced = true;
@@ -815,20 +815,20 @@ static u32 pick_victims(struct sftl *fs, u32 *victims, u32 *count_out, u32 *live
 
 	memset(w->victim_map, 0, (SFTL_NUM_SB + 7) / 8);
 	for (;;) {
-		u32 best = SFTL_NUM_SB;
+		u32 best = fs->num_sb;
 
-		for (sb = 0; sb < SFTL_NUM_SB; sb++) {
+		for (sb = 0; sb < fs->num_sb; sb++) {
 			const struct sftl_sb_rec *r = &fs->rec[sb];
 
 			if (r->type != SFTL_SB_CLOSED || (r->btoc_flags & 1) ||
 			    !fs->shape[sb].width || sb == fs->ctx_sb ||
 			    (w->victim_map[sb / 8] >> (sb % 8)) & 1)
 				continue;
-			if (best == SFTL_NUM_SB ||
+			if (best == fs->num_sb ||
 			    victim_cmp(r, &fs->rec[best]) < 0)
 				best = sb;
 		}
-		if (best == SFTL_NUM_SB)
+		if (best == fs->num_sb)
 			break;
 		if (nv && live + fs->rec[best].valid > 2048)
 			break;
@@ -988,7 +988,7 @@ int sftl_erase_spare(struct sftl *fs, u32 sb)
 
 	if (!fs->wr || fs->wr->wedged)
 		return -EIO;
-	if (sb >= SFTL_NUM_SB || !fs->shape[sb].width)
+	if (sb >= fs->num_sb || !fs->shape[sb].width)
 		return -EINVAL;
 	r = &fs->rec[sb];
 	if (sb == fs->ctx_sb || sb == fs->wr->fr.sb || r->valid || erase_pending(fs, sb) ||
@@ -1013,7 +1013,7 @@ static int give_up_torn(struct sftl *fs)
 	u32 sb, lba, n;
 	int ret;
 
-	for (sb = 0; sb < SFTL_NUM_SB; sb++) {
+	for (sb = 0; sb < fs->num_sb; sb++) {
 		if (!((fs->torn[sb / 8] >> (sb % 8)) & 1))
 			continue;
 		if (fs->rec[sb].type != SFTL_SB_OPEN) {
@@ -1113,7 +1113,7 @@ int sftl_writer_start(struct sftl *fs, unsigned int verify_every)
 		goto fail;
 
 	/* Bring the SB array in line with the media (spec 4.7, 4.8). */
-	for (sb = 0; sb < SFTL_NUM_SB; sb++) {
+	for (sb = 0; sb < fs->num_sb; sb++) {
 		const struct sftl_sb_probe *pr = &fs->probe[sb];
 		struct sftl_sb_rec *r = &fs->rec[sb];
 

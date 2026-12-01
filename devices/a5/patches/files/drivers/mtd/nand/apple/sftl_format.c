@@ -103,16 +103,16 @@ int sftl_tree_serialize(struct sftl *fs, u8 *lbas, u32 max_lbas, u32 *runs_out,
 }
 
 /*
- * Tree LBAs a context carries for a tree of 'used' LBAs: at least the 32 of
- * the fixed part, else used rounded up to 16, with no empty LBA when used is
- * already a multiple.  iOS contexts seen: 26 used in 32; 172, 173, 174 and
- * 176 used, all in 176.
+ * Tree LBAs a context carries for a tree of 'used' LBAs: used rounded up to 16
+ * (at least 16), with no empty LBA when used is already a multiple.  iOS
+ * contexts seen: 9-10 used in 16; 26 used in 32; 172, 173, 174 and 176 used,
+ * all in 176.
  */
 u32 sftl_ctx_tree_lbas(u32 used)
 {
 	u32 n = (used + 15) & ~15u;
 
-	return n < SFTL_TREE_LBAS ? SFTL_TREE_LBAS : n;
+	return n ? n : 16u;
 }
 
 static void put_ctx_meta(u8 *m, u8 section, u64 weave, u32 off, u32 len)
@@ -153,7 +153,7 @@ int sftl_ctx_build(struct sftl *fs, u32 sb, u64 weave, u8 *pages, u8 *metas,
 	/* Base. */
 	sftl_put32(pages, 1);
 	sftl_put32(pages + 4, sb);
-	sftl_put32(pages + SFTL_PAGE_SIZE - 4, SFTL_NUM_SB);
+	sftl_put32(pages + SFTL_PAGE_SIZE - 4, fs->num_sb);
 	for (i = 0; i < 4; i++, lba++)
 		put_ctx_meta(metas + lba * SFTL_META_LBA, 1, weave + lba, 0, 0);
 
@@ -163,7 +163,7 @@ int sftl_ctx_build(struct sftl *fs, u32 sb, u64 weave, u8 *pages, u8 *metas,
 		put_ctx_meta(metas + lba * SFTL_META_LBA, 2, weave + lba, 0, 0);
 
 	/* SB array. */
-	for (i = 0; i < SFTL_NUM_SB; i++) {
+	for (i = 0; i < fs->num_sb; i++) {
 		u8 *e = pages + 2 * SFTL_PAGE_SIZE + 8 * i;
 
 		e[0] = fs->rec[i].type;
@@ -174,10 +174,10 @@ int sftl_ctx_build(struct sftl *fs, u32 sb, u64 weave, u8 *pages, u8 *metas,
 	}
 	for (i = 0; i < 4; i++, lba++)
 		put_ctx_meta(metas + lba * SFTL_META_LBA, 3, weave + lba,
-			     i * 512, section_len(SFTL_NUM_SB, 512, i));
+			     i * 512, section_len(fs->num_sb, 512, i));
 
 	/* User sequences. */
-	for (i = 0; i < SFTL_NUM_SB; i++) {
+	for (i = 0; i < fs->num_sb; i++) {
 		u8 *e = pages + 3 * SFTL_PAGE_SIZE + 16 * i;
 
 		sftl_put32(e, fs->useq[i].min);
@@ -187,14 +187,14 @@ int sftl_ctx_build(struct sftl *fs, u32 sb, u64 weave, u8 *pages, u8 *metas,
 	}
 	for (i = 0; i < 8; i++, lba++)
 		put_ctx_meta(metas + lba * SFTL_META_LBA, 5, weave + lba,
-			     i * 256, section_len(SFTL_NUM_SB, 256, i));
+			     i * 256, section_len(fs->num_sb, 256, i));
 
 	/* Read counts. */
-	for (i = 0; i < SFTL_NUM_SB; i++)
+	for (i = 0; i < fs->num_sb; i++)
 		sftl_put32(pages + 5 * SFTL_PAGE_SIZE + 4 * i, fs->reads[i]);
 	for (i = 0; i < 4; i++, lba++)
 		put_ctx_meta(metas + lba * SFTL_META_LBA, 6, weave + lba,
-			     i * 1024, section_len(SFTL_NUM_SB, 1024, i));
+			     i * 1024, section_len(fs->num_sb, 1024, i));
 
 	/* Tree, then empty tree LBAs up to the count the layout asks for. */
 	ret = sftl_tree_serialize(fs, tree, SFTL_TREE_MAX_LBAS, NULL, &used);

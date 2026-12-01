@@ -879,6 +879,7 @@ cmd_build() {
     # (etc/motd) stayed whatever the last rootfs build had seen.
     cp -a "$ROOT/rootfs/alpine/." "$ROOT/build/initramfs-root/"
     cp -a "$ROOT/initramfs/." "$ROOT/build/initramfs-root/"
+    [ "$(id -u)" = 0 ] && chown -R 0:0 "$ROOT/build/initramfs-root"
     note "ok: rootfs/alpine/ and boot scripts from initramfs/"
     # /bin/peek is the MMIO tool every lab note in docs/ uses, and this busybox
     # has no devmem applet.  Built here rather than committed: the source is

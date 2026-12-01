@@ -256,7 +256,14 @@ def copy_new_dirs(tree: str, revert: bool) -> int:
             if same:
                 continue
             shutil.rmtree(dst)
-        shutil.copytree(src, dst)
+        # Copy contents without copystat/xattrs: shutil.copytree fails with
+        # EACCES under SELinux-enforcing bind mounts (e.g. Fedora + Docker).
+        for root, _, files in os.walk(src):
+            rel_root = os.path.relpath(root, src)
+            out_dir = dst if rel_root == "." else os.path.join(dst, rel_root)
+            os.makedirs(out_dir, exist_ok=True)
+            for f in files:
+                shutil.copy(os.path.join(root, f), os.path.join(out_dir, f))
         changed += 1
         print(f"  installed {rel}/")
     return changed

@@ -10,13 +10,15 @@
 #define VFL_BLOCK_B		1063
 #define VFL_HDR_SECTION		0xffff
 #define VFL_MAX_LOG		256
-#define CTX_SECTIONS		6
+#define CTX_FIXED_SECTIONS	5
+#define CTX_FIXED_LBAS		24u
+#define CTX_FIXED_PAGES		6u
 
 static const struct {
 	u8 flag;
 	u8 lbas;
-} ctx_layout[CTX_SECTIONS] = {
-	{ 1, 4 }, { 2, 4 }, { 3, 4 }, { 5, 8 }, { 6, 4 }, { 4, 32 },
+} ctx_layout[CTX_FIXED_SECTIONS] = {
+	{ 1, 4 }, { 2, 4 }, { 3, 4 }, { 5, 8 }, { 6, 4 },
 };
 
 int sftl_init(struct sftl *fs, const struct sftl_ops *ops, void *hw)
@@ -143,8 +145,10 @@ static int vfl_read_tables(struct sftl *fs, u32 bank, struct vfl_entry *log,
 	if (!status_ok(st))
 		return -EIO;
 	if (sftl_get32(fs->io_data) != 0xffffffffu ||
-	    sftl_get16(fs->io_data + 12) != SFTL_NUM_SB)
+	    sftl_get16(fs->io_data + 12) == 0 ||
+	    sftl_get16(fs->io_data + 12) > SFTL_NUM_SB)
 		return -EIO;
+	fs->num_sb = sftl_get16(fs->io_data + 12);
 	fs->reported_lbas = sftl_get32(fs->io_data + 4);
 	for (n = 0; n < SFTL_BANKS; n++)
 		positions[n] = sftl_get32(fs->io_data + 0x200 + 32 * n);
@@ -208,7 +212,7 @@ int sftl_load_vfl(struct sftl *fs)
 			}
 		}
 	}
-	for (sb = 0; sb < SFTL_NUM_SB; sb++) {
+	for (sb = 0; sb < fs->num_sb; sb++) {
 		struct sftl_sb_shape *sh = &fs->shape[sb];
 
 		sh->width = 0;
@@ -225,7 +229,7 @@ int sftl_scan(struct sftl *fs)
 	u32 sb;
 
 	fs->n_ctx = 0;
-	for (sb = 0; sb < SFTL_NUM_SB; sb++) {
+	for (sb = 0; sb < fs->num_sb; sb++) {
 		struct sftl_sb_probe *pr = &fs->probe[sb];
 		u8 st;
 		int ret;
@@ -296,19 +300,19 @@ static int context_try(struct sftl *fs, u32 sb)
 	u8 *pagebuf;
 	int ret;
 
-	pagebuf = sftl_alloc(SFTL_CTX_PAGES * SFTL_PAGE_SIZE +
-			     SFTL_CTX_PAGES * SFTL_META_PAGE);
+	pagebuf = sftl_alloc(CTX_FIXED_PAGES * SFTL_PAGE_SIZE +
+			     CTX_FIXED_PAGES * SFTL_META_PAGE);
 	if (!pagebuf)
 		return -ENOMEM;
 
-	for (i = 0; i < SFTL_CTX_PAGES; i++) {
+	for (i = 0; i < CTX_FIXED_PAGES; i++) {
 		u32 row = i;
 		u32 w = fs->shape[sb].width;
 		u8 st;
 
 		ret = read_page(fs, fs->shape[sb].bank[row % w], sb, row / w,
 				false, pagebuf + i * SFTL_PAGE_SIZE,
-				pagebuf + SFTL_CTX_PAGES * SFTL_PAGE_SIZE +
+				pagebuf + CTX_FIXED_PAGES * SFTL_PAGE_SIZE +
 				i * SFTL_META_PAGE, &st);
 		if (ret)
 			goto out;
@@ -318,8 +322,8 @@ static int context_try(struct sftl *fs, u32 sb)
 		}
 	}
 
-	for (i = 0; i < SFTL_CTX_LBAS; i++) {
-		const u8 *meta = pagebuf + SFTL_CTX_PAGES * SFTL_PAGE_SIZE +
+	for (i = 0; i < CTX_FIXED_LBAS; i++) {
+		const u8 *meta = pagebuf + CTX_FIXED_PAGES * SFTL_PAGE_SIZE +
 				 (i / 4) * SFTL_META_PAGE + (i % 4) * SFTL_META_LBA;
 
 		if (sec_idx == ctx_layout[sec].lbas) {
@@ -341,7 +345,7 @@ static int context_try(struct sftl *fs, u32 sb)
 	{
 		const u8 *p = pagebuf + 2 * SFTL_PAGE_SIZE;
 
-		for (i = 0; i < SFTL_NUM_SB; i++) {
+		for (i = 0; i < fs->num_sb; i++) {
 			const u8 *e = p + 8 * i;
 
 			fs->rec[i].type = e[0];
@@ -352,7 +356,7 @@ static int context_try(struct sftl *fs, u32 sb)
 		}
 		/* User sequences, pages 3-4. */
 		p = pagebuf + 3 * SFTL_PAGE_SIZE;
-		for (i = 0; i < SFTL_NUM_SB; i++) {
+		for (i = 0; i < fs->num_sb; i++) {
 			fs->useq[i].min = sftl_get32(p + 16 * i);
 			fs->useq[i].max = sftl_get32(p + 16 * i + 4);
 			fs->useq[i].avg = sftl_get32(p + 16 * i + 8);
@@ -360,7 +364,7 @@ static int context_try(struct sftl *fs, u32 sb)
 		}
 		/* Read counts, page 5. */
 		p = pagebuf + 5 * SFTL_PAGE_SIZE;
-		for (i = 0; i < SFTL_NUM_SB; i++)
+		for (i = 0; i < fs->num_sb; i++)
 			fs->reads[i] = sftl_get32(p + 4 * i);
 	}
 
@@ -379,30 +383,25 @@ static int context_try(struct sftl *fs, u32 sb)
 
 		for (t = 0; t < limit; t++) {
 			const u8 *img;
+			u32 o = SFTL_CTX_TREE_VBA + t, bank, page, slot;
+			u8 st;
+			const u8 *m;
 
-			if (t < SFTL_TREE_LBAS) {
-				img = pagebuf + 6 * SFTL_PAGE_SIZE + t * SFTL_LBA_SIZE;
-			} else {
-				u32 o = 24 + t, bank, page, slot;
-				u8 st;
-				const u8 *m;
-
-				if (!sftl_locate(fs, sftl_vba(sb, o), &bank, &page, &slot))
+			if (!sftl_locate(fs, sftl_vba(sb, o), &bank, &page, &slot))
+				break;
+			if (slot == 0) {
+				ret = read_page(fs, bank, sb, page, false, fs->io_data,
+						fs->io_meta, &st);
+				if (ret)
+					goto out;
+				if (!status_ok(st))
 					break;
-				if (slot == 0) {
-					ret = read_page(fs, bank, sb, page, false, fs->io_data,
-							fs->io_meta, &st);
-					if (ret)
-						goto out;
-					if (!status_ok(st))
-						break;
-				}
-				m = fs->io_meta + slot * SFTL_META_LBA;
-				if (m[0] != SFTL_MT_CONTEXT || m[1] != 4 ||
-				    sftl_get48(m + 2) != base + o)
-					break;
-				img = fs->io_data + slot * SFTL_LBA_SIZE;
 			}
+			m = fs->io_meta + slot * SFTL_META_LBA;
+			if (m[0] != SFTL_MT_CONTEXT || m[1] != 4 ||
+			    sftl_get48(m + 2) != base + o)
+				break;
+			img = fs->io_data + slot * SFTL_LBA_SIZE;
 			/* Empty tree LBAs end the tree but still belong to the context. */
 			if (sftl_get32(img) == 0xffffffffu &&
 			    sftl_get32(img + 4) == 0xffffffffu)
@@ -413,6 +412,10 @@ static int context_try(struct sftl *fs, u32 sb)
 			if (ret)
 				goto out;
 			used++;
+		}
+		if (!used) {
+			ret = -EIO;
+			goto out;
 		}
 		fs->ctx_lbas = SFTL_CTX_TREE_VBA + t;
 	}
@@ -767,7 +770,7 @@ int sftl_replay(struct sftl *fs)
 	}
 
 	note_weave(fs, fs->ctx_weave + fs->ctx_lbas - 1);
-	for (sb = 0; sb < SFTL_NUM_SB; sb++) {
+	for (sb = 0; sb < fs->num_sb; sb++) {
 		const struct sftl_sb_probe *pr = &fs->probe[sb];
 		u8 t = fs->rec[sb].type;
 		bool fresh = pr->first_type != SFTL_MT_ERASED &&
@@ -935,14 +938,14 @@ int sftl_recount_valid(struct sftl *fs)
 {
 	u32 lba, sb;
 
-	for (sb = 0; sb < SFTL_NUM_SB; sb++)
+	for (sb = 0; sb < fs->num_sb; sb++)
 		fs->rec[sb].valid = 0;
 	for (lba = 0; lba < fs->total_lbas; lba++) {
 		u32 vba = sftl_map_get(&fs->map, lba);
 
 		if (vba == SFTL_UNMAPPED)
 			continue;
-		if (sftl_sb_of(vba) >= SFTL_NUM_SB)
+		if (sftl_sb_of(vba) >= fs->num_sb)
 			return -EIO;
 		fs->rec[sftl_sb_of(vba)].valid++;
 	}
