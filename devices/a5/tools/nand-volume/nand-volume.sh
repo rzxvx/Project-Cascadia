@@ -172,6 +172,29 @@ lx_nand_ready() {
 }
 
 # ------------------------------------------------------------- header write --
+run_header_writer() {
+    lx sh -s -- "$1" <<'REMOTE'
+case "$1" in
+    check) param=dry_run=1 ;;
+    write) param=dry_run=0 ;;
+    *) exit 1 ;;
+esac
+if [ -d /sys/module/ppn_lwvmw ]; then
+    echo "a header writer is already loaded; its result belongs to another run" >&2
+    exit 1
+fi
+dmesg -c >/dev/null
+insmod /tmp/ppn_lwvmw.ko from=/tmp/lwvm-from.bin to=/tmp/lwvm-plan.bin "$param" || exit 1
+result=$(cat /sys/module/ppn_lwvmw/parameters/result) || result=unavailable
+dmesg | grep lwvmw | sed 's/^\[[ 0-9.]*\] //'
+rmmod ppn_lwvmw || exit 1
+if [ "$result" != 0 ]; then
+    echo "header writer returned '$result'; expected 0" >&2
+    exit 1
+fi
+REMOTE
+}
+
 linux_write_header() {   # from plan -> writes plan, or stops
     say "writing the LwVM header from Linux"
     [ -f "$S/from.bin" ] && [ -f "$S/plan.bin" ] || fail "no planned header: run this from iOS first"
@@ -180,11 +203,11 @@ linux_write_header() {   # from plan -> writes plan, or stops
     [ -f "$S/mods/ppn_lwvmw.ko" ] || fail "no ppn_lwvmw.ko: run 'nand-volume build' first"
     lx "cat > /tmp/ppn_lwvmw.ko" < "$S/mods/ppn_lwvmw.ko" || fail "upload ppn_lwvmw.ko"
     lx "cat > /tmp/lwvm-from.bin" < "$S/from.bin" && lx "cat > /tmp/lwvm-plan.bin" < "$S/plan.bin" || fail upload
-    lx 'dmesg -c >/dev/null; insmod /tmp/ppn_lwvmw.ko from=/tmp/lwvm-from.bin to=/tmp/lwvm-plan.bin dry_run=1; r=$(cat /sys/module/ppn_lwvmw/parameters/result); rmmod ppn_lwvmw; dmesg | grep lwvmw | sed "s/^\[[ 0-9.]*\] //"; exit $r' </dev/null \
+    run_header_writer check \
         | sed 's/^/    /'
     [ "${PIPESTATUS[0]}" = 0 ] || fail "the checks before writing failed (above): nothing was written"
     ask "write this header (backup, then primary) and commit?" || fail "stopped: nothing written"
-    lx 'dmesg -c >/dev/null; insmod /tmp/ppn_lwvmw.ko from=/tmp/lwvm-from.bin to=/tmp/lwvm-plan.bin; r=$(cat /sys/module/ppn_lwvmw/parameters/result); rmmod ppn_lwvmw; dmesg | grep lwvmw | sed "s/^\[[ 0-9.]*\] //"; exit $r' </dev/null \
+    run_header_writer write \
         | tee "$S/write-$(date +%Y%m%d-%H%M%S).log" | sed 's/^/    /'
     [ "${PIPESTATUS[0]}" = 0 ] || fail "the header write failed (above).  Do NOT boot iOS; run this again from Linux."
     st_set header_written "$(sha1 "$S/plan.bin")"
