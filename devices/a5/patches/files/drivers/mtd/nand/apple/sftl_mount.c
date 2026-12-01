@@ -44,6 +44,20 @@ int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
 		g->vfl_b = 1063;
 		g->tree_min = 32;
 		g->sig_word12 = 16;
+	} else if (blocks == 1056 && mlc_pages == 256 && slc_pages == 128) {
+		/*
+		 * 040471P_SNDSK_19, read off iOS 8.4.1's own media (#58,
+		 * 2026-11-27, a targeted read-only capture, not a full dump):
+		 * VFL blocks 1054/1055, a header of 1047 SBs, iOS's context of
+		 * 40 LBAs (sections 4, 4, 4, 8, 4, then a 16-LBA tree), signature
+		 * word 12 = 16.  Read-only: apple_ppn does not write this package.
+		 */
+		g->name = "040471P_SNDSK_19 1056x256";
+		g->num_sb = 1047;
+		g->vfl_a = 1054;
+		g->vfl_b = 1055;
+		g->tree_min = 16;
+		g->sig_word12 = 16;
 	} else if (blocks == 2088 && mlc_pages == 128 && slc_pages == 64) {
 		g->name = "030800P 2088x128";
 		g->num_sb = 2079;

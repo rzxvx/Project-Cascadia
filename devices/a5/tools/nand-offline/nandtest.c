@@ -773,7 +773,8 @@ static int vfl_with_count(struct device *d, int a, int b)
  * Units of one package differ in their superblock count (the VFL header's
  * u16 at 12 and 14), and iOS sizes its context sections by it.  The layouts
  * checked here are the ones read off iOS's own media: 040471P with 1047 SBs
- * (sections 4, 4, 4, 8, 4) and 030800P with 2079 (4, 4, 8, 12, 4).
+ * (sections 4, 4, 4, 8, 4, then a 16-LBA tree) and 030800P with 2079
+ * (4, 4, 8, 12, 4).
  */
 static void vfl_count_tests(struct device *d)
 {
@@ -794,6 +795,12 @@ static void vfl_count_tests(struct device *d)
 	assert(!sftl_geo_select(2088, 128, 64));
 	CHECK(SFTL_CTX_TREE_VBA == 32 && !sftl_geo_set_num_sb(2070) && SFTL_CTX_TREE_VBA == 32,
 	      "030800P: fixed context of 32 LBAs for 2079 and 2070 SBs");
+	assert(!sftl_geo_select(1056, 256, 128));
+	CHECK(SFTL_NUM_SB == 1047 && SFTL_CTX_TREE_VBA == 24 && SFTL_TREE_LBAS == 16 &&
+	      SFTL_CTX_LBAS == 40 && sftl_geo.vfl_a == 1054 && sftl_geo.vfl_b == 1055,
+	      "040471P: 1047 SBs, context of 24 + 16 LBAs, VFL blocks 1054/1055 (as on #58's media)");
+	CHECK(sftl_geo_set_num_sb(1055) == -EINVAL && SFTL_NUM_SB == 1047,
+	      "040471P: 1055 SBs refused (its VFL blocks are 1054, 1055)");
 	sftl_geo = saved;
 
 	ret = vfl_with_count(d, n, n);
