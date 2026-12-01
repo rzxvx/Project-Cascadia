@@ -184,6 +184,7 @@ struct apple_ppn {
 	struct device *dev;
 	struct ppn_bus bus[NBUS];
 	struct mutex lock;
+	u8 slc_bit;
 	bool gone;
 };
 
@@ -498,9 +499,10 @@ static int tx_page(const struct ppn_bus *b, const u8 *data, const u8 *meta)
 }
 #endif
 
-static u32 make_row(unsigned int cau, unsigned int block, unsigned int page, bool slc)
+static u32 make_row(const struct apple_ppn *p, unsigned int cau,
+		    unsigned int block, unsigned int page, bool slc)
 {
-	return page | block << 8 | cau << 19 | (slc ? BIT(23) : 0);
+	return page | block << 8 | cau << 19 | (slc ? BIT(p->slc_bit) : 0);
 }
 
 static int nand_reset(const struct ppn_bus *b)
@@ -636,15 +638,24 @@ static int read_params(const struct ppn_bus *b, u8 *buf)
 
 static int check_params(struct apple_ppn *p, const u8 *buf)
 {
+	u32 cau_bits = get_unaligned_le32(buf + 0x14);
+	u32 block_bits = get_unaligned_le32(buf + 0x1c);
+	u32 page_bits = get_unaligned_le32(buf + 0x28);
+	u32 bpc_bits = get_unaligned_le32(buf + 0x2c);
+
 	if (memcmp(buf, "PPN Device Info", 15) ||
 	    get_unaligned_le32(buf + 0x10) != NCAU ||
+	    cau_bits < 1 || cau_bits > 4 ||
 	    get_unaligned_le32(buf + 0x18) != SFTL_BLOCKS ||
+	    block_bits != 11 ||
 	    get_unaligned_le32(buf + 0x20) != SFTL_MLC_PAGES ||
 	    get_unaligned_le32(buf + 0x24) != SFTL_SLC_PAGES ||
+	    page_bits != 8 || bpc_bits != 1 ||
 	    get_unaligned_le32(buf + 0x34) != SFTL_PAGE_SIZE + SFTL_META_PAGE) {
 		dev_err(p->dev, "unexpected device parameters: %*ph\n", 64, buf);
 		return -ENODEV;
 	}
+	p->slc_bit = page_bits + block_bits + cau_bits;
 	return 0;
 }
 
@@ -714,11 +725,13 @@ static int ppn_bringup(struct apple_ppn *p)
 	ret = get_feature(&p->bus[0], FEAT_FIRMWARE, fw, sizeof(fw));
 	if (ret)
 		goto out;
-	if (memcmp(fw, "040472P_HYNIX_B_", 16)) {
+	if (memcmp(fw, "040472P_HYNIX_B_", 16) &&
+	    memcmp(fw, "080100P\0\0\0\0\0\0\0\0\0", 16)) {
 		dev_err(p->dev, "firmware %*ph not tested, refusing\n", 16, fw);
 		ret = -ENODEV;
 		goto out;
 	}
+	dev_info(p->dev, "PPN firmware \"%.16s\" (slc_bit %u)\n", fw, p->slc_bit);
 
 	/* The bad-block tables are not used, but are always read here. */
 	for (n = 0; n < NBUS; n++) {
@@ -745,7 +758,7 @@ static int read_page_once(struct apple_ppn *p, unsigned int bank, unsigned int b
 	bus_soft_reset(b);
 	ce_select(b);
 	clear_events(b);
-	ret = cmd_read_full(b, make_row(bank >> 1, block, page, slc));
+	ret = cmd_read_full(b, make_row(p, bank >> 1, block, page, slc));
 	if (!ret)
 		ret = op_status(b, &st);
 	if (ret)
@@ -833,7 +846,7 @@ int apple_ppn_erase(struct apple_ppn *p, unsigned int bank, unsigned int block)
 	ce_select(b);
 	clear_events(b);
 	ret = cmd_addr_cmd(b, OP_ERASE, OP_ERASE_CONFIRM,
-			   make_row(bank >> 1, block, 0, false), ROW_ADDR_BYTES);
+			   make_row(p, bank >> 1, block, 0, false), ROW_ADDR_BYTES);
 	if (!ret)
 		ret = cmd_only(b, OP_STATUS_WAIT);
 	if (!ret)
@@ -855,14 +868,15 @@ out:
 EXPORT_SYMBOL_GPL(apple_ppn_erase);
 
 /* Issue a program on the bus up to its confirm, then arm the status poll. */
-static int program_start(const struct ppn_bus *b, const struct sftl_prog *pg)
+static int program_start(const struct apple_ppn *p, const struct ppn_bus *b,
+			 const struct sftl_prog *pg)
 {
 	int ret;
 
 	bus_soft_reset(b);
 	ce_select(b);
 	clear_events(b);
-	ret = cmd_addr(b, OP_PROGRAM, make_row(pg->bank >> 1, pg->block, pg->page, pg->slc),
+	ret = cmd_addr(b, OP_PROGRAM, make_row(p, pg->bank >> 1, pg->block, pg->page, pg->slc),
 		       ROW_ADDR_BYTES);
 	if (ret)
 		return ret;
@@ -953,7 +967,7 @@ int apple_ppn_program(struct apple_ppn *p, const struct sftl_prog *pages, unsign
 				}
 				if (ret)
 					break;
-				ret = program_start(b, &pages[k]);
+				ret = program_start(p, b, &pages[k]);
 				if (ret) {
 					dev_err(p->dev, "program start bus %u: %d\n", i, ret);
 					break;

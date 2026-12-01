@@ -227,6 +227,7 @@ struct sftl {
 
 	/* VFL */
 	u16 *usage[SFTL_BANKS];
+	u32 num_sb;
 	u32 reported_lbas;
 	u32 vfl_block;
 	u32 vfl_log_pages;
@@ -365,7 +366,7 @@ static inline bool sftl_locate(const struct sftl *fs, u32 vba, u32 *bank,
 	const struct sftl_sb_shape *sh;
 	u32 row;
 
-	if (sb >= SFTL_NUM_SB)
+	if (sb >= fs->num_sb)
 		return false;
 	sh = &fs->shape[sb];
 	if (!sh->width || o >= (u32)sh->width * 1024)
