@@ -80,16 +80,15 @@ IPSW (or Apple's CDN) on your machine.
 ## Roadmap
 
 - **iPad mini 1 (A5)** — phases 1 to 3 done: Linux on the iPad's own NAND
-  beside iOS, booted from an iOS app. Next: a write cache for the NAND, USB
-  host mode, the headphone jack.
+  beside iOS, booted from an iOS app. Next: a write cache for the NAND
   [devices/a5/README.md](devices/a5/README.md#roadmap)
 - **iPad 2 (A5)** — experimental, the A5 tree's second board: phases 1 and
   2 done, phase 3 but for the NAND as Linux's storage -- headphones, the
   built-in and a headset's microphone and both cameras included.
   [devices/a5/docs/k93-bringup.md](devices/a5/docs/k93-bringup.md)
 - **iPad 7 (A10)** — bring-up started 2026-11-22: Linux over USB with the
-  NVMe, touch, Alpine on its own partition, labwc, Wi-Fi and Bluetooth up
-  on an iPad7,11; next the GPU.
+  NVMe, touch, Alpine on its own partition, Wi-Fi & Bluetooth, labwc and GPU up
+  on an iPad7,11; Sound and more next
   [devices/a10/README.md](devices/a10/README.md#plan)
 - **iPhone XR (A12)** — contributed (#31), experimental: tethered Linux with
   framebuffer/touch, USB, Wi-Fi, Bluetooth and Debian/XFCE over NFS as its
