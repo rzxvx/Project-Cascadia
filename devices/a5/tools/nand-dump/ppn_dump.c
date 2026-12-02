@@ -25,7 +25,7 @@
 #define DATA_PAGE	16384u
 #define META_PAGE	64u
 /* the package's geometry, read from apple_ppn at load */
-static unsigned int PAGES = 256, SLC_PAGES = 128, BLOCKS = 1064;
+static unsigned int CAUS = 2, PAGES = 256, SLC_PAGES = 128, BLOCKS = 1064;
 static unsigned int r_pages = 256;	/* pages per block of the region: MLC, or SLC rows */
 static bool r_slc;
 #define ST_FAILED_READ	0xee	/* status byte written when the read itself failed */
@@ -111,7 +111,7 @@ static ssize_t dump_write(struct file *f, const char __user *buf, size_t len, lo
 	if (copy_from_user(tmp, buf, len))
 		return -EFAULT;
 	tmp[len] = 0;
-	if (sscanf(tmp, "%u %u %u %u %u", &b, &c, &first, &n, &slc) < 4 || slc > 1 || b > 1 || c > 1 ||
+	if (sscanf(tmp, "%u %u %u %u %u", &b, &c, &first, &n, &slc) < 4 || slc > 1 || b > 1 || c >= CAUS ||
 	    !n || first >= BLOCKS || n > BLOCKS - first)
 		return -EINVAL;
 	mutex_lock(&dump_lock);
@@ -177,11 +177,12 @@ static int __init dump_init(void)
 		struct apple_ppn_geo geo;
 
 		apple_ppn_geometry(ppn, &geo);
+		CAUS = geo.caus;
 		PAGES = geo.mlc_pages;
 		SLC_PAGES = geo.slc_pages;
 		BLOCKS = geo.blocks;
-		pr_info("ppndump: package %s, %u blocks x %u pages per CAU\n",
-			geo.firmware, BLOCKS, PAGES);
+		pr_info("ppndump: package %s, %u CAUs/CE x %u blocks x %u pages\n",
+			geo.firmware, CAUS, BLOCKS, PAGES);
 	}
 	raw = kmalloc(RAW_PAGE, GFP_KERNEL);
 	data = kmalloc(DATA_PAGE, GFP_KERNEL);

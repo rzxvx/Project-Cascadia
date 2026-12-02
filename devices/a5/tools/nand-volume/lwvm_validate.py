@@ -49,7 +49,12 @@ def props(media_size,blk=4096):
     u.mem_write(PROP,bytes(64))
     r=call(INIT,PROP,media_size&0xffffffff,media_size>>32,blk)
     return r,struct.unpack('<9I',u.mem_read(PROP,36))
-def check(hdr,media_size=16000000000,fixcrc=True):
+def check(hdr,media_size=None,fixcrc=True):
+    if media_size is None:
+        if len(hdr)>=0x28 and hdr[:4]==b'\x6a\x90\x88\xcf':
+            media_size=struct.unpack_from('<Q',hdr,0x20)[0]
+        else:
+            media_size=16000000000
     h=bytearray(hdr)
     if fixcrc:
         struct.pack_into('<I',h,0x2c,0); struct.pack_into('<I',h,0x2c,zlib.crc32(h)&0xffffffff)

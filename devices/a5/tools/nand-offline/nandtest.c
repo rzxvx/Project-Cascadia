@@ -67,10 +67,10 @@ struct device {
 	unsigned int nseg[2][2];
 	struct dump_seg slc[2][2][MAX_SEGS];	/* SLC-row files (dir/slc), if any */
 	unsigned int nslc[2][2];
-	struct block_overlay *ov[SFTL_BANKS][SFTL_MAX_BLOCKS];
+	struct block_overlay *ov[SFTL_MAX_BANKS][SFTL_MAX_BLOCKS];
 	unsigned long reads, progs, erases, pages_gapped;
 	bool writes_enabled;
-	const u16 *usage[SFTL_BANKS];	/* for the write gate */
+	const u16 *usage[SFTL_MAX_BANKS];	/* for the write gate */
 
 	/* Fault injection (--faults): -1 = off. */
 	long fail_prog_nth;		/* the Nth page program from now fails */
@@ -1364,7 +1364,7 @@ int main(int argc, char **argv)
 			assert(!sftl_init(w, &dev_ops, d) && !sftl_mount(w));
 			/* the device keeps its own copy: w is freed before recover_run erases */
 			for (i = 0; i < SFTL_BANKS; i++) {
-				static u16 own[SFTL_BANKS][4096];
+				static u16 own[SFTL_MAX_BANKS][4096];
 
 				memcpy(own[i], w->usage[i], SFTL_BLOCKS * sizeof(u16));
 				d->usage[i] = own[i];
@@ -1547,7 +1547,7 @@ int main(int argc, char **argv)
 		CHECK(fs->vfl_log_pages == 59, "%u log pages (want 59)", fs->vfl_log_pages);
 	CHECK(fs->reported_lbas == 3906250, "reported LBAs %u", fs->reported_lbas);
 	if (reference) {
-		static const u32 want[SFTL_BANKS] = { 1053, 1053, 1051, 1054 };
+		static const u32 want[4] = { 1053, 1053, 1051, 1054 };
 		u32 b, n;
 
 		for (b = 0; b < SFTL_BANKS; b++) {

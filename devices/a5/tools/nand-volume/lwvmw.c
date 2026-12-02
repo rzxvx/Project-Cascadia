@@ -6,8 +6,8 @@
  *  1. mount; both header copies must equal the header the plan was made from,
  *     or (an earlier run stopped half way) the backup already holds the plan;
  *     the plan must parse as a valid LwVM header here too;
- *  2. write LBA 4095 (backup), read back; write LBA 0 (primary), read back;
- *     LBAs 1-3 and 4092-4094 unchanged;
+ *  2. write backup LBA (chunk_lbas - 1), read back; write LBA 0 (primary), read back;
+ *     LBAs 1-3 and (backup - 3)..(backup - 1) unchanged;
  *  3. commit (close the frontier, write a context), so iOS never boots on an
  *     open Linux frontier;
  *  4. fresh mount: both copies equal the plan, nothing to replay, and the
@@ -20,9 +20,6 @@
 #include "lwvmw.h"
 
 #define LBA_PRIMARY	0u
-#define LBA_BACKUP	4095u
-
-static const u32 neighbours[] = { 1, 2, 3, 4092, 4093, 4094 };
 
 static u64 fnv(const u8 *p, u32 n)
 {
@@ -73,11 +70,11 @@ static void print_layout(const char *what, const struct sftl_lwvm *lv)
 			  lv->part[i].name, lv->part[i].nlbas, lv->part[i].nchunks);
 }
 
-static int read_both(struct sftl *fs, u8 *p, u8 *b)
+static int read_both(struct sftl *fs, u32 backup_lba, u8 *p, u8 *b)
 {
 	int ret = sftl_read_lba(fs, LBA_PRIMARY, p, NULL);
 
-	return ret ? ret : sftl_read_lba(fs, LBA_BACKUP, b, NULL);
+	return ret ? ret : sftl_read_lba(fs, backup_lba, b, NULL);
 }
 
 static int write_one(struct sftl *fs, u32 lba, const u8 *src, u8 *buf)
@@ -102,7 +99,10 @@ int lwvmw_run(const struct lwvmw_args *a)
 	struct sftl_lwvm *lv = sftl_alloc(sizeof(*lv));
 	u8 *p = sftl_alloc(SFTL_LBA_SIZE), *b = sftl_alloc(SFTL_LBA_SIZE);
 	u8 m16[SFTL_META_LBA];
+	u32 neighbours[6];
 	u64 near[6];
+	u64 to_media_size;
+	u32 to_chunk_lbas, backup_lba;
 	struct sftl *fs = NULL;
 	bool need_backup, need_primary;
 	u32 i;
@@ -119,12 +119,27 @@ int lwvmw_run(const struct lwvmw_args *a)
 		sftl_err("lwvmw: the planned header does not parse (%d)", ret);
 		goto out;
 	}
+	to_media_size = lv->media_size;
+	to_chunk_lbas = lv->chunk_lbas;
 	print_layout("plan", lv);
 	ret = sftl_lwvm_parse(a->from, NULL, lv);
 	if (ret) {
 		sftl_err("lwvmw: the header planned from does not parse (%d)", ret);
 		goto out;
 	}
+	if (lv->media_size != to_media_size || lv->chunk_lbas != to_chunk_lbas ||
+	    lv->chunk_lbas < 8) {
+		sftl_err("lwvmw: media size or chunk geometry differs between headers");
+		ret = -EINVAL;
+		goto out;
+	}
+	backup_lba = lv->chunk_lbas - 1;
+	neighbours[0] = 1;
+	neighbours[1] = 2;
+	neighbours[2] = 3;
+	neighbours[3] = backup_lba - 3;
+	neighbours[4] = backup_lba - 2;
+	neighbours[5] = backup_lba - 1;
 	fs = w_mount(a);
 	if (!fs) {
 		ret = -EIO;
@@ -133,7 +148,7 @@ int lwvmw_run(const struct lwvmw_args *a)
 	sftl_info("lwvmw: context sb %u, %u replayed", fs->ctx_sb, fs->replay_applied);
 	ret = sftl_read_lba(fs, LBA_PRIMARY, p, m16);
 	if (!ret)
-		ret = sftl_read_lba(fs, LBA_BACKUP, b, NULL);
+		ret = sftl_read_lba(fs, backup_lba, b, NULL);
 	if (ret)
 		goto out;
 	sftl_info("lwvmw: LBA 0 metadata type %02x user %08x", m16[0], sftl_get32(m16 + 12));
@@ -167,7 +182,7 @@ int lwvmw_run(const struct lwvmw_args *a)
 	if (ret)
 		goto out;
 	if (need_backup) {
-		ret = write_one(fs, LBA_BACKUP, a->to, p);
+		ret = write_one(fs, backup_lba, a->to, p);
 		if (ret)
 			goto out;
 	}
@@ -203,7 +218,7 @@ int lwvmw_run(const struct lwvmw_args *a)
 		ret = -EIO;
 		goto out;
 	}
-	ret = read_both(fs, p, b);
+	ret = read_both(fs, backup_lba, p, b);
 	if (ret)
 		goto out;
 	if (memcmp(p, a->to, SFTL_LBA_SIZE) || memcmp(b, a->to, SFTL_LBA_SIZE) ||

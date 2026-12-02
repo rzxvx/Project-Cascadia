@@ -10,13 +10,14 @@ struct sftl_prog;
 
 /* The package's geometry, from its device parameters. */
 struct apple_ppn_geo {
+	unsigned int caus;		/* CAUs per CE (banks = 2 * caus) */
 	unsigned int blocks;		/* per CAU */
 	unsigned int mlc_pages;		/* per block */
 	unsigned int slc_pages;
 	unsigned int page_bits, block_bits, cau_bits;	/* row address fields */
 	char firmware[17];		/* feature 0x9080, NUL-terminated */
 	bool reference;			/* the 040472P_HYNIX_B_ 1064 x 256 package */
-	bool supported;			/* may be written: the reference, or 030800P 2088 x 128 */
+	bool supported;			/* may be written: reference, or 2/8-CAU 030800P */
 };
 
 /* Grab the single bound controller, or NULL if none is bound. */
