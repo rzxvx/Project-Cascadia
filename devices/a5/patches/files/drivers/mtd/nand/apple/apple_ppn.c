@@ -677,8 +677,12 @@ static int check_params(struct apple_ppn *p, const u8 *buf)
 		dev_err(p->dev, "device parameters out of range: %*ph\n", 64, buf);
 		return -ENODEV;
 	}
-	g->reference = g->blocks == SFTL_BLOCKS && g->mlc_pages == SFTL_MLC_PAGES &&
-		       g->slc_pages == SFTL_SLC_PAGES && g->page_bits == 8 &&
+	/*
+	 * Literal values: SFTL_BLOCKS and friends read sftl_geo, which apple_ftl
+	 * fills only when it mounts, after this probe (#69).
+	 */
+	g->reference = g->blocks == 1064 && g->mlc_pages == 256 &&
+		       g->slc_pages == 128 && g->page_bits == 8 &&
 		       g->block_bits == 11 && g->cau_bits == 4;
 	if (!g->reference)
 		dev_info(p->dev, "package geometry %u blocks x %u pages (SLC %u), row bits page %u block %u cau %u: not the reference package\n",
