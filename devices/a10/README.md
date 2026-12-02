@@ -207,8 +207,7 @@ iPad's serials and calibration: they stay in `build/`, out of git.
    log also on the DCSD UART, 115200)
 3. ~~Alpine in RAM, internet over USB~~ ✓, ~~Alpine on its own NVMe partition~~ ✓,
    ~~labwc (Wayland) drawn by the CPU, as on the iPad mini 1~~ ✓, ~~Wi-Fi and
-   Bluetooth~~ 
-   ~~touch, the on-screen keyboard, Wi-Fi, Bluetooth~~  ✓
+   Bluetooth, touch and on-screen keyboard~~  ✓
 4. What the kernel source does not have yet: speakers, auto-rotation
    (accelerometer), J171 (Wi-Fi model) checks where only J172 was tested.
 5. The GPU (PowerVR-derived, Apple firmware on an RTKit coprocessor):
