@@ -42,7 +42,9 @@ release_ttygs0() {
 }
 
 acm_console() {
-    # stage 2's respawn loop gives up after 500 tries: start it again if so
+    # stage 2's respawn loop gives up after 500 tries: start it again if so.
+    # Only where stage 2 wrote /run/rescue/acm: it does not on a root whose
+    # console is off (p105.acm_console, /etc/cascadia/acm-console).
     for p in /proc/[0-9]*; do
         tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -q '/run/rescue/acm' && return 0
     done
