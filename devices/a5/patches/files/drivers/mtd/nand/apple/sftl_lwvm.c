@@ -4,8 +4,6 @@
 #include "sftl_port.h"
 
 #define LWVM_MAGIC_0	0xcf88906au
-#define CHUNK_LBAS	4096u
-#define CHUNK_BYTES	(CHUNK_LBAS * 4096ull)
 #define ENTRY_OFF	0x200
 #define MAP_OFF		0x800
 #define MAP_HEADER	0xf000
@@ -57,9 +55,19 @@ static void utf16_to_ascii(const u8 *in, char *out, unsigned int n)
 	out[i] = 0;
 }
 
+u32 sftl_lwvm_chunk_lbas(u64 media_size)
+{
+	u64 chunk = SFTL_LBA_SIZE;
+
+	while (chunk * SFTL_LWVM_CHUNKS < media_size)
+		chunk <<= 1;
+	return (u32)(chunk / SFTL_LBA_SIZE);
+}
+
 int sftl_lwvm_parse(const u8 *hdr, const u8 *backup, struct sftl_lwvm *out)
 {
-	u32 i, j;
+	u32 i, j, chunk_lbas;
+	u64 chunk_bytes;
 
 	if (sftl_get32(hdr) != LWVM_MAGIC_0)
 		return -EINVAL;
@@ -69,6 +77,9 @@ int sftl_lwvm_parse(const u8 *hdr, const u8 *backup, struct sftl_lwvm *out)
 		return -EINVAL;
 	memset(out, 0, sizeof(*out));
 	out->media_size = sftl_get64(hdr + 0x20);
+	chunk_lbas = sftl_lwvm_chunk_lbas(out->media_size);
+	chunk_bytes = (u64)chunk_lbas * SFTL_LBA_SIZE;
+	out->chunk_lbas = chunk_lbas;
 	out->nparts = sftl_get32(hdr + 0x28);
 	if (out->nparts > SFTL_MAX_PARTS)
 		return -EINVAL;
@@ -83,6 +94,7 @@ int sftl_lwvm_parse(const u8 *hdr, const u8 *backup, struct sftl_lwvm *out)
 		if (p->end <= p->start || p->end > out->media_size)
 			return -EINVAL;
 		p->nlbas = (u32)((p->end - p->start) / SFTL_LBA_SIZE);
+		p->chunk_lbas = chunk_lbas;
 		for (j = 0; j < SFTL_LWVM_CHUNKS; j++)
 			p->chunk[j] = 0xffff;
 	}
@@ -102,12 +114,12 @@ int sftl_lwvm_parse(const u8 *hdr, const u8 *backup, struct sftl_lwvm *out)
 	}
 	for (i = 0; i < out->nparts; i++) {
 		struct sftl_part *p = &out->part[i];
-		u64 chunks = (p->end - p->start + CHUNK_BYTES - 1);
+		u64 chunks = (p->end - p->start + chunk_bytes - 1);
 
 #ifdef __KERNEL__
-		do_div(chunks, CHUNK_BYTES);
+		do_div(chunks, chunk_bytes);
 #else
-		chunks /= CHUNK_BYTES;
+		chunks /= chunk_bytes;
 #endif
 		if (chunks != p->nchunks)
 			return -EINVAL;
@@ -121,6 +133,8 @@ int sftl_lwvm_parse(const u8 *hdr, const u8 *backup, struct sftl_lwvm *out)
 int sftl_lwvm_load(struct sftl *fs, struct sftl_lwvm *out)
 {
 	u8 *a, *b;
+	u64 media_size;
+	u32 backup_lba;
 	int ret;
 
 	a = sftl_alloc(SFTL_LBA_SIZE * 2);
@@ -128,8 +142,13 @@ int sftl_lwvm_load(struct sftl *fs, struct sftl_lwvm *out)
 		return -ENOMEM;
 	b = a + SFTL_LBA_SIZE;
 	ret = sftl_read_lba(fs, 0, a, NULL);
-	if (!ret)
-		ret = sftl_read_lba(fs, 4095, b, NULL);
+	if (!ret && sftl_get32(a) != LWVM_MAGIC_0)
+		ret = -EINVAL;
+	if (!ret) {
+		media_size = sftl_get64(a + 0x20);
+		backup_lba = sftl_lwvm_chunk_lbas(media_size) - 1;
+		ret = sftl_read_lba(fs, backup_lba, b, NULL);
+	}
 	if (!ret)
 		ret = sftl_lwvm_parse(a, b, out);
 	sftl_free(a);
@@ -139,7 +158,8 @@ int sftl_lwvm_load(struct sftl *fs, struct sftl_lwvm *out)
 /* Partition-relative LBA to FTL LBA, through the chunk map. */
 int sftl_part_lba(const struct sftl_part *p, u32 rel_lba, u32 *lba)
 {
-	u32 chunk = rel_lba / CHUNK_LBAS;
+	u32 chunk_lbas = p->chunk_lbas ? p->chunk_lbas : 4096u;
+	u32 chunk = rel_lba / chunk_lbas;
 	u32 pc;
 
 	if (rel_lba >= p->nlbas || chunk >= p->nchunks)
@@ -147,6 +167,6 @@ int sftl_part_lba(const struct sftl_part *p, u32 rel_lba, u32 *lba)
 	pc = p->chunk[chunk];
 	if (pc == 0xffff)
 		return -EIO;
-	*lba = pc * CHUNK_LBAS + rel_lba % CHUNK_LBAS;
+	*lba = pc * chunk_lbas + rel_lba % chunk_lbas;
 	return 0;
 }

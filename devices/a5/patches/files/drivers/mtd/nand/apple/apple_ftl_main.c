@@ -378,9 +378,10 @@ static int ftl_do_mount(void)
 		struct apple_ppn_geo geo;
 
 		apple_ppn_geometry(ppn, &geo);
-		if (sftl_geo_select(geo.blocks, geo.mlc_pages, geo.slc_pages)) {
-			pr_err("apple_ftl: no FTL profile for a package of %u blocks x %u pages: not mounting\n",
-			       geo.blocks, geo.mlc_pages);
+		if (sftl_geo_select_banks(geo.caus * 2, geo.blocks,
+					  geo.mlc_pages, geo.slc_pages)) {
+			pr_err("apple_ftl: no FTL profile for a package of %u banks x %u blocks x %u pages: not mounting\n",
+			       geo.caus * 2, geo.blocks, geo.mlc_pages);
 			apple_ppn_put(ppn);
 			return -ENODEV;
 		}

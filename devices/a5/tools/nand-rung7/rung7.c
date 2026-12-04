@@ -26,7 +26,7 @@ struct r7_watch {
 	void *hw;
 	bool armed;
 	u8 erase_ok[(SFTL_MAX_SB + 7) / 8];
-	u8 erased[SFTL_BANKS][(SFTL_MAX_BLOCKS + 7) / 8];
+	u8 erased[SFTL_MAX_BANKS][(SFTL_MAX_BLOCKS + 7) / 8];
 	u32 erases, programs, refused;
 };
 

@@ -26,25 +26,35 @@ static u32 sec_lbas(u32 bytes)
 }
 
 /*
- * The profile of a known package, else -ENODEV.  The 030800P layout was read
- * off a dump of iOS 8.4.1's own media on that package (2026-11-21): VFL
+ * The profile of a known package, else -ENODEV.  The 030800P 4-bank layout was
+ * read off a dump of iOS 8.4.1's own media on that package (2026-11-21): VFL
  * header 2079 SBs and 3906250 LBAs, context blocks 2086/2087, iOS's context
  * of 48 LBAs (sections 4, 4, 8, 12, 4, then a 16-LBA tree), signature word
  * 12 = 18; 4000 random LBAs of its tree land on pages naming them.
+ *
+ * The 64 GB 030800P 16-bank layout (8 CAUs/CE) was read off iOS 8.4.1 media on
+ * 2026-12-01: VFL block 2087 across banks 0..3 (Set A) and 4..7 (Set B), header
+ * 2086 SBs and 15625000 reported LBAs, context of 96 LBAs (sections 4, 4, 8,
+ * 12, 4, then a 64-LBA tree), unmapped sentinel 0x1ffffff, signature word
+ * 12 = 18.  Read-only: apple_ppn does not write this package.
  */
-int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
+int sftl_geo_select_banks(u32 banks, u32 blocks, u32 mlc_pages, u32 slc_pages)
 {
 	struct sftl_geo *g = &sftl_geo;
 
 	memset(g, 0, sizeof(*g));
-	if (blocks == 1064 && mlc_pages == 256 && slc_pages == 128) {
+	if (banks == 4 && blocks == 1064 && mlc_pages == 256 && slc_pages == 128) {
 		g->name = "040472P_HYNIX_B_ 1064x256";
+		g->banks = 4;
 		g->num_sb = 1055;
 		g->vfl_a = 1062;
 		g->vfl_b = 1063;
+		g->vfl_b_bank_off = 0;
 		g->tree_min = 32;
+		g->unmapped = 0x7fffffu;
 		g->sig_word12 = 16;
-	} else if (blocks == 1056 && mlc_pages == 256 && slc_pages == 128) {
+		g->total_lbas = 3906266u;
+	} else if (banks == 4 && blocks == 1056 && mlc_pages == 256 && slc_pages == 128) {
 		/*
 		 * 040471P_SNDSK_19, read off iOS 8.4.1's own media (#58,
 		 * 2026-11-27, a targeted read-only capture, not a full dump):
@@ -53,29 +63,53 @@ int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
 		 * word 12 = 16.  Read-only: apple_ppn does not write this package.
 		 */
 		g->name = "040471P_SNDSK_19 1056x256";
+		g->banks = 4;
 		g->num_sb = 1047;
 		g->vfl_a = 1054;
 		g->vfl_b = 1055;
+		g->vfl_b_bank_off = 0;
 		g->tree_min = 16;
+		g->unmapped = 0x7fffffu;
 		g->sig_word12 = 16;
-	} else if (blocks == 2088 && mlc_pages == 128 && slc_pages == 64) {
+		g->total_lbas = 3906266u;
+	} else if (banks == 4 && blocks == 2088 && mlc_pages == 128 && slc_pages == 64) {
 		g->name = "030800P 2088x128";
+		g->banks = 4;
 		g->num_sb = 2079;
 		g->vfl_a = 2086;
 		g->vfl_b = 2087;
+		g->vfl_b_bank_off = 0;
 		g->tree_min = 16;
+		g->unmapped = 0x7fffffu;
 		g->sig_word12 = 18;
+		g->total_lbas = 3906266u;
+	} else if (banks == 16 && blocks == 2088 && mlc_pages == 128 && slc_pages == 64) {
+		g->name = "030800P 16x2088x128";
+		g->banks = 16;
+		g->num_sb = 2086;
+		g->vfl_a = 2087;
+		g->vfl_b = 2087;
+		g->vfl_b_bank_off = 4;
+		g->tree_min = 64;
+		g->unmapped = 0x1ffffffu;
+		g->sig_word12 = 18;
+		g->total_lbas = 15625016u;
 	} else {
 		return -ENODEV;
 	}
 	g->blocks = blocks;
 	g->mlc_pages = mlc_pages;
 	g->slc_pages = slc_pages;
-	g->lbas_per_sb = SFTL_BANKS * mlc_pages * SFTL_LBAS_PER_PAGE;
-	g->total_lbas = 3906266u;
-	if (g->blocks > SFTL_MAX_BLOCKS || g->mlc_pages > SFTL_MAX_PAGES)
+	g->lbas_per_sb = g->banks * mlc_pages * SFTL_LBAS_PER_PAGE;
+	if (g->banks > SFTL_MAX_BANKS || g->blocks > SFTL_MAX_BLOCKS ||
+	    g->mlc_pages > SFTL_MAX_PAGES)
 		return -EINVAL;
 	return sftl_geo_set_num_sb(g->num_sb);
+}
+
+int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
+{
+	return sftl_geo_select_banks(4, blocks, mlc_pages, slc_pages);
 }
 
 /*
@@ -178,25 +212,26 @@ static int read_page(struct sftl *fs, u32 bank, u32 block, u32 page, bool slc,
 	return fs->ops->read_page(fs->hw, bank, block, page, slc, data, meta, st);
 }
 
-/* The VFL log of one bank: position -> (block, page). */
+/* The VFL log of one redundant copy: position -> (bank, block, page). */
 struct vfl_entry {
 	bool present;
 	u16 section;
-	u8 block_b;
+	u8 bank;
+	u16 block;
 	u8 page;
 };
 
-static int vfl_scan_log(struct sftl *fs, u32 bank, struct vfl_entry *log,
+static int vfl_scan_log(struct sftl *fs, u32 copy, struct vfl_entry *log,
 			u32 *max_hdr, u32 *pages_b)
 {
 	int have_header = 0;
-	u32 k;
-	u32 blk;
+	u32 k, set_idx;
 
 	*max_hdr = 0;
 	*pages_b = 0;
-	for (blk = 0; blk < 2; blk++) {
-		u32 block = blk ? VFL_BLOCK_B : VFL_BLOCK_A;
+	for (set_idx = 0; set_idx < 2; set_idx++) {
+		u32 bank = copy + (set_idx ? sftl_geo.vfl_b_bank_off : 0);
+		u32 block = set_idx ? VFL_BLOCK_B : VFL_BLOCK_A;
 
 		for (k = 0; k < SFTL_SLC_PAGES; k++) {
 			u8 st;
@@ -216,30 +251,31 @@ static int vfl_scan_log(struct sftl *fs, u32 bank, struct vfl_entry *log,
 				return -EIO;
 			log[pos].present = true;
 			log[pos].section = (u16)section;
-			log[pos].block_b = (u8)blk;
+			log[pos].bank = (u8)bank;
+			log[pos].block = (u16)block;
 			log[pos].page = (u8)k;
 			if (section == VFL_HDR_SECTION &&
 			    (!have_header || pos > *max_hdr)) {
 				*max_hdr = pos;
 				have_header = 1;
 			}
-			if (blk)
+			if (set_idx)
 				*pages_b = k + 1;
 		}
 	}
 	return have_header ? 0 : -ENOENT;
 }
 
-static int vfl_read_tables(struct sftl *fs, u32 bank, struct vfl_entry *log,
+static int vfl_read_tables(struct sftl *fs, u32 copy, struct vfl_entry *log,
 			   u32 hdr_pos, u32 *num_sb)
 {
-	u32 positions[SFTL_BANKS];
+	u32 positions[SFTL_MAX_BANKS];
+	u16 set0_blk, set0_bnk, set1_blk, set1_bnk;
 	u32 n;
 	u8 st;
 	int ret;
 
-	ret = read_page(fs, bank,
-			log[hdr_pos].block_b ? VFL_BLOCK_B : VFL_BLOCK_A,
+	ret = read_page(fs, log[hdr_pos].bank, log[hdr_pos].block,
 			log[hdr_pos].page, true, fs->io_data, fs->io_meta, &st);
 	if (ret)
 		return ret;
@@ -252,24 +288,54 @@ static int vfl_read_tables(struct sftl *fs, u32 bank, struct vfl_entry *log,
 	    !*num_sb || *num_sb > SFTL_MAX_SB || *num_sb > VFL_BLOCK_A)
 		return -EIO;
 	fs->reported_lbas = sftl_get32(fs->io_data + 4);
+	set0_blk = sftl_get16(fs->io_data + 0x100 + 4 * copy);
+	set0_bnk = sftl_get16(fs->io_data + 0x102 + 4 * copy);
+	set1_blk = sftl_get16(fs->io_data + 0x110 + 4 * copy);
+	set1_bnk = sftl_get16(fs->io_data + 0x112 + 4 * copy);
 	for (n = 0; n < SFTL_BANKS; n++)
 		positions[n] = sftl_get32(fs->io_data + 0x200 + 32 * n);
 
 	for (n = 0; n < SFTL_BANKS; n++) {
-		u32 pos = positions[n];
+		u32 p = positions[n];
 		u32 b;
+		bool loaded = false;
 
-		if (pos >= VFL_MAX_LOG || !log[pos].present ||
-		    log[pos].section != n)
-			return -EIO;
-		ret = read_page(fs, bank,
-				log[pos].block_b ? VFL_BLOCK_B : VFL_BLOCK_A,
-				log[pos].page, true, fs->io_data, fs->io_meta,
-				&st);
-		if (ret)
-			return ret;
-		if (!status_ok(st))
-			return -EIO;
+		if (p & 0x8000u) {
+			u32 pg = p & 0x7fffu;
+
+			if (set1_bnk >= SFTL_BANKS || set1_blk >= SFTL_BLOCKS ||
+			    pg >= SFTL_SLC_PAGES)
+				return -EIO;
+			ret = read_page(fs, set1_bnk, set1_blk, pg, true,
+					fs->io_data, fs->io_meta, &st);
+			if (ret)
+				return ret;
+			if (!status_ok(st) || fs->io_meta[0] != SFTL_MT_VFL ||
+			    sftl_get16(fs->io_meta + 1) != n)
+				return -EIO;
+			loaded = true;
+		} else if (p < SFTL_SLC_PAGES &&
+			   set0_bnk < SFTL_BANKS && set0_blk < SFTL_BLOCKS) {
+			ret = read_page(fs, set0_bnk, set0_blk, p, true,
+					fs->io_data, fs->io_meta, &st);
+			if (ret)
+				return ret;
+			if (status_ok(st) && fs->io_meta[0] == SFTL_MT_VFL &&
+			    sftl_get16(fs->io_meta + 1) == n)
+				loaded = true;
+		}
+		if (!loaded) {
+			if (p >= VFL_MAX_LOG || !log[p].present ||
+			    log[p].section != n)
+				return -EIO;
+			ret = read_page(fs, log[p].bank, log[p].block,
+					log[p].page, true, fs->io_data,
+					fs->io_meta, &st);
+			if (ret)
+				return ret;
+			if (!status_ok(st))
+				return -EIO;
+		}
 		for (b = 0; b < SFTL_BLOCKS; b++)
 			fs->usage[n][b] = sftl_get16(fs->io_data + 2 * b);
 	}
@@ -279,20 +345,20 @@ static int vfl_read_tables(struct sftl *fs, u32 bank, struct vfl_entry *log,
 int sftl_load_vfl(struct sftl *fs)
 {
 	struct vfl_entry *log;
-	u32 bank, n, sb, num_sb = 0;
+	u32 copy, n, sb, num_sb = 0;
 	int ret = -ENOENT;
 
 	log = sftl_alloc(VFL_MAX_LOG * sizeof(*log));
 	if (!log)
 		return -ENOMEM;
-	for (bank = 0; bank < SFTL_BANKS; bank++) {
+	for (copy = 0; copy < 4; copy++) {
 		u32 hdr, pages_b;
 
 		memset(log, 0, VFL_MAX_LOG * sizeof(*log));
-		ret = vfl_scan_log(fs, bank, log, &hdr, &pages_b);
+		ret = vfl_scan_log(fs, copy, log, &hdr, &pages_b);
 		if (ret)
 			continue;
-		ret = vfl_read_tables(fs, bank, log, hdr, &num_sb);
+		ret = vfl_read_tables(fs, copy, log, hdr, &num_sb);
 		if (ret)
 			continue;
 		fs->vfl_block = pages_b ? VFL_BLOCK_B : VFL_BLOCK_A;
@@ -309,6 +375,10 @@ int sftl_load_vfl(struct sftl *fs)
 		if (ret)
 			return ret;
 	}
+	if (!fs->reported_lbas || fs->reported_lbas == 0xffffffffu ||
+	    (u64)fs->reported_lbas + 16 > (u64)SFTL_NUM_SB * SFTL_LBAS_PER_SB)
+		return -EIO;
+	sftl_geo.total_lbas = fs->reported_lbas + 16;
 
 	fs->sig_bank = SFTL_BANKS;
 	for (n = 0; n < SFTL_BANKS; n++) {

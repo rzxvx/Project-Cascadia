@@ -35,7 +35,6 @@ KERNEL="${KERNEL:-$ROOT/build/linux}"
 IMAGE="${IMAGE:-cascadia-build}"
 PY="${PYTHON_UNICORN:-python3}"
 LINUX_HOST="${LINUX_HOST:-root@10.55.0.2}"
-BOUND=15854493696
 HFS_MARGIN=262144        # blocks free after a shrink (1 GiB), spec 6.4 step 1
 mkdir -p "$S"
 REPO="$(cd "$ROOT/../.." && pwd)"
@@ -94,8 +93,19 @@ ios_up() {
 # Both header copies from iOS's whole-media device into $1; equal or stop.
 ios_read_header() {
     ios "dd if=/dev/rdisk0 bs=4096 count=1 2>/dev/null" </dev/null > "$1" || fail "reading LBA 0"
-    ios "dd if=/dev/rdisk0 bs=4096 skip=4095 count=1 2>/dev/null" </dev/null > "$1.backup" || fail "reading LBA 4095"
     [ "$(wc -c < "$1" | tr -d " ")" = 4096 ] || fail "LBA 0: $(wc -c < "$1" | tr -d " ") bytes"
+    local backup_lba
+    backup_lba=$(python3 - "$1" <<'PY'
+import struct, sys
+b = open(sys.argv[1], 'rb').read()
+m = struct.unpack_from('<Q', b, 0x20)[0]
+c = 4096
+while c * 1024 < m:
+    c <<= 1
+print((c // 4096) - 1)
+PY
+) || fail "computing backup LBA"
+    ios "dd if=/dev/rdisk0 bs=4096 skip=$backup_lba count=1 2>/dev/null" </dev/null > "$1.backup" || fail "reading LBA $backup_lba"
     cmp -s "$1" "$1.backup" || fail "the two LwVM header copies differ: a header write was interrupted.
     Boot the Linux image and run this again: it finishes or reports what is on the media."
     rm -f "$1.backup"

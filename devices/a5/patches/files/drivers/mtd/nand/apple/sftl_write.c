@@ -148,14 +148,19 @@ static u32 nb_for_entries(u32 entries)
 	return entries + 1 <= SFTL_PAGE_SIZE / 16 ? 4 : 8;
 }
 
-/* Would a page with up to 4 more entries still fit? */
+/* Would a page with up to 4 more entries still fit, including trailing PAD? */
 static bool frontier_has_room(const struct sftl_frontier *fr)
 {
+	u32 next_after = fr->next + SFTL_LBAS_PER_PAGE;
 	u32 ents = fr->nent + SFTL_LBAS_PER_PAGE;
+	u32 max_ents = 2 * SFTL_PAGE_SIZE / 16;
+	u32 rem, pad_ents;
 
-	if (ents + 1 > 2 * SFTL_PAGE_SIZE / 16)
+	if (next_after > fr->capacity - nb_for_entries(ents))
 		return false;
-	return fr->next + SFTL_LBAS_PER_PAGE <= fr->capacity - nb_for_entries(ents);
+	rem = fr->capacity > next_after + 8 ? fr->capacity - 8 - next_after : 0;
+	pad_ents = (rem + SFTL_PAD_RUN_MAX - 1) / SFTL_PAD_RUN_MAX;
+	return ents + pad_ents + 1 <= max_ents;
 }
 
 static void remap(struct sftl *fs, u32 lba, u32 vba)

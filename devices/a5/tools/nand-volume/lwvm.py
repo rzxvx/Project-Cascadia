@@ -38,8 +38,18 @@ class LwvmError(Exception):
     pass
 
 
-def ceil_chunks(n):
-    return (n + CHUNK - 1) // CHUNK
+def media_props(media_size):
+    chunk = BLOCK
+    while chunk * 1024 < media_size:
+        chunk <<= 1
+    nchunks = media_size // chunk
+    bound = LOW + (nchunks - 8) * chunk
+    backup_lba = (chunk // BLOCK) - 1
+    return chunk, nchunks, bound, backup_lba
+
+
+def ceil_chunks(n, chunk=CHUNK):
+    return (n + chunk - 1) // chunk
 
 
 class Part:
@@ -54,8 +64,8 @@ class Part:
         return (self.type + self.uuid + struct.pack('<QQQ', self.start, self.end, self.attr)
                 + name + bytes(72 - len(name)))
 
-    def chunks(self):
-        return ceil_chunks(self.end - self.start)
+    def chunks(self, chunk=CHUNK):
+        return ceil_chunks(self.end - self.start, chunk)
 
 
 class Header:
@@ -67,8 +77,11 @@ class Header:
             raise LwvmError('no LwVM magic')
         self.media_guid = raw[16:32]
         self.media_size, self.count, self.crc = struct.unpack_from('<QII', raw, 0x20)
-        if self.media_size != MEDIA:
-            raise LwvmError('media size %d, expected %d' % (self.media_size, MEDIA))
+        if self.media_size <= 0 or self.media_size % BLOCK:
+            raise LwvmError('invalid media size %d' % self.media_size)
+        self.chunk, self.nchunks, self.bound, self.backup_lba = media_props(self.media_size)
+        if self.nchunks <= 8 or self.nchunks > 1024:
+            raise LwvmError('unsupported chunk count %d for media size %d' % (self.nchunks, self.media_size))
         if self.count > 8:
             raise LwvmError('%d partitions' % self.count)
         self.parts = [Part(raw[ENTRIES + 128 * i:ENTRIES + 128 * (i + 1)]) for i in range(self.count)]
@@ -100,7 +113,7 @@ class Header:
         return out
 
     def free_chunks(self):
-        return [c for c in range(1, NCHUNKS) if self.map[c] == M_FREE]
+        return [c for c in range(1, self.nchunks) if self.map[c] == M_FREE]
 
 
 def check_shape(h):
@@ -110,7 +123,7 @@ def check_shape(h):
     for p, part in enumerate(h.parts):
         if part.type == bytes(16) or part.uuid == bytes(16):
             raise LwvmError('partition %d: zero type or identity' % p)
-        if part.start < LOW or part.end > BOUND or part.start >= part.end:
+        if part.start < LOW or part.end > h.bound or part.start >= part.end:
             raise LwvmError('partition %d: range %d..%d' % (p, part.start, part.end))
         if part.start % BLOCK or part.end % BLOCK:
             raise LwvmError('partition %d: not block aligned' % p)
@@ -119,16 +132,17 @@ def check_shape(h):
             if part.start < o.end and o.start < part.end:
                 raise LwvmError('partition %d overlaps %d' % (p, q))
         have = h.chunks_of(p)
-        if sorted(have) != list(range(part.chunks())):
+        npart_chunks = part.chunks(h.chunk)
+        if sorted(have) != list(range(npart_chunks)):
             raise LwvmError('partition %d: chunk indices do not cover 0..%d exactly'
-                            % (p, part.chunks() - 1))
+                            % (p, npart_chunks - 1))
     if h.map[0] != M_HEADER:
         raise LwvmError('chunk 0 not the header')
-    for c in range(1, NCHUNKS):
+    for c in range(1, h.nchunks):
         v = h.map[c]
         if v != M_FREE and (v >= 0xF000 or v >> 12 >= len(h.parts)):
             raise LwvmError('chunk %d: %#x' % (c, v))
-    for c in range(NCHUNKS, 1024):
+    for c in range(h.nchunks, 1024):
         if h.map[c] != M_PAST:
             raise LwvmError('chunk %d past the media is %#x' % (c, h.map[c]))
     uu = [p.uuid for p in h.parts]
@@ -136,18 +150,18 @@ def check_shape(h):
         raise LwvmError('two partitions share a unique GUID')
 
 
-def ios_check(raw, fixcrc=False):
+def ios_check(raw, fixcrc=False, media_size=None):
     """(CRC check, validator, log lines) from iOS's code, both results signed."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import lwvm_validate
-    c, v, msgs = lwvm_validate.check(raw, fixcrc=fixcrc)
+    c, v, msgs = lwvm_validate.check(raw, media_size=media_size, fixcrc=fixcrc)
     signed = lambda x: x - (1 << 32) if x >= 0x80000000 else x
     return signed(c), signed(v), msgs
 
 
 def check_ios(h, raw):
     """iOS's own CRC check and validator (spec 6.6)."""
-    c, v, msgs = ios_check(raw)
+    c, v, msgs = ios_check(raw, media_size=h.media_size)
     if c != 0 or v != 0:
         raise LwvmError('iOS refuses it: CRC check %d, validator %d %s' % (c, v, '; '.join(msgs)))
 
@@ -181,8 +195,8 @@ def plan_create(h, size, new_uuid=None):
             new_uuid = h.parts[LINUX].uuid
     else:
         raise LwvmError('unexpected partitions: %s' % ', '.join(p.name for p in h.parts))
-    if top > BOUND or top % BLOCK:
-        raise LwvmError('the volumes end at %d: past the bound (%d), or not on a block' % (top, BOUND))
+    if top > h.bound or top % BLOCK:
+        raise LwvmError('the volumes end at %d: past the bound (%d), or not on a block' % (top, h.bound))
     if size % BLOCK or size <= 0:
         raise LwvmError('size must be a positive multiple of %d' % BLOCK)
     data_end = top - size
@@ -193,8 +207,8 @@ def plan_create(h, size, new_uuid=None):
         raise LwvmError('Data would keep %d blocks, less than %d' % (n_blocks, MIN_HFS_BLOCKS))
 
     data_chunks = h.chunks_of(DATA)
-    n_new = ceil_chunks(data_end - data.start)
-    n_l = ceil_chunks(size)
+    n_new = ceil_chunks(data_end - data.start, h.chunk)
+    n_l = ceil_chunks(size, h.chunk)
     released = sorted(c for i, c in data_chunks.items() if i >= n_new)
     pool = released + h.free_chunks()
     need = n_l - len(old_linux)
@@ -247,12 +261,14 @@ def plan_remove(h, saved=None):
                 if have.get(i) != c:
                     raise LwvmError('%s index %d is on chunk %d now, %s in the saved header'
                                     % (s.parts[p].name, i, c, have.get(i)))
+        if s.media_size != h.media_size:
+            raise LwvmError('the saved header has another media size')
         if s.media_guid != h.media_guid:
             raise LwvmError('the saved header has another media GUID')
         return s, bytes(saved)
     top = h.parts[LINUX].end                    # where Data ended before Linux
-    n_now = data.chunks()
-    n_old = ceil_chunks(top - data.start)
+    n_now = data.chunks(h.chunk)
+    n_old = ceil_chunks(top - data.start, h.chunk)
     pool = sorted(h.chunks_of(LINUX).values()) + h.free_chunks()
     m = list(h.map)
     for c in h.chunks_of(LINUX).values():
@@ -272,11 +288,12 @@ def plan_remove(h, saved=None):
 
 
 def describe(h):
-    lines = ['media GUID %s, %d partitions, CRC %08x (%s)'
-             % (h.media_guid.hex(), len(h.parts), h.crc, 'ok' if h.crc_ok() else 'BAD')]
+    lines = ['media size %d (%d MiB chunks, backup LBA %d), GUID %s, %d partitions, CRC %08x (%s)'
+             % (h.media_size, h.chunk >> 20, h.backup_lba, h.media_guid.hex(), len(h.parts),
+                h.crc, 'ok' if h.crc_ok() else 'BAD')]
     for p, part in enumerate(h.parts):
         lines.append('  %d %-7s %12d .. %12d  %5d chunks  %8.2f GiB  attr %#x  uuid %s'
-                     % (p, part.name, part.start, part.end, part.chunks(),
+                     % (p, part.name, part.start, part.end, part.chunks(h.chunk),
                         (part.end - part.start) / (1 << 30), part.attr, part.uuid.hex()))
     lines.append('  free chunks: %s' % (h.free_chunks() or 'none'))
     return '\n'.join(lines)
