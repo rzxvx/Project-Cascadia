@@ -42,7 +42,13 @@ int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
 		g->num_sb = 1055;
 		g->vfl_a = 1062;
 		g->vfl_b = 1063;
-		g->tree_min = 32;
+		/*
+		 * iOS writes 32-LBA trees here once the disk is in use, but
+		 * 16-LBA ones on a freshly restored disk (#59: a 40-LBA context
+		 * in sb 188, then sb 344).  The writer keeps 32, which iOS reads.
+		 */
+		g->tree_min = 16;
+		g->tree_pad = 32;
 		g->sig_word12 = 16;
 	} else if (blocks == 1056 && mlc_pages == 256 && slc_pages == 128) {
 		/*
@@ -57,6 +63,7 @@ int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
 		g->vfl_a = 1054;
 		g->vfl_b = 1055;
 		g->tree_min = 16;
+		g->tree_pad = 16;
 		g->sig_word12 = 16;
 	} else if (blocks == 2088 && mlc_pages == 128 && slc_pages == 64) {
 		g->name = "030800P 2088x128";
@@ -64,6 +71,7 @@ int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
 		g->vfl_a = 2086;
 		g->vfl_b = 2087;
 		g->tree_min = 16;
+		g->tree_pad = 16;
 		g->sig_word12 = 18;
 	} else {
 		return -ENODEV;
@@ -529,11 +537,26 @@ static int context_try(struct sftl *fs, u32 sb)
 		}
 		fs->ctx_lbas = SFTL_CTX_TREE_VBA + t;
 	}
-	if (used > SFTL_TREE_LBAS)
+	if (used > SFTL_TREE_PAD)
 		sftl_warn("context sb %u: tree of %u LBAs, longer than the usual %u",
-			  sb, used, SFTL_TREE_LBAS);
-	if (cursor != fs->total_lbas)
+			  sb, used, SFTL_TREE_PAD);
+	if (cursor != fs->total_lbas) {
+		/*
+		 * A tree section shorter than this package's usual one (iOS's
+		 * fresh-disk context) is taken only when it maps every LBA;
+		 * otherwise the next older context is tried.
+		 */
+		if (fs->ctx_lbas - SFTL_CTX_TREE_VBA < SFTL_TREE_PAD) {
+			sftl_warn("context sb %u: a %u-LBA tree covers %u LBAs of %u",
+				  sb, fs->ctx_lbas - SFTL_CTX_TREE_VBA, cursor, fs->total_lbas);
+			ret = -EIO;
+			goto out;
+		}
 		sftl_info("context sb %u: tree covers %u LBAs of %u", sb, cursor, fs->total_lbas);
+	}
+	if (fs->ctx_lbas - SFTL_CTX_TREE_VBA < SFTL_TREE_PAD)
+		sftl_info("context sb %u: %u LBAs, tree section %u (short)", sb,
+			  fs->ctx_lbas, fs->ctx_lbas - SFTL_CTX_TREE_VBA);
 
 	fs->ctx_sb = sb;
 	fs->ctx_weave = base;

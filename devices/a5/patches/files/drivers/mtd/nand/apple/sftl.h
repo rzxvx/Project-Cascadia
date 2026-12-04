@@ -43,7 +43,8 @@ typedef uint64_t u64;
  *   040471P_SNDSK_19   1056 blocks x 256 pages, 1047 SBs of 4096 LBAs (read-only)
  *
  * Everything below follows from blocks, pages and the superblock count; the
- * tree minimum and one word of the signature block are as found on media.
+ * tree minimum and padding and one word of the signature block are as found
+ * on media.
  * sftl_geo_select() sets the profile before sftl_init(); the superblock count
  * differs between units of one package, and sftl_load_vfl() replaces the
  * profile's with the VFL header's (sftl_geo_set_num_sb()).
@@ -56,7 +57,8 @@ struct sftl_geo {
 	u32 num_sb;		/* superblocks 0 .. num_sb-1 (VFL header) */
 	u32 total_lbas;		/* reported + 16 hidden */
 	u32 vfl_a, vfl_b;	/* VFL context blocks of every bank */
-	u32 tree_min;		/* tree LBAs of the smallest context iOS writes */
+	u32 tree_min;		/* tree LBAs of the smallest context iOS writes: the reader's minimum */
+	u32 tree_pad;		/* tree LBAs the writer pads a context to (iOS reads it) */
 	u32 sig_word12;		/* signature block, u32 at 128 + 4 * 12 */
 	/* context layout, in LBAs: base, stats, SB array, user seqs, read counts */
 	u32 sec_lbas[5];
@@ -81,6 +83,7 @@ int sftl_geo_set_num_sb(u32 num_sb);
 #define SFTL_NUM_SB		(sftl_geo.num_sb)
 #define SFTL_TOTAL_LBAS		(sftl_geo.total_lbas)
 #define SFTL_TREE_LBAS		(sftl_geo.tree_min)
+#define SFTL_TREE_PAD		(sftl_geo.tree_pad)
 #define SFTL_CTX_TREE_VBA	(sftl_geo.ctx_tree_vba)
 #define SFTL_CTX_LBAS		(SFTL_CTX_TREE_VBA + SFTL_TREE_LBAS)	/* fixed part + smallest tree */
 #define SFTL_CTX_PAGES		(SFTL_CTX_LBAS / SFTL_LBAS_PER_PAGE)
