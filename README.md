@@ -176,4 +176,14 @@ The A13 track's own credits (m1n1, Hoolock, Asahi Linux, usbliter8) are in
 
 ## License
 
-GPL-2.0
+GPL-2.0 ([LICENSE](LICENSE)) for every file that does not name a licence of
+its own. A file's `SPDX-License-Identifier` header takes precedence over it.
+
+- **The Mesa drivers are MIT**, like Mesa itself: the SGX543 driver
+  (`devices/a5/mesa/files/`) and the G9P driver (`devices/a10/mesa/files/`),
+  together with Cascadia's changes to Mesa's own files in each track's
+  `mesa.patch`. Mesa builds that link LLVM (Apache-2.0) can ship them.
+- Kernel files and patches carry the licence their headers name: mostly
+  GPL-2.0-only, some dual GPL-2.0 or MIT. The SGX DRM UAPI header
+  (`apple_sgx_drm.h`) is MIT, so that Mesa can carry the same file.
+- Many GPU tools under `devices/*/tools/` are MIT by their headers.
