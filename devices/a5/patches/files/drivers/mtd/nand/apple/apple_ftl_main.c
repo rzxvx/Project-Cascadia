@@ -25,6 +25,7 @@
 #include <linux/vmalloc.h>
 
 #include "apple_ppn.h"
+#include "apple_ftl_int.h"
 #include "sftl.h"
 #include "sftl_port.h"
 
@@ -78,7 +79,7 @@ struct ftl_instance {
 	u8 *tmp_lba;
 };
 
-static DEFINE_MUTEX(ftl_global_lock);
+DEFINE_MUTEX(apple_ftl_lock);
 static struct ftl_instance *ftl_mounted;
 static int ftl_major;
 
@@ -100,7 +101,7 @@ static int glue_program(void *hw, const struct sftl_prog *pages, unsigned int n)
 	return apple_ppn_program(hw, pages, n);
 }
 
-static const struct sftl_ops ftl_glue_ops = {
+const struct sftl_ops apple_ftl_glue_ops = {
 	.read_page = glue_read,
 	.erase_block = glue_erase,
 	.program = glue_program,
@@ -361,6 +362,11 @@ static void final_checkpoint(struct ftl_instance *in)
 		pr_err("apple_ftl: final checkpoint failed: %d\n", ret);
 }
 
+bool apple_ftl_is_mounted(void)
+{
+	return ftl_mounted;
+}
+
 static int ftl_do_mount(void)
 {
 	struct ftl_instance *in;
@@ -369,6 +375,10 @@ static int ftl_do_mount(void)
 
 	if (ftl_mounted)
 		return -EBUSY;
+	if (apple_mtd_attached()) {
+		pr_err("apple_ftl: the NAND is attached as an MTD device: not mounting\n");
+		return -EBUSY;
+	}
 	ppn = apple_ppn_get();
 	if (!ppn) {
 		pr_err("apple_ftl: controller is not bound\n");
@@ -399,7 +409,7 @@ static int ftl_do_mount(void)
 		ret = -ENOMEM;
 		goto err_free;
 	}
-	ret = sftl_init(&in->fs, &ftl_glue_ops, ppn);
+	ret = sftl_init(&in->fs, &apple_ftl_glue_ops, ppn);
 	if (ret)
 		goto err_free;
 
@@ -476,10 +486,10 @@ static void ftl_do_unmount(void)
 
 static int ftl_reboot(struct notifier_block *nb, unsigned long code, void *data)
 {
-	mutex_lock(&ftl_global_lock);
+	mutex_lock(&apple_ftl_lock);
 	if (ftl_mounted)
 		final_checkpoint(ftl_mounted);
-	mutex_unlock(&ftl_global_lock);
+	mutex_unlock(&apple_ftl_lock);
 	return NOTIFY_DONE;
 }
 
@@ -495,12 +505,12 @@ static int mount_param_set(const char *val, const struct kernel_param *kp)
 	ret = kstrtobool(val, &want);
 	if (ret)
 		return ret;
-	mutex_lock(&ftl_global_lock);
+	mutex_lock(&apple_ftl_lock);
 	if (want)
 		ret = ftl_do_mount();
 	else
 		ftl_do_unmount();
-	mutex_unlock(&ftl_global_lock);
+	mutex_unlock(&apple_ftl_lock);
 	return ret;
 }
 
@@ -525,9 +535,9 @@ static int __init apple_ftl_init(void)
 		return ftl_major;
 	register_reboot_notifier(&ftl_reboot_nb);
 	if (auto_mount) {
-		mutex_lock(&ftl_global_lock);
+		mutex_lock(&apple_ftl_lock);
 		ret = ftl_do_mount();
-		mutex_unlock(&ftl_global_lock);
+		mutex_unlock(&apple_ftl_lock);
 		if (ret)
 			pr_info("apple_ftl: not mounted at load (%d); write 1 to 'mount'\n", ret);
 	}
@@ -536,9 +546,10 @@ static int __init apple_ftl_init(void)
 
 static void __exit apple_ftl_exit(void)
 {
-	mutex_lock(&ftl_global_lock);
+	apple_mtd_exit();
+	mutex_lock(&apple_ftl_lock);
 	ftl_do_unmount();
-	mutex_unlock(&ftl_global_lock);
+	mutex_unlock(&apple_ftl_lock);
 	unregister_reboot_notifier(&ftl_reboot_nb);
 	unregister_blkdev(ftl_major, FTL_NAME);
 }

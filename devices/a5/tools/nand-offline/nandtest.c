@@ -18,6 +18,7 @@
 #include <assert.h>
 
 #include "sftl.h"
+#include "apple_mtd_classify.h"
 #include "sftl_port.h"
 #include "rung3.h"
 #include "rung4.h"
@@ -1289,6 +1290,104 @@ static void writer_tests(struct device *d, const char *dir)
 	d->writes_enabled = false;
 }
 
+/*
+ * --vfl-map: the VFL's usage word of every block, the status of its page 0
+ * (MLC and SLC row), and what a Linux-only layout may use: usage 0 (Apple's
+ * FTL area), never block 0, never a page-0 status other than 0x40/0x49/0x42.
+ * Prints a per-bank summary, every non-FTL block, and a machine-readable
+ * allowlist line per bank.
+ */
+static int vfl_map(struct device *d)
+{
+	struct sftl *fs = calloc(1, sizeof(*fs));
+	static u8 data[SFTL_PAGE_SIZE], meta[SFTL_META_PAGE];
+	u32 bank, b;
+	int ret;
+
+	assert(!sftl_init(fs, &dev_ops, d));
+	ret = sftl_load_vfl(fs);
+	printf("VFL: %d, live block %u, %u superblocks, %u blocks per bank\n", ret, fs->vfl_block,
+	       SFTL_NUM_SB, SFTL_BLOCKS);
+	if (ret)
+		return ret;
+	for (bank = 0; bank < SFTL_BANKS; bank++) {
+		u32 ftl = 0, usable = 0, odd = 0, lo = SFTL_BLOCKS, hi = 0;
+
+		for (b = 0; b < SFTL_BLOCKS; b++) {
+			u16 u = fs->usage[bank][b];
+			u8 st = 0, sst = 0;
+
+			ret = dev_ops.read_page(d, bank, b, 0, false, data, meta, &st);
+			if (ret)
+				st = 0xee;
+			ret = dev_ops.read_page(d, bank, b, 0, true, data, meta, &sst);
+			if (ret)
+				sst = 0xee;
+			if (u == 0) {
+				ftl++;
+				if (b != 0 && (st == 0x40 || st == 0x49 || st == 0x42)) {
+					usable++;
+					if (b < lo)
+						lo = b;
+					if (b > hi)
+						hi = b;
+				} else {
+					odd++;
+					printf("  bank %u block %4u usage 0x0000 page0 %#04x slc %#04x: FTL, excluded\n",
+					       bank, b, st, sst);
+				}
+			} else {
+				printf("  bank %u block %4u usage %#06x page0 %#04x slc %#04x\n", bank, b, u,
+				       st, sst);
+			}
+		}
+		printf("bank %u: %u FTL blocks, %u usable (%u..%u), %u excluded\n", bank, ftl, usable,
+		       lo, hi, odd);
+	}
+	{
+		/*
+		 * apple_mtd's page-0 classification of the FTL area as it would
+		 * attach it (SLC rows): on iOS's media mtd_confirm=ubi-only must
+		 * refuse a writable attach.
+		 */
+		u32 c[4] = { 0, 0, 0, 0 };
+		u8 ubi[SFTL_PAGE_SIZE];
+
+		for (bank = 0; bank < SFTL_BANKS; bank++)
+			for (b = 1; b < SFTL_NUM_SB; b++) {
+				u8 st = 0;
+
+				if (fs->usage[bank][b])
+					continue;
+				ret = dev_ops.read_page(d, bank, b, 0, true, data, meta, &st);
+				c[amtd_classify(ret, st, data)]++;
+			}
+		printf("apple_mtd page 0 (SLC): %u blank, %u UBI, %u other data, %u bad\n", c[0], c[1],
+		       c[2], c[3]);
+		printf("mtd_confirm=ubi-only on this media: %s\n",
+		       c[AMTD_P0_FOREIGN] ? "refuses a writable attach" : "allows a writable attach");
+		memset(ubi, 0xff, sizeof(ubi));
+		memcpy(ubi, "UBI#", 4);
+		CHECK(amtd_classify(0, SFTL_ST_OK, ubi) == AMTD_P0_UBI &&
+		      amtd_classify(0, SFTL_ST_REFRESH, ubi) == AMTD_P0_UBI &&
+		      amtd_classify(0, 0x61, ubi) == AMTD_P0_FOREIGN &&
+		      amtd_classify(0, SFTL_ST_ERASED, ubi) == AMTD_P0_BLANK &&
+		      amtd_classify(0, SFTL_ST_RETIRED, ubi) == AMTD_P0_BAD &&
+		      amtd_classify(-EIO, SFTL_ST_OK, ubi) == AMTD_P0_BAD,
+		      "classify: UBI header, refresh, foreign status, erased, retired, read error");
+	}
+	for (bank = 0; bank < SFTL_BANKS; bank++) {
+		printf("allow bank=%u", bank);
+		for (b = 1; b < SFTL_BLOCKS; b++)
+			if (!fs->usage[bank][b])
+				printf(" %u", b);
+		printf("\n");
+	}
+	sftl_exit(fs);
+	free(fs);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	struct device *d;
@@ -1322,6 +1421,8 @@ int main(int argc, char **argv)
 	d = malloc(sizeof(*d));
 	if (dev_open(d, argv[1]))
 		return 1;
+	if (argc > 2 && !strcmp(argv[2], "--vfl-map"))
+		return (vfl_map(d) || checks_failed) ? 1 : 0;
 	if (argc > 2 && !strcmp(argv[2], "--faults")) {
 		fault_tests(argv[1]);
 		goto done;

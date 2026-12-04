@@ -18,6 +18,7 @@ endif
 obj-$(CONFIG_APPLE_PPN) += apple_ppn.o
 obj-$(CONFIG_APPLE_SFTL) += apple_ftl.o
 apple_ftl-y := apple_ftl_main.o sftl_map.o sftl_mount.o sftl_format.o sftl_lwvm.o
+apple_ftl-$(CONFIG_APPLE_PPN_MTD) += apple_mtd.o
 ifeq ($(CONFIG_APPLE_SFTL_WRITE),y)
 apple_ftl-y += sftl_write.o
 else
