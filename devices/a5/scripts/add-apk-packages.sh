@@ -73,6 +73,9 @@ echo "==> ok: $checked ARM binaries"
 echo "==> installing into $TREE"
 ( cd "$EX" && find . \( -type f -o -type l \) -print | while read -r f; do
     mkdir -p "$TREE/$(dirname "$f")"
+    # removed first: a second run meets files the first made read-only
+    # (mount.nfs is installed 4511), which cp -a cannot overwrite
+    rm -f "$TREE/$f"
     cp -a "$f" "$TREE/$f"
 done )
 echo "==> done.  Rebuild to embed:  ./cascadia a5 build"
