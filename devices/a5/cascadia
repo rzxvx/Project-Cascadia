@@ -340,11 +340,17 @@ isub() { bash "$ROOT/cascadia" "$@" || fail "step $ISTEP stopped (above).  Fix w
 install_disk() {
     local v="${DISK:-}"
     [ -n "$v" ] || v=$(sed -n 's/^disk=//p' "$INSTALL_CONF" 2>/dev/null | tail -1)
-    case "$v" in nand) echo nand ;; *) echo nfs ;; esac
+    case "$v" in nand) echo nand ;; ubi) echo ubi ;; *) echo nfs ;; esac
 }
 # The NAND install boots the same kernel with the PPN node and root=/dev/ftl0p2:
 # swap the device tree in output/zImage-dtb (scripts/nand-dtb.sh).
 nand_dtb() {
+    # disk=ubi: the mini with iOS erased, root=ubi0:rootfs on apple_ftl's MTD
+    # device (scripts/nand-ubi-dtb.sh; docs/research/p105-nand-ubi.md)
+    if [ "$BOARD" = p105 ] && [ "$(install_disk)" = ubi ]; then
+        in_docker "bash scripts/nand-ubi-dtb.sh" | sed 's/^/    /' || fail "the UBI device tree did not build"
+        return 0
+    fi
     # the iPad mini's NAND install alone: p105ap-nand-rw.dts is the mini's tree
     [ "$BOARD" = p105 ] && [ "$(install_disk)" = nand ] || return 0
     in_docker "bash scripts/nand-dtb.sh" | sed 's/^/    /' || fail "the NAND device tree did not build"
@@ -912,11 +918,12 @@ cmd_build() {
         || [ ! -x "$ROOT/build/initramfs-root/usr/lib/bluetooth/bluetoothd" ] \
         || [ ! -s "$ROOT/build/initramfs-root/etc/netconfig" ] \
         || [ ! -x "$ROOT/build/initramfs-root/usr/bin/aplay" ] \
-        || [ ! -x "$ROOT/build/initramfs-root/sbin/mke2fs" ]; then
+        || [ ! -x "$ROOT/build/initramfs-root/sbin/mke2fs" ] \
+        || [ ! -x "$ROOT/build/initramfs-root/usr/sbin/ubiattach" ]; then
         bash "$ROOT/scripts/add-base-packages.sh" >/dev/null \
             || fail "could not add the base packages (scripts/add-base-packages.sh)"
     fi
-    note "ok: iw, wpa_supplicant, fbkeyboard, bluez, dbus, alsa-utils, e2fsprogs, NFS RPC configuration"
+    note "ok: iw, wpa_supplicant, fbkeyboard, bluez, dbus, alsa-utils, e2fsprogs, mtd-utils (UBI), NFS RPC configuration"
     make_overlay
 
     say "3/6 kernel"
