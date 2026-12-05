@@ -108,11 +108,15 @@
 #define POWER_STATE_ASYNC	2
 
 #define NBUS			2
-#define NCAU			2
 #define BUS_CE			0		/* the one populated CE on each bus */
 #define ROW_ADDR_BYTES		4		/* program and erase, PPN 1.5 and later */
-#define FULL_ADDR_BYTES		8		/* read: byte count, column, row */
-#define RAW_PAGE_BYTES		16448u
+/*
+ * Read address = u16 byte count, u16 column, row.  The row is 4 bytes from
+ * PPN 1.5.0; before, it is as wide as page, block, CAU and bits-per-cell
+ * bits together, rounded up to bytes (iBEC 12H321 0x9ff084ae-0x9ff084fe).
+ */
+#define PPN_VERSION_1_5		0x010500
+#define RAW_UNIT_BYTES		4112u		/* 4096 data + 16 metadata */
 #define UNIT_SECTOR_BYTES	1028u
 #define UNIT_SECTORS		4u
 #define RAW_UNIT_DATA1		1024u
@@ -278,12 +282,13 @@ static int cmd_addr(const struct ppn_bus *b, u32 op, u32 addr, unsigned int nbyt
 }
 
 /* Read command with the full address: byte count, byte column, row. */
-static int cmd_read_full(const struct ppn_bus *b, u32 row)
+static int cmd_read_full(const struct ppn_bus *b, u32 row, unsigned int units,
+			 unsigned int full_addr_bytes)
 {
 	wr(b, C_CMD, OP_READ | OP_READ_CONFIRM << 8);
-	wr(b, C_ADDR0, RAW_PAGE_BYTES);
+	wr(b, C_ADDR0, units * RAW_UNIT_BYTES);
 	wr(b, C_ADDR1, row);
-	wr(b, C_ADDRNUM, (FULL_ADDR_BYTES + 7) & 7);
+	wr(b, C_ADDRNUM, (full_addr_bytes + 7) & 7);
 	wr(b, C_RW_CTRL, RW_CMD1 | RW_CMD2 | RW_ADDR);
 	return wait_phase(b, RW_CMD1 | RW_CMD2 | RW_ADDR);
 }
@@ -655,23 +660,36 @@ static int read_params(const struct ppn_bus *b, u8 *buf)
 static int check_params(struct apple_ppn *p, const u8 *buf)
 {
 	struct apple_ppn_geo *g = &p->geo;
+	u32 caus = get_unaligned_le32(buf + 0x10);
+	u32 raw_page = get_unaligned_le32(buf + 0x34);
 
-	if (memcmp(buf, "PPN Device Info", 15) ||
-	    get_unaligned_le32(buf + 0x10) != NCAU ||
-	    get_unaligned_le32(buf + 0x34) != SFTL_PAGE_SIZE + SFTL_META_PAGE) {
+	/*
+	 * Raw page: 16448 bytes (16 KiB of data) on the iPad mini's packages,
+	 * 8224 (8 KiB) on the iPad 2's 010900P and 020076P.  CAUs per package:
+	 * 2, or 4 on 020076P.
+	 */
+	if (memcmp(buf, "PPN Device Info", 15) || (caus != 2 && caus != 4) ||
+	    (raw_page != 4 * RAW_UNIT_BYTES && raw_page != 2 * RAW_UNIT_BYTES)) {
 		dev_err(p->dev, "unexpected device parameters: %*ph\n", 64, buf);
 		return -ENODEV;
 	}
+	g->caus = caus;
+	g->units = raw_page / RAW_UNIT_BYTES;
 	g->blocks = get_unaligned_le32(buf + 0x18);
 	g->mlc_pages = get_unaligned_le32(buf + 0x20);
 	g->slc_pages = get_unaligned_le32(buf + 0x24);
 	g->cau_bits = get_unaligned_le32(buf + 0x14);
 	g->block_bits = get_unaligned_le32(buf + 0x1c);
 	g->page_bits = get_unaligned_le32(buf + 0x28);
+	if (g->version >= PPN_VERSION_1_5)
+		g->full_addr_bytes = 8;
+	else
+		g->full_addr_bytes = 4 + DIV_ROUND_UP(g->page_bits + g->block_bits + g->cau_bits +
+						      get_unaligned_le32(buf + 0x2c), 8);
 	/* sane field widths: the row, SLC bit included, fits in 32 bits */
 	if (!g->blocks || !g->mlc_pages || !g->slc_pages ||
 	    g->blocks > BIT(g->block_bits) || g->mlc_pages > BIT(g->page_bits) ||
-	    NCAU > BIT(g->cau_bits) ||
+	    g->caus > BIT(g->cau_bits) ||
 	    g->page_bits + g->block_bits + g->cau_bits >= 32 ||
 	    DIV_ROUND_UP(g->blocks, 8) > BBT_MAX_BYTES) {
 		dev_err(p->dev, "device parameters out of range: %*ph\n", 64, buf);
@@ -685,9 +703,10 @@ static int check_params(struct apple_ppn *p, const u8 *buf)
 		       g->slc_pages == 128 && g->page_bits == 8 &&
 		       g->block_bits == 11 && g->cau_bits == 4;
 	if (!g->reference)
-		dev_info(p->dev, "package geometry %u blocks x %u pages (SLC %u), row bits page %u block %u cau %u: not the reference package\n",
-			 g->blocks, g->mlc_pages, g->slc_pages, g->page_bits,
-			 g->block_bits, g->cau_bits);
+		dev_info(p->dev, "package geometry %u CAUs x %u blocks x %u pages (SLC %u) of %u KiB, row bits page %u block %u cau %u, PPN %06x, read address %u bytes: not the reference package\n",
+			 g->caus, g->blocks, g->mlc_pages, g->slc_pages, g->units * 4,
+			 g->page_bits, g->block_bits, g->cau_bits, g->version,
+			 g->full_addr_bytes);
 	return 0;
 }
 
@@ -729,11 +748,17 @@ static int ppn_bringup(struct apple_ppn *p)
 		wr(b, C_IF_CTRL, b->if_ctrl);
 
 		ret = read_id(b, id);
-		if (ret || memcmp(id, "PPN", 3) || id[3] != 1 || id[4] != 5 || id[5] != 5) {
+		/*
+		 * PPN version, bytes 3-5: 1.5.5 on the iPad mini's packages, 1.0.3
+		 * on the iPad 2's 010900P, 1.0.6 on its 020076P.
+		 */
+		if (ret || memcmp(id, "PPN", 3) || id[3] != 1 ||
+		    !((id[4] == 5 && id[5] == 5) || (id[4] == 0 && (id[5] == 3 || id[5] == 6)))) {
 			dev_err(p->dev, "bus %u: id %*ph (ret %d)\n", n, 8, id, ret);
 			ret = ret ? ret : -ENODEV;
 			goto out;
 		}
+		p->geo.version = id[3] << 16 | id[4] << 8 | id[5];
 	}
 
 	ret = read_params(&p->bus[0], buf);
@@ -784,7 +809,7 @@ static int ppn_bringup(struct apple_ppn *p)
 	/* The bad-block tables are not used, but are always read here. */
 	bbt_bytes = DIV_ROUND_UP(p->geo.blocks, 8);
 	for (n = 0; n < NBUS; n++) {
-		for (c = 0; c < NCAU; c++) {
+		for (c = 0; c < p->geo.caus; c++) {
 			ret = get_feature(&p->bus[n], FEAT_BAD_BLOCK | c << 8, buf, bbt_bytes);
 			if (ret) {
 				dev_err(p->dev, "bus %u cau %u: bad-block table: %d\n", n, c, ret);
@@ -797,6 +822,24 @@ out:
 	return ret;
 }
 
+/*
+ * An 8 KiB page crosses the bus as 1024 data, 16 metadata, 7168 data and 16
+ * spare bytes, not as two of the 16 KiB packages' 4 KiB units (010900P: the
+ * FTL's logical page numbers sit in that metadata; the spare bytes are not
+ * data and are not decoded).  rx_unit() has stored data bytes 5120-5135 at
+ * meta + 16 and the spare bytes in the last 16 bytes of data: put the data in
+ * order, and return the spare bytes at meta + 16.
+ */
+static void page_8k_order(u8 *data, u8 *meta)
+{
+	u8 spare[SFTL_META_LBA];
+
+	memcpy(spare, data + SFTL_LBA_SIZE * 2 - SFTL_META_LBA, SFTL_META_LBA);
+	memmove(data + 5136, data + 5120, SFTL_LBA_SIZE * 2 - 5136);
+	memcpy(data + 5120, meta + SFTL_META_LBA, SFTL_META_LBA);
+	memcpy(meta + SFTL_META_LBA, spare, SFTL_META_LBA);
+}
+
 static int read_page_once(struct apple_ppn *p, unsigned int bank, unsigned int block,
 			  unsigned int page, bool slc, u8 *data, u8 *meta, u8 *status)
 {
@@ -807,7 +850,8 @@ static int read_page_once(struct apple_ppn *p, unsigned int bank, unsigned int b
 	bus_soft_reset(b);
 	ce_select(b);
 	clear_events(b);
-	ret = cmd_read_full(b, make_row(p, bank >> 1, block, page, slc));
+	ret = cmd_read_full(b, make_row(p, bank >> 1, block, page, slc), p->geo.units,
+			    p->geo.full_addr_bytes);
 	if (!ret)
 		ret = op_status(b, &st);
 	if (ret)
@@ -818,10 +862,12 @@ static int read_page_once(struct apple_ppn *p, unsigned int bank, unsigned int b
 		unsigned int u;
 
 		ret = cmd_only(b, OP_DATA_OUT);
-		for (u = 0; !ret && u < SFTL_LBAS_PER_PAGE; u++)
+		for (u = 0; !ret && u < p->geo.units; u++)
 			ret = rx_unit(b, data + u * SFTL_LBA_SIZE, meta + u * SFTL_META_LBA);
 		if (!ret)
 			ret = cmd_only(b, OP_END);
+		if (!ret && p->geo.units == 2)
+			page_8k_order(data, meta);
 	}
 out:
 	ce_deselect(b);
