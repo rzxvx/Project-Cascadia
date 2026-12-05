@@ -284,7 +284,13 @@ There are two consoles besides ssh, and both are useful when ssh is not:
   *(Standard terminal Readline shortcuts like `Ctrl+P`/`Ctrl+N` and `Ctrl+B`/`Ctrl+F` also work).*
 - **the cable**: CDC ACM, no credentials at all —
   `screen /dev/cu.usbmodem* 115200` on macOS, `sudo picocom -b 115200
-  /dev/ttyACM0` on Linux (picocom exits with `C-a C-x`).
+  /dev/ttyACM0` on Linux (picocom exits with `C-a C-x`), then Enter: the
+  console stays silent until it gets one.  On a root from RAM
+  or NFS.  A root installed on the NAND (ext4 or UBI) keeps it off, because
+  whatever the iPad is plugged into would have root through it:
+  `p105.acm_console=on` on the kernel command line turns it on for one boot,
+  `touch /etc/cascadia/acm-console` for every boot of that root
+  (`p105.acm_console=off` turns it off anywhere).
 
 ## What you get
 
@@ -531,7 +537,7 @@ gpu`).
 | What you see | What it is |
 |---|---|
 | A program fills the screen and will not go away (a game hung, no close button, the desktop not answering) | Press Home three times, quickly: [task-killer](#a-way-out-task-killer)'s window kills it, or everything but the basic system; then `desktop`. |
-| `ssh` says `Permission denied (publickey)` | The image does not carry the key ssh offered — `ssh -v` shows which one that was, and `dmesg` on the ACM console shows dropbear's side. `./cascadia a5 build` adds the building machine's key every time; from any other machine, `PUBKEY=that.pub ./cascadia a5 build`, or append the key to `/root/.ssh/authorized_keys` on the ACM console for this boot. |
+| `ssh` says `Permission denied (publickey)` | The image does not carry the key ssh offered — `ssh -v` shows which one that was, and `dmesg` on the ACM console shows dropbear's side. `./cascadia a5 build` adds the building machine's key every time; from any other machine, `PUBKEY=that.pub ./cascadia a5 build`, or append the key to `/root/.ssh/authorized_keys` on the ACM console for this boot (a RAM or NFS root; on a NAND root, from the shell on the glass). |
 | `ssh` asks for a **passphrase** and then gives up | That is your own key on this host, not the device: ssh could not decrypt it, so it never offered it. `ssh-add ~/.ssh/id_ed25519` once, or keep a passphrase-less `~/.ssh/cascadia` (`./cascadia a5 setup` makes one). Nothing is wrong with the image — rebuilding will not help. |
 | `ssh` hangs, no error | This host has no address on the link. `./cascadia a5 link`. |
 | `ssh` hangs, but `ping 10.55.0.2` answers and the glass says `nfs: server ... not responding, still trying` | The NFS root lost its server, and a hard-mounted root blocks everything that touches it until the server returns — the kernel is fine, the cursor still blinks, and the console over the cable still works (it runs from RAM). This is the host's side, not the iPad's: seen with macOS's nfsd and on an Ubuntu host, never on the Arch one. On a NetworkManager host it was NM taking 10.55.0.1 off the link; `./cascadia a5 link` (and so `flash`) now gives NM a profile that keeps it. Otherwise only a reboot gets out of it today; `./cascadia a5 nfs off` and a rebuild boot from RAM instead. |
