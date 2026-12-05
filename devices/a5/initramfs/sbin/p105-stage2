@@ -57,6 +57,7 @@ hostname -F /etc/hostname 2>/dev/null || hostname p105 2>/dev/null || true
 case "$ROOTTYPE" in
     nfs*) where="the root is NFS\n  from the host's machine." ;;
     ext4) where="the root is on the NAND." ;;
+    ubifs) where="the root is on the NAND (UBI)." ;;
     *)    where="the root sits in RAM." ;;
 esac
 # And which iPad: one image boots both.
@@ -372,7 +373,13 @@ p105_down() {
     kill -KILL -1 2>/dev/null
     "$B" sync
     # A local root closes its journal; nothing is left running to write to it.
-    [ "$ROOTTYPE" = ext4 ] && "$B" mount -o remount,ro /
+    # UBIFS as well as ext4: without the remount every power-off left the UBI
+    # root's master node dirty, and the next mount ran a recovery ("UBIFS:
+    # recovery needed", 2026-12-05) -- and the read-only kexec loader had to
+    # replay the journal in RAM each time to read /boot.
+    case "$ROOTTYPE" in
+        ext4|ubifs) "$B" mount -o remount,ro / || msg "P105: / did not go read-only" ;;
+    esac
     "$B" "$2" -f
 }
 trap 'p105_down "powering off" poweroff' USR2

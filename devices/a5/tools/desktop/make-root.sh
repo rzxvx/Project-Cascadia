@@ -103,7 +103,7 @@ inroot 'cd /target && mkdir -p dev proc sys tmp var/tmp &&
 # takes them for unneeded -- one took dropbear, Wi-Fi and Bluetooth along with
 # the packages it removed (2026-11-18), and ssh was gone.
 say "the image's packages, in apk's world"
-inroot 'chroot /target apk add -q --no-progress dropbear dropbear-scp nfs-utils libtirpc-conf busybox-static iw wpa_supplicant fbkeyboard font-dejavu bluez dbus i2c-tools alsa-utils e2fsprogs eudev' \
+inroot 'chroot /target apk add -q --no-progress dropbear dropbear-scp nfs-utils libtirpc-conf busybox-static iw wpa_supplicant fbkeyboard font-dejavu bluez dbus i2c-tools alsa-utils e2fsprogs mtd-utils-ubi mtd-utils-flash eudev' \
     || fail "could not name the image's packages in apk's world (above)"
 
 export PATH="$ROOT/tools/desktop/rootssh:$PATH" CASCADIA_ROOT_CONTAINER="$C"

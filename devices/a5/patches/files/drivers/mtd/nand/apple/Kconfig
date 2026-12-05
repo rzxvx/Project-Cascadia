@@ -24,6 +24,19 @@ config APPLE_SFTL_WRITE
 	  writing still needs apple_ppn.allow_write, apple_ftl.enable_write
 	  and apple_ftl.write_volume on the command line.
 
+config APPLE_PPN_MTD
+	bool "The NAND as an MTD device, for UBI (Linux-only iPads)"
+	depends on APPLE_SFTL_WRITE && MTD
+	default n
+	help
+	  apple_ftl.mtd=1 creates one MTD device over the blocks the VFL
+	  tables give to Apple's FTL (mtd_area=ftl), or over the VFL's
+	  reserved spares only (mtd_area=reserved, beside a working iOS).
+	  Boot, firmware, syscfg and the VFL context are never mapped.
+	  Writing needs apple_ftl.mtd_write=1 and apple_ppn.allow_write=1,
+	  and on the FTL area apple_ftl.mtd_confirm=erase-ios: UBI there
+	  replaces iOS.
+
 config APPLE_PPN_FAULT_INJECT
 	bool "Test-only program and erase failure injection"
 	depends on APPLE_SFTL_WRITE

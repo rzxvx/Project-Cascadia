@@ -31,6 +31,9 @@
 #   e2fsprogs           mke2fs and e2fsck: ./cascadia a5 nand-volume fill makes
 #                       the ext4 of the NAND's Linux volume from the RAM boot
 #                       (and the iPad 2's stage 1 checks its own NAND root)
+#   mtd-utils-ubi       ubiattach/ubidetach: stage 1 attaches a Linux-only
+#   mtd-utils-flash     iPad's UBI root (root=ubi0:rootfs, apple_ftl.mtd=1);
+#                       ubiformat/ubimkvol/flash_erase make it from a RAM boot
 #
 # dropbear comes from add-dropbear.sh.  Called by build-alpine-rootfs.sh, and by
 # ./cascadia a5 build for a tree made before this list grew.  An NFS root is
@@ -43,7 +46,7 @@ TREE="$ROOT/build/initramfs-root"
 
 bash "$ROOT/scripts/add-apk-packages.sh" \
     nfs-utils libtirpc-conf busybox-static iw wpa_supplicant fbkeyboard font-dejavu bluez dbus \
-    alsa-utils i2c-tools e2fsprogs
+    alsa-utils i2c-tools e2fsprogs mtd-utils-ubi mtd-utils-flash
 [ -s "$TREE/etc/netconfig" ] || {
     echo "missing /etc/netconfig: libtirpc-conf was not installed" >&2
     exit 1
