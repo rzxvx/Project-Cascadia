@@ -284,7 +284,8 @@ There are two consoles besides ssh, and both are useful when ssh is not:
   *(Standard terminal Readline shortcuts like `Ctrl+P`/`Ctrl+N` and `Ctrl+B`/`Ctrl+F` also work).*
 - **the cable**: CDC ACM, no credentials at all —
   `screen /dev/cu.usbmodem* 115200` on macOS, `sudo picocom -b 115200
-  /dev/ttyACM0` on Linux (picocom exits with `C-a C-x`).  On a root from RAM
+  /dev/ttyACM0` on Linux (picocom exits with `C-a C-x`), then Enter: the
+  console stays silent until it gets one.  On a root from RAM
   or NFS.  A root installed on the NAND (ext4 or UBI) keeps it off, because
   whatever the iPad is plugged into would have root through it:
   `p105.acm_console=on` on the kernel command line turns it on for one boot,

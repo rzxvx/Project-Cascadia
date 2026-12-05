@@ -124,6 +124,12 @@ if [ -x /bin/busybox.static ] && mkdir -p "$RESCUE" \
         # reads $HOME/.ash_history when it starts, and with HOME on the NFS root
         # this console hung at its first prompt exactly when it was needed
         # (2026-09-26: keystrokes echoed, nothing ran).  -i: no /etc/issue.
+        # -w: nothing is printed, and no shell started, until the computer
+        # sends Enter.  A computer's ttyACM has echo on when it is first opened
+        # after each enumeration, so opening it echoed a waiting prompt (and
+        # the shell's cursor query) back as typing, and two rounds of that ran
+        # "~ # ^[[6n" as a command: "/run/rescue: Permission denied"
+        # (2026-12-05).  With nothing waiting, there is nothing to echo.
         cat > "$RESCUE/acm" <<'ACM'
 # PATH is RAM only: with the root's directories on it as well, a command
 # the shell looked up hung in NFS along with everything else (2026-09-26).
@@ -133,7 +139,7 @@ cd /run/rescue
 n=0
 while [ $n -lt 500 ]; do
     n=$((n+1))
-    [ -e /dev/ttyGS0 ] && getty -i -n -l /run/rescue/bin/sh 115200 ttyGS0 2>/dev/null
+    [ -e /dev/ttyGS0 ] && getty -i -n -w -l /run/rescue/bin/sh 115200 ttyGS0 2>/dev/null
     sleep 1
 done
 echo "P105: ACM respawn limit reached, giving up" > /dev/kmsg
