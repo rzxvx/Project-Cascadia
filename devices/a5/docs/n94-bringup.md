@@ -104,21 +104,30 @@ register again -- that value, not this one, is the truth.
 
 ## What does not work yet, and why
 
-The 4S's PMU is a **Dialog D1881**, and no driver in this tree knows its
-register map.  The D1946 driver is a different chip: writing one chip's
-register numbers to another is how a board is left in a state iBoot cannot
-get out of, so the node is described and `status = "disabled"` rather than
-bound.  Until a D1881 driver exists, these wait:
+The 4S's PMU is a **Dialog D1881**.  It turned out to speak the same
+protocol as the iPads' D1946 -- an 8-bit register address, GPIO n at
+`0x61 + n` -- so `apple-pmu-i2c.c` binds it (`apple,pmu-d1881`) and its
+registers are dumped at boot, and the digitizer's two LDOs are described as
+`apple,pmu-pwrsw` children.  What is genuinely this chip's own is its LDO
+table: AppleD1881PMU's, 12-byte entries at `0x80ceeed0` in the 12H321
+kernelcache, each ending in the group register and mask that turn the rail
+on.  For the ADT's indices that matters, LDO 19 is `0x23` bit `0x40` and
+LDO 12 is `0x22` bit `0x04`, with LDO 15 (the second 5 V rail no ADT
+function names, `0x22` bit `0x02`) going with them; the live chip reads
+`0x23` = `0xa0` and `0x22` = `0x2b`, so iBoot left LDO 12 off.  Its voltage
+registers sit one lower than the D1946's, `0x2e..0x38`.
+
+Still waiting on this chip, with what each needs:
 
 | | needs |
 |---|---|
-| backlight | the PMU's WLED (ADT `backlight`, function `Biwd`) |
-| charging, `poweroff` | the PMU's charger/USB input limit |
-| touch digitizer | PMU LDO (LDO 19/12 in the ADT) and PMU GPIO 0's 32 kHz clock |
+| backlight control (`/sys/class/backlight`) | the D1881's WLED string enables: the panel is lit by iBoot's strings and the bit the kext calls the enable is clear in all three registers, so this is not the D1946's `0xd2` and is not reversed |
+| charging, `poweroff` | the D1881's charger encoding (`0x3d` reads `0x99`, not the D1946's input limit) and its shutdown sequence |
+| the digitizer's controller | its rails are wired; the 32 kHz clock (ADT `function-clock_enable` = PMU GPIO 0, `0x61` = `0x11`) and its ATTN line, which the ADT hangs off the PMU's interrupt controller, are not |
 | Bluetooth half of the combo | PMU GPIO 10 reset |
 | audio (CS42L63) | PMU GPIO 8/13, the codec's reset |
 | Wi-Fi | the combo's EHCI/HSIC rail (PMU GPIO 7), then brcmfmac |
-| the mute switch's wake | PMU GPIO (ADT `function-wake_button_*`) |
+| the mute switch's wake | PMU GPIO (ADT `function-wake_button_*`), which needs the PMU's interrupt controller |
 
 `poweroff` therefore will not cut power on the 4S yet: `reboot`/`halt` leave
 the phone running at the bootloader prompt, and a held Power button is the

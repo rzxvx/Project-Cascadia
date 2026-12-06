@@ -15,10 +15,12 @@
  * What is the 4S's own, checked against the ADT:
  *
  *   - the PMU is a Dialog D1881 ("pmu,d1881") at i2c0 0x74, not the iPads'
- *     D1946.  No driver in this tree knows the D1881's register map yet, so
- *     its node is here for the record with status = "disabled": backlight,
- *     charging, the buttons' wake events, the digitizer's LDO and its 32 kHz
- *     clock all wait for it.
+ *     D1946.  It takes the same 8-bit register address and has the same GPIO
+ *     layout (0x61 + n, eleven pins), so apple-pmu-i2c.c binds it and its
+ *     registers dump at boot; the digitizer's two LDOs are described below.
+ *     Its own charger encoding, its WLED string enables and its shutdown
+ *     sequence are not reversed yet, so backlight, charging, poweroff and the
+ *     buttons' PMU wake events still wait.
  *   - the display is a 640x960 portrait panel ("lcd,pinot" behind mipi-dsim)
  *     on the CLCD at 0x3a100000, not the iPads' landscape scanout
  *   - the buttons are SoC GPIO 0..4 (Home 0, Hold 1, volume down 2, volume up
@@ -405,10 +407,56 @@
 			#size-cells = <0>;
 			status = "okay";
 
+			/*
+			 * The D1881.  It takes an 8-bit register address and its GPIO n
+			 * is at 0x61 + n, eleven of them (the ADT's gpio-pin-config has
+			 * eleven entries) -- apple-pmu-i2c.c has the reading.
+			 *
+			 * Not here yet, and why:
+			 *  - no system-power-controller: the D1946's shutdown sequence is
+			 *    a different chip's, and the D1881's is not reversed yet
+			 *  - no backlight: the panel is already lit by the strings iBoot
+			 *    set up (0x3a..0x3c read 0x0a/0x0f/0x0e, and the bit the kext
+			 *    calls the string enable, 0x10, is clear in all three), so
+			 *    writing there would be a guess at what keeps it lit
+			 *  - no charger: 0x3d reads 0x99 here, not the D1946's input
+			 *    limit, so the encoding is this chip's own and unverified
+			 */
 			pmu: pmu@74 {
 				compatible = "apple,pmu-d1881";
 				reg = <0x74>;
-				status = "disabled";
+				gpio-controller;
+				#gpio-cells = <2>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				/*
+				 * The digitizer's rails, by the ADT's own indices:
+				 * function-power_ldo is 0x13 (flags 0x02 plus LDO 19) and
+				 * function-power_xxx 0x0c (LDO 12).  AppleD1881PMU's LDO
+				 * table (0x80ceeed0) gives LDO 19 register 0x23 bit 0x40,
+				 * LDO 12 register 0x22 bit 0x04 and LDO 15 register 0x22
+				 * bit 0x02; the live chip reads 0x23 = 0xa0 (19 on) and
+				 * 0x22 = 0x2b (15 on, 12 off).  LDO 15 is the second 5 V
+				 * rail that no ADT function names and that the iPad 2 needs
+				 * for the digitizer to scan, so it goes on and off with the
+				 * pair.  Nothing enables them until the digitizer's driver
+				 * does.  (Their voltage registers are 0x2e..0x38 here, one
+				 * lower than the D1946's 0x2f..0x39.)
+				 */
+				touch_ana: touch_ana@22 {
+					compatible = "apple,pmu-pwrsw";
+					reg = <0x22>;
+					mask = <0x06>;
+					enable = <0x06>;
+				};
+
+				touch_ldo: touch_ldo@23 {
+					compatible = "apple,pmu-pwrsw";
+					reg = <0x23>;
+					mask = <0x40>;
+					enable = <0x40>;
+				};
 			};
 
 			headset-switch@3b {

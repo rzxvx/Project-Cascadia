@@ -23,10 +23,30 @@
 struct apple_pmu_i2c_info {
     unsigned reg_bits, val_bits;
     unsigned gpio_cfg;      /* GPIO n's configuration register: gpio_cfg + n */
+    unsigned ngpio;         /* how many of those pins the chip has */
 };
 
 static const struct apple_pmu_i2c_info apple_pmu_i2c_d2333_info = { .reg_bits = 16, .val_bits = 8 };
 static const struct apple_pmu_i2c_info apple_pmu_i2c_chestnut_info = { .reg_bits = 8, .val_bits = 8 };
+/*
+ * The iPhone 4S's D1881 (ADT "pmu,d1881", i2c0 0x74) takes the same 8-bit
+ * register address as the D1946: an i2cdump in byte mode (one address byte,
+ * then a read per register) lands on the chip's own map -- the LDO group
+ * registers at 0x20..0x26, the strings at 0x3a..0x3c, the dither at 0x7a --
+ * and those values match the D1881's LDO table in the 12H321 kernelcache
+ * (AppleD1881PMU, 12-byte entries at 0x80ceeed0).  Every entry there ends in
+ * (group register, mask), and the live bytes agree: 0x23 = 0xa0 has bit 0x40
+ * (LDO 19) set, 0x22 = 0x2b has the digitizer's 0x02 (LDO 15) and lacks 0x04
+ * (LDO 12), i.e. iBoot left that one rail off.
+ *
+ * Its GPIOs are the D1946's again: _setGPIOFunction computes gpio + 0x61, and
+ * the ADT's gpio-pin-config holds eleven 32-bit entries, pins 0..10 -- which
+ * is also where the named event pins stop (accel is GPIO 11 in the ADT's own
+ * event_name-gpio11, but it is an SoC pin, not a PMU one).
+ */
+static const struct apple_pmu_i2c_info apple_pmu_i2c_d1881_info = {
+    .reg_bits = 8, .val_bits = 8, .gpio_cfg = 0x61, .ngpio = 11,
+};
 /*
  * The PMU on this board is a D1946 -- the ADT node is "pmu,d1946" and the only
  * PMU driver in the 12H321 cache is AppleD1946PMU -- and it takes an 8-bit
@@ -46,7 +66,7 @@ static const struct apple_pmu_i2c_info apple_pmu_i2c_chestnut_info = { .reg_bits
  * _setLDO's bounds check of 0x16.
  */
 static const struct apple_pmu_i2c_info apple_pmu_i2c_d1946_info = {
-    .reg_bits = 8, .val_bits = 8, .gpio_cfg = 0x61,
+    .reg_bits = 8, .val_bits = 8, .gpio_cfg = 0x61, .ngpio = 18,
 };
 /*
  * The iPad 3's D1974 (ADT "pmu,d1974") takes the same 8-bit addressing and
@@ -56,7 +76,7 @@ static const struct apple_pmu_i2c_info apple_pmu_i2c_d1946_info = {
  * D1946's power-off is not checked against this chip.
  */
 static const struct apple_pmu_i2c_info apple_pmu_i2c_d1974_info = {
-    .reg_bits = 8, .val_bits = 8, .gpio_cfg = 0x64,
+    .reg_bits = 8, .val_bits = 8, .gpio_cfg = 0x64, .ngpio = 18,
 };
 /*
  * Power-off, the way AppleD1946PMU::_shutdownGated does it (kernelcache
@@ -224,7 +244,8 @@ static int apple_pmu_gpio_direction_input(struct gpio_chip *gc, unsigned int n)
     return apple_pmu_gpio_get_direction(gc, n) == GPIO_LINE_DIRECTION_IN ? 0 : -EPERM;
 }
 
-static int apple_pmu_gpio_register(struct apple_pmu_i2c *pmu, unsigned int cfg_base)
+static int apple_pmu_gpio_register(struct apple_pmu_i2c *pmu, unsigned int cfg_base,
+                                   unsigned int ngpio)
 {
     struct apple_pmu_gpio *g = devm_kzalloc(pmu->dev, sizeof(*g), GFP_KERNEL);
     struct gpio_chip *gc;
@@ -238,7 +259,7 @@ static int apple_pmu_gpio_register(struct apple_pmu_i2c *pmu, unsigned int cfg_b
     gc->parent = pmu->dev;
     gc->owner = THIS_MODULE;
     gc->base = -1;
-    gc->ngpio = D1946_NGPIO;
+    gc->ngpio = ngpio ?: D1946_NGPIO;
     gc->can_sleep = true;
     gc->get_direction = apple_pmu_gpio_get_direction;
     gc->direction_input = apple_pmu_gpio_direction_input;
@@ -249,6 +270,7 @@ static int apple_pmu_gpio_register(struct apple_pmu_i2c *pmu, unsigned int cfg_b
 }
 
 static const struct of_device_id apple_pmu_i2c_of_match[] = {
+    { .compatible = "apple,pmu-d1881", .data = &apple_pmu_i2c_d1881_info },
     { .compatible = "apple,pmu-d1974", .data = &apple_pmu_i2c_d1974_info },
     { .compatible = "apple,pmu-d1946", .data = &apple_pmu_i2c_d1946_info },
     { .compatible = "apple,pmu-d2333", .data = &apple_pmu_i2c_d2333_info },
@@ -302,9 +324,14 @@ static int apple_pmu_i2c_probe(struct i2c_client *i2c)
      * 0x20c and 0x213 are LDO 12 and LDO 19, both in range -- so the real
      * registers would be 0x3b and 0x42.  The dump settles it. */
     {
-        static const struct { unsigned first, last; } banks[] = {
+        struct { unsigned first, last; } banks[] = {
             { 0x00, 0xff },
         };
+
+        /* The D1881's 0x01..0x09 are its event registers and clear on a read;
+         * a bring-up dump has no business throwing those away. */
+        if (info == &apple_pmu_i2c_d1881_info)
+            banks[0].first = 0x10;
         unsigned b, r, c;
         char line[80];
 
@@ -334,7 +361,7 @@ static int apple_pmu_i2c_probe(struct i2c_client *i2c)
     }
 
     if (info->gpio_cfg && of_property_read_bool(node, "gpio-controller")) {
-        ret = apple_pmu_gpio_register(pmu, info->gpio_cfg);
+        ret = apple_pmu_gpio_register(pmu, info->gpio_cfg, info->ngpio);
         if (ret)
             dev_warn(&i2c->dev, "no GPIOs: %d\n", ret);
     }

@@ -45,7 +45,7 @@ including the parts that didn't work.
 |--------|-------|------|----------|--------|-------|
 | iPad mini 1 (Wi-Fi) | iPad2,5 / A1432 | Apple A5 (S5L8942X) | p105ap | desktop, touch, Wi-Fi, GPU, both cameras | this README, repository root |
 | iPad 2 (Wi-Fi) *(experimental)* | iPad2,1 / A1395 | Apple A5 (S5L8940X) | k93ap | desktop (NFS), touch, Wi-Fi, Bluetooth, speaker, headphones, built-in and headset microphones, both cameras, volume buttons, GPU, sensors; boots from iOS without a computer | [docs/k93-bringup.md](docs/k93-bringup.md) |
-| iPhone 4S *(experimental, not yet on hardware)* | iPhone4,1 / A1387 | Apple A5 (S5L8940X) | n94ap | build, boot chain, kernel and bundle made and verified offline: both cores, UART console, USB gadget, 640x960 framebuffer, I2C sensors, battery gauge, buttons.  The D1881 PMU (backlight, charging, touch, Wi-Fi, audio) is next | [docs/n94-bringup.md](docs/n94-bringup.md) |
+| iPhone 4S *(experimental)* | iPhone4,1 / A1387 | Apple A5 (S5L8940X) | n94ap | boots to a shell on hardware: both cores, UART console, USB gadget (ssh over the cable), full-panel 640x960 console, I2C sensors, battery gauge, buttons.  The D1881 PMU is bound (its registers dump, its 11 GPIOs, the digitizer's rails); its backlight control, charger encoding and shutdown sequence are next, then the digitizer | [docs/n94-bringup.md](docs/n94-bringup.md) |
 | iPhone 11 | iPhone12,1 | Apple A13 (T8030) | n104ap | shell, network over USB, touch, XFCE, Wi-Fi, Bluetooth, internal storage | [`a13/`](../a13/README.md) |
 
 The iPad 2 is the tree's second board, tested on one device (iOS 6.1.3,
