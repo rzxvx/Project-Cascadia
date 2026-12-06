@@ -1,0 +1,66 @@
+dwc2 gadget: an OUT endpoint NAKs whenever it has no request queued.
+
+dwc2_hsotg_ep_enable set NAK only on isochronous OUT endpoints, and in
+descriptor DMA nothing set it when an OUT endpoint's queue ran empty
+(buffer DMA sets it in hardware when a transfer completes; descriptor
+DMA only from core 2.93a, with DCFG.EnDevOutNak, which this driver does
+not set).  Such an endpoint takes a host packet into the RxFIFO all OUT
+endpoints share, and in DMA mode nothing can take it out: RXFLVL stays
+on and every OUT endpoint stops (ECM, EP0 SETUPs) until a VBUS cycle
+resets the core.  Measured on the iPad mini, core 2.72a, descriptor DMA,
+2026-12-05: one byte into the never-opened ACM port of g_cdc; and, with
+the port opened and closed once on the device (u_serial leaves 16
+requests and queues none while closed), the 17th AT command.  With this
+patch both pass, and ModemManager's probes; a burst (64 KB at once into
+the closed port) still gets a packet in before the driver's NAK on that
+core in descriptor DMA -- see 0009.
+
+diff --git a/drivers/usb/dwc2/gadget.c b/drivers/usb/dwc2/gadget.c
+--- a/drivers/usb/dwc2/gadget.c
++++ b/drivers/usb/dwc2/gadget.c
+@@ -1754,8 +1754,22 @@
+ 		dwc2_hsotg_start_req(hsotg, hs_ep, hs_req, false);
+ 		return;
+ 	}
+-	if (!hs_ep->isochronous)
++	if (!hs_ep->isochronous) {
++		/*
++		 * Nothing more queued: an OUT endpoint NAKs again until
++		 * something is (see dwc2_hsotg_ep_enable).  Buffer DMA sets
++		 * that NAK in hardware when a transfer completes; descriptor
++		 * DMA does not before core 2.93a (DCFG.EnDevOutNak), and a
++		 * function may queue nothing for a while: u_serial queues none
++		 * while its tty is closed, so 16 packets into a closed ACM port
++		 * used up its requests and the 17th stopped all OUT traffic.
++		 * A packet right behind the last one can still get in before
++		 * this NAK; such a core is safe only in buffer DMA.
++		 */
++		if (!dir_in && hs_ep->index)
++			dwc2_set_bit(hsotg, DOEPCTL(hs_ep->index), DXEPCTL_SNAK);
+ 		return;
++	}
+ 
+ 	if (dir_in) {
+ 		dev_dbg(hsotg->dev, "%s: No more ISOC-IN requests\n",
+@@ -4291,6 +4305,21 @@
+ 			epctrl |= DXEPCTL_CNAK;
+ 	}
+ 
++	/*
++	 * An OUT endpoint NAKs whenever it has no request: here until the first
++	 * is queued (dwc2_hsotg_start_req clears the NAK when it starts one),
++	 * and in dwc2_gadget_start_next_request when its queue runs empty.
++	 * Without it only isochronous OUT endpoints did, and the core takes a
++	 * packet for an endpoint that has no buffer -- u_serial queues none
++	 * until its tty is opened.  In DMA mode nothing takes that packet out
++	 * of the RxFIFO every OUT endpoint shares, so all OUT traffic stops,
++	 * EP0's SETUPs included, until a core reset; a USB reset does not
++	 * clear it.  Seen on the iPad mini (descriptor DMA, core 2.72a): one
++	 * byte into the never-opened ACM port of g_cdc stopped its network.
++	 */
++	if (!dir_in)
++		epctrl |= DXEPCTL_SNAK;
++
+ 	dev_dbg(hsotg->dev, "%s: write DxEPCTL=0x%08x\n",
+ 		__func__, epctrl);
+ 
