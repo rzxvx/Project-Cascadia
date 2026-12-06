@@ -62,6 +62,7 @@ esac
 # And which iPad: one image boots both.
 case "$(cascadia-board 2>/dev/null)" in
     k93) model="iPad 2 Wi-Fi (K93AP / S5L8940X)" ;;
+    n94) model="iPhone 4S (N94AP / S5L8940X)" ;;
     *)   model="iPad mini 1st gen (P105AP / S5L8942X)" ;;
 esac
 if grep -q -e @ROOT@ -e @MODEL@ /etc/motd 2>/dev/null; then
@@ -295,7 +296,7 @@ fi
 if [ -e /etc/wifi/auto ] && [ -x /usr/bin/wifi ]; then
     setsid /usr/bin/wifi up >/tmp/wifi.log 2>&1 </dev/null &
     msg "P105: Wi-Fi -- joining the remembered networks (/tmp/wifi.log)"
-elif [ -x /usr/bin/wifi ] && [ "$BOARD" != k93 ]; then
+elif [ -x /usr/bin/wifi ] && [ "$BOARD" != k93 ] && [ "$BOARD" != n94 ]; then
     # not joining anything, but the chip has to come up all the same: it now
     # and then needs a power cycle, which `wifi chip` gives it.  The iPad
     # mini's HSIC chip only: on the iPad 2 the MMC core and brcmfmac bring the
@@ -307,7 +308,7 @@ fi
 # -------------------------------------------------------------- USB host ---
 # /etc/usb-host/auto: the Lightning port is the host from the boot on, the
 # console and network over the cable given up for it.  `usb-host off` gives them back until the next boot.
-if [ -e /etc/usb-host/auto ] && [ -x /usr/bin/usb-host ] && [ "$BOARD" != k93 ]; then
+if [ -e /etc/usb-host/auto ] && [ -x /usr/bin/usb-host ] && [ "$BOARD" != k93 ] && [ "$BOARD" != n94 ]; then
     setsid /usr/bin/usb-host on >/tmp/usb-host.log 2>&1 </dev/null &
     msg "P105: USB -- the port is the host (/etc/usb-host/auto, /tmp/usb-host.log)"
 fi

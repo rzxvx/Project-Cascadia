@@ -15,6 +15,7 @@ Photos and screenshots of every device: [gallery/](gallery/README.md).
 |---|---|---|---|---|
 | iPad mini 1 (Wi-Fi) | iPad2,5 / A1432 / p105ap | Apple A5 (S5L8942X) | Linux 6.12: both cores, both cameras, usb-host, touch, Wi-Fi, Bluetooth, speakers, battery, the GPU (OpenGL ES 2.0 / GL 2.1), a Wayland desktop (labwc); on the iPad's own NAND next to iOS 8.4.1 (the only version checked), started from the Cascadia app without a computer (or over the cable from an NFS root); iOS's files readable | [devices/a5](devices/a5/README.md) · [quickstart](devices/a5/docs/QUICKSTART.md) |
 | iPad 2 (Wi-Fi) | iPad2,1 / A1395 / k93ap | Apple A5 (S5L8940X) | Linux 6.12: both cores, touch, Wi-Fi, Bluetooth, the speaker, headphones, the built-in and a headset's microphone, both cameras, the volume buttons, battery and charging, sensors (autorotate), the GPU, XFCE over NFS; boots from its jailbroken iOS without a computer | [K93 bring-up](devices/a5/docs/k93-bringup.md) |
+| iPhone 4S | iPhone4,1 / A1387 / n94ap | Apple A5 (S5L8940X) | Built and verified offline, not yet run on hardware: Linux 6.12 with both cores, serial console, USB console/network/SSH, the 640x960 framebuffer and the I2C sensors.  The D1881 PMU (backlight, charging, touch, Wi-Fi, audio) still needs a driver | [N94 bring-up](devices/a5/docs/n94-bringup.md) |
 | iPhone XR | iPhone11,8 / N841AP | Apple A12 (T8020) | as its author reports it: Linux 7.3, framebuffer, touch, USB networking/SSH, Wi-Fi, UART Bluetooth, Debian/XFCE over NFS -- not built or tested by the maintainer | [devices/a12](devices/a12/README.md) · [Debian/XFCE](devices/a12/DEBIAN_XFCE_NFS.md) |
 | iPad 7 (Wi-Fi) | iPad7,11 / J171AP | Apple A10 (T8010) | an open boot chain (checkm8 by gaster, patched iBSS, m1n1, no checkra1n); Linux 7.2 over USB (shell, network, SSH), the internal NVMe (read-only), battery, multi-touch with the on-screen keyboard, Alpine on its own 10 GB partition next to iPadOS (APFS shrunk by iPadOS itself), the Mac's internet over USB, labwc (Wayland) drawn by the CPU, GPU, Wi-Fi and Bluetooth; sound and rotation in progress | [devices/a10](devices/a10/README.md) |
 | iPad 8 (Wi-Fi)  | iPad11,6 / A2270 / J171aAP | Apple A12 (T8020) | Contributor-tested Linux 7.3: native display/brightness, touch, USB networking/SSH, Wi-Fi, UART Bluetooth and G11 GPU-accelerated Omarchy over NFS. Internal-speaker audio and volume controls contributor-tested; sustained-rendering fix awaits hardware retest | [devices/a12](devices/a12/README.md) (`--device ipad8`) · [display](devices/a12/DISPLAY.md) · [GPU](devices/a12/GPU.md) · [audio](devices/a12/AUDIO.md) |
@@ -31,6 +32,8 @@ cd Project-Cascadia
 ./cascadia a5 install         # iPad mini 1: everything, step by step
 ./cascadia k93 firmware       # iPad 2 (experimental): then build and flash --kdfu, from
                               # its jailbroken iOS -- devices/a5/docs/k93-bringup.md
+./cascadia n94 firmware       # iPhone 4S (experimental): build and flash --kdfu, from
+                              # its jailbroken iOS -- devices/a5/docs/n94-bringup.md
 ./cascadia a12 doctor         # iPhone XR (experimental, contributed): its host requirements
 ./cascadia a12 --device ipad8 doctor  # iPad 8 Wi-Fi (experimental, contributed)
 ./cascadia a13 doctor         # iPhone 11: what this machine is missing

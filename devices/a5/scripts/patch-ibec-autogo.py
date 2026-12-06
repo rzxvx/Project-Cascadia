@@ -38,6 +38,32 @@ DONE_FLAG = 0x9FF48BB0
 USB_CONTINUE = 0x9FF201A4
 PKT = 0x8000
 
+# Some iBoot builds have no callable cache-flush entry at a stable address.
+# CACHE_FLUSH = 0 then has the trampoline issue the maintenance itself: clean
+# and invalidate the whole D-cache by set/way (4 ways x 256 sets, the A9's
+# 32 KiB), then invalidate the I-cache, so the freshly DMA'd payload at
+# 0x80000000 is what the CPU fetches.
+INLINE_FLUSH = """\
+    movs r2, #0
+1:
+    movs r0, #0
+2:
+    lsls r3, r0, #5
+    orr.w r3, r3, r2, lsl #30
+    mcr p15, 0, r3, c7, c14, 2
+    adds r0, r0, #1
+    cmp r0, #256
+    bne 2b
+    adds r2, r2, #1
+    cmp r2, #4
+    bne 1b
+    dsb sy
+    movs r0, #0
+    mcr p15, 0, r0, c7, c5, 0
+    dsb sy
+    isb sy
+"""
+
 
 def iboot_base(data: bytes) -> int:
     import struct
@@ -111,9 +137,11 @@ _hook:
 def build_trampoline(base: int) -> bytes:
     tramp_va = base + TRAMPOLINE_OFF
     ld = f"SECTIONS {{ . = {tramp_va:#x}; .text : {{ *(.text*) }} }}\n"
+    flush = (f"    bl {CACHE_FLUSH:#x}\n" if CACHE_FLUSH else INLINE_FLUSH)
     asm = f"""\
 .syntax unified
 .thumb
+.arch armv7-a
 .global autogo_eof
 autogo_eof:
     ldr r1, [r4, #0x10]
@@ -121,8 +149,7 @@ autogo_eof:
     bhs not_eof
 
     ldr r6, [r5, #4]
-    bl {CACHE_FLUSH:#x}
-    mov r1, r6
+{flush}    mov r1, r6
     blx r1
 
 not_eof:
@@ -167,8 +194,13 @@ def verify_patch(data: bytes, base: int) -> None:
                 bls.append(int(m2.group(1), 16))
         if insn.mnemonic == "bx":
             bxs.append(insn.op_str)
-    if CACHE_FLUSH not in bls:
-        raise SystemExit(f"trampoline missing cache flush: {bls!r}")
+    if CACHE_FLUSH:
+        if CACHE_FLUSH not in bls:
+            raise SystemExit(f"trampoline missing cache flush: {bls!r}")
+    else:
+        mcr = [i for i in tramp if i.mnemonic == "mcr"]
+        if not mcr or not any(i.mnemonic == "isb" for i in tramp):
+            raise SystemExit("trampoline is missing its inline cache maintenance")
     blxs = [insn.op_str for insn in tramp if insn.mnemonic == "blx"]
     if not any("r1" in x for x in blxs) and not any("r1" in x for x in bxs):
         raise SystemExit(f"trampoline missing blx/bx r1: blx={blxs!r} bx={bxs!r}")

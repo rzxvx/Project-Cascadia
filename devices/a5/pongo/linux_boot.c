@@ -29,9 +29,11 @@ typedef unsigned int u32;
 
 #define draw_u32(x, y, v, c) draw_u32_hex8(x, y, v, c, SCALE)
 
-/* build-bundle.sh LOADER_FLAGS picks the board (./cascadia k93 build) */
+/* build-bundle.sh LOADER_FLAGS picks the board (./cascadia k93|n94 build) */
 #ifdef BOARD_K93
 #define BOARD_NAME	"K93"
+#elif defined(BOARD_N94)
+#define BOARD_NAME	"N94"
 #else
 #define BOARD_NAME	"P105"
 #endif

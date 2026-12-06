@@ -64,7 +64,13 @@ case "$BOARD" in
           # landscape 1024x768 scanout; the stack below the kernel at
           # 0x80008000, not inside it (docs/k93-bringup.md)
           BOARD_LOADER_FLAGS="-DBOARD_K93 -DFB_TEXT_W=1024 -DFB_TEXT_H=768 -DFB_TEXT_STRIDE=4096 -DBOOT_STACK_TOP=0x80007000" ;;
-    *) printf 'error: unknown BOARD=%s (p105 or k93)\n' "$BOARD" >&2; exit 1 ;;
+    n94)  BOARD_MODEL="iPhone4,1"; BOARD_DESC="iPhone 4S (iPhone4,1)"
+          BOARD_FW="$ROOT/build/n94/firmware"; BOARD_KEEP="$ROOT/build/n94/keep"
+          BOARD_CONFIG_EXTRA="config/n94ap.config"
+          # portrait 640x960 scanout, the same DRAM space and kernel load
+          # address as the iPad 2 (docs/n94-bringup.md)
+          BOARD_LOADER_FLAGS="-DBOARD_N94 -DFB_TEXT_W=640 -DFB_TEXT_H=960 -DFB_TEXT_STRIDE=2560 -DBOOT_STACK_TOP=0x80007000" ;;
+    *) printf 'error: unknown BOARD=%s (p105, k93 or n94)\n' "$BOARD" >&2; exit 1 ;;
 esac
 export BOARD BOARD_MODEL BOARD_FW BOARD_KEEP
 
@@ -187,11 +193,15 @@ download_ipsw() {
 }
 
 cmd_firmware() {
-    # The iPad 2: its own IPSW for the boot chain, its own iOS for the rest
-    # (tools/k93-firmware.sh says why).
+    # The iPad 2 and the iPhone 4S: their own IPSWs for the boot chain.
     if [ "$BOARD" = k93 ]; then
         ensure_image
         IMAGE="$IMAGE" bash "$ROOT/tools/k93-firmware.sh"
+        return
+    fi
+    if [ "$BOARD" = n94 ]; then
+        ensure_image
+        IMAGE="$IMAGE" bash "$ROOT/tools/n94-firmware.sh"
         return
     fi
     # The image builds iBoot32Patcher from source and the img3 decrypt/encrypt
@@ -272,7 +282,7 @@ cmd_doctor() {
     fi
 
     say "tree"
-    for p in build/linux/Makefile build/initramfs-root/init dtb/p105ap.dtb; do
+    for p in build/linux/Makefile build/initramfs-root/init "dtb/${BOARD}ap.dtb"; do
         # The hint is picked outside $(...): macOS's /bin/bash 3.2 cannot parse
         # a case statement inside a command substitution.
         if [ -e "$p" ]; then note "ok:      $p"
@@ -595,7 +605,9 @@ cmd_rootfs() {
 make_overlay() {
     OVL="$ROOT/build/overlay"
     rm -rf "$OVL"; mkdir -p "$OVL"
-    if [ "$BOARD" = k93 ]; then make_overlay_k93; else make_overlay_p105; fi
+    if [ "$BOARD" = k93 ]; then make_overlay_k93
+    elif [ "$BOARD" = n94 ]; then make_overlay_n94
+    else make_overlay_p105; fi
     make_overlay_common
 }
 
@@ -617,8 +629,23 @@ make_overlay_k93() {
     done
 }
 
+# The iPhone 4S's Apple files.  Only the GPU's microkernel is usable yet:
+# the digitizer, Wi-Fi and audio all wait for the D1881 PMU driver
+# (docs/n94-bringup.md), so firmware for them is not shipped.
+make_overlay_n94() {
+    local f
+    mkdir -p "$OVL/lib/firmware/apple"
+    for f in apple/sgx543.fw; do
+        if [ -s "$BOARD_FW/$f" ]; then
+            cp "$BOARD_FW/$f" "$OVL/lib/firmware/$f"
+            note "ok: $f ($BOARD_FW)"
+        else
+            note "note: no $f yet -- ./cascadia n94 firmware"
+        fi
+    done
+}
+
 make_overlay_p105() {
-    # The digitizer's firmware is Apple's, so it comes out of the user's IPSW
     # with the boot chain rather than out of the repository.  Before build/keep
     # is laid over the tree, so a copy there still wins.
     if [ -s "$ROOT/build/firmware/P105.mtprops" ]; then
@@ -867,7 +894,7 @@ cmd_build() {
     ( cd "$ROOT/build/initramfs-root" && rm -f lib/firmware/P105.mtprops lib/firmware/brcm/brcmfmac4334.bin \
           lib/firmware/brcm/BCM4334B0.hcd lib/firmware/apple/sgx543.fw root/.ssh/authorized_keys \
           etc/dropbear/dropbear_ed25519_host_key etc/nfsroot etc/build-date )
-    for k in "$ROOT/build/keep" "$ROOT/build/k93/keep"; do
+    for k in "$ROOT/build/keep" "$ROOT/build/k93/keep" "$ROOT/build/n94/keep"; do
         [ -d "$k" ] || continue
         ( cd "$k" && find . -type f ) | while read -r f; do rm -f "$ROOT/build/initramfs-root/$f"; done
     done
@@ -1191,11 +1218,11 @@ host_tool() {
 # The iPad mini's own: its prebuilt releases, its NAND install, its app.  The
 # iPad 2 builds its kernel here and keeps Linux on its NAND its own way
 # (docs/k93-bringup.md).
-if [ "$BOARD" = k93 ]; then
+if [ "$BOARD" = k93 ] || [ "$BOARD" = n94 ]; then
     case "${1:-}" in
         get|install|uninstall|nand-volume)
-            fail "./cascadia k93 $1 is the iPad mini's (its prebuilt releases, its NAND install) -- for the iPad 2: ./cascadia k93 firmware, rootfs, build, flash (docs/k93-bringup.md)" ;;
-        dev) case "${2:-}" in release|promote) fail "./cascadia k93 dev $2: the releases are the iPad mini's" ;; esac ;;
+            fail "./cascadia $BOARD $1 is the iPad mini's (its prebuilt releases, its NAND install) -- for $BOARD_DESC: ./cascadia $BOARD firmware, rootfs, build, flash (docs/n94-bringup.md)" ;;
+        dev) case "${2:-}" in release|promote) fail "./cascadia $BOARD dev $2: the releases are the iPad mini's" ;; esac ;;
     esac
 fi
 
@@ -1205,7 +1232,7 @@ case "${1:-}" in
     rootfs) cmd_rootfs ;;
     build)  cmd_build ;;
     firmware) cmd_firmware ;;
-    mtcal)  if [ "$BOARD" = k93 ]; then cmd_firmware      # it fetches the calibration with the rest
+    mtcal)  if [ "$BOARD" = k93 ] || [ "$BOARD" = n94 ]; then cmd_firmware  # it fetches the calibration with the rest
             else bash "$ROOT/tools/mtcal.sh"; fi ;;
     flash)  shift; bash "$ROOT/tools/flash.sh" "$@" ;;
     link)   bash "$ROOT/tools/host-link.sh" ;;
