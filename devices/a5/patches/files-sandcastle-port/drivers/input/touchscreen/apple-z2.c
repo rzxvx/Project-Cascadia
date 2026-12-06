@@ -25,6 +25,8 @@
 #include <linux/miscdevice.h>
 #include <linux/uaccess.h>
 #include <linux/math64.h>
+#include <linux/firmware.h>
+#include <linux/crc32.h>
 
 struct hxt_metrics {
     int left, right;
@@ -50,6 +52,13 @@ struct hxt_metrics {
 static int hxt_dbg;
 module_param_named(debug, hxt_dbg, int, 0644);
 MODULE_PARM_DESC(debug, "lines of boot/report tracing left to print");
+
+/* Off by default: z2-boot keeps the bootload (through /dev/hx-touch) until
+ * every board whose device tree describes it has run without it.
+ * apple_z2.kload=1 on the kernel command line lets the driver load it. */
+static bool hxt_kload;
+module_param_named(kload, hxt_kload, bool, 0444);
+MODULE_PARM_DESC(kload, "load the Z2 firmware from the kernel when the device tree describes it (default off)");
 
 #define hxt_trace(hxt, fmt, ...) do {                                   \
         if(hxt_dbg > 0) {                                               \
@@ -83,6 +92,15 @@ struct hx_touch_data {
     struct touchscreen_properties prop;
     unsigned read_tag;
     unsigned nirq, nxfer, nbytes, nframes, nretries;
+    /* The kernel bootload (firmware-name in the DT): the files, the board's
+     * values (z2-boot -Z's -F, -E, -C, -b, -f), and its state. */
+    const char *fw_name, *cal_name;
+    u32 fll_mval, exec_addr, cal_addr;
+    u8 scan_report[4];
+    bool cal_first;
+    enum { Z2_BOOT_NONE, Z2_BOOT_LOADING, Z2_BOOT_READY, Z2_BOOT_FAILED } boot;
+    u8 boot_pkt[2 + 10 + 0x3f0 + 4];
+    u8 d9[64];
 };
 
 #define miscdev_to_hxt(md) container_of(md, struct hx_touch_data, misc_dev)
@@ -193,6 +211,17 @@ static int hx_touch_xfer(struct hx_touch_data *hxt, const u8 *tx, u8 *rx, unsign
     gpiod_direction_output(hxt->gpiod_cs, 1);
     usleep_range(1000, 1200);
     return ret;
+}
+
+/* One line per SPI transfer of the bootload, the same from the misc device
+ * (z2-boot) and from the kernel's own bootload, so the two can be compared:
+ * length, CRC-32 of what went out and of what came back, the first bytes. */
+static void hx_touch_trace_spi(struct hx_touch_data *hxt, const u8 *tx, const u8 *rx, unsigned n)
+{
+    unsigned m = min(n, 16u);
+
+    hxt_trace(hxt, "spi %u tx %08x rx %08x: %*ph -> %*ph\n", n, crc32_le(~0, tx, n) ^ ~0,
+              crc32_le(~0, rx, n) ^ ~0, m, tx, m, rx);
 }
 
 #define Z2_MAX_PACKET   1944    /* device info e2: 0x798 */
@@ -308,14 +337,9 @@ static irqreturn_t hx_touch_irq_handler(int irq, void *dev_id)
     return IRQ_HANDLED;
 }
 
-static int hx_touch_misc_dev_open(struct inode *inode, struct file *filp)
+static int hx_touch_power_on(struct hx_touch_data *hxt)
 {
-    struct hx_touch_data *hxt = miscdev_to_hxt(filp->private_data);
     int ret;
-
-    pr_err("Z2-OPEN: enter\n");
-    if(hxt->misc_dev_inuse)
-        return -EBUSY;
 
     /* Rails first (over I2C, through the PMU), then reset and chip select,
      * then the 32 kHz clock.  An older note here said reset "clobbers SCL":
@@ -375,15 +399,11 @@ static int hx_touch_misc_dev_open(struct inode *inode, struct file *filp)
     enable_irq(hxt->virq);
 
     hxt->nirq = hxt->nxfer = hxt->nbytes = hxt->nframes = hxt->nretries = 0;
-    hxt->misc_dev_inuse = 1;
-    pr_err("Z2-OPEN: done\n");
     return 0;
 }
 
-static int hx_touch_misc_dev_release(struct inode *inode, struct file *filp)
+static void hx_touch_power_off(struct hx_touch_data *hxt)
 {
-    struct hx_touch_data *hxt = miscdev_to_hxt(filp->private_data);
-
     disable_irq(hxt->virq);
     gpiod_direction_output(hxt->gpiod_reset, 0);
     usleep_range(2000, 2500);
@@ -401,8 +421,33 @@ static int hx_touch_misc_dev_release(struct inode *inode, struct file *filp)
     }
 
     hxt->rx_size = hxt->rx_rdptr = 0;
-    hxt->misc_dev_inuse = 0;
     hxt->ready = 0;
+}
+
+static int hx_touch_misc_dev_open(struct inode *inode, struct file *filp)
+{
+    struct hx_touch_data *hxt = miscdev_to_hxt(filp->private_data);
+    int ret;
+
+    /* The kernel's bootload owns the chip, unless it failed. */
+    if(hxt->misc_dev_inuse || hxt->boot == Z2_BOOT_LOADING || hxt->boot == Z2_BOOT_READY)
+        return -EBUSY;
+
+    pr_err("Z2-OPEN: enter\n");
+    ret = hx_touch_power_on(hxt);
+    if(ret)
+        return ret;
+    hxt->misc_dev_inuse = 1;
+    pr_err("Z2-OPEN: done\n");
+    return 0;
+}
+
+static int hx_touch_misc_dev_release(struct inode *inode, struct file *filp)
+{
+    struct hx_touch_data *hxt = miscdev_to_hxt(filp->private_data);
+
+    hx_touch_power_off(hxt);
+    hxt->misc_dev_inuse = 0;
     return 0;
 }
 
@@ -442,9 +487,8 @@ static ssize_t hx_touch_misc_dev_write(struct file *filp, const char __user *uda
 
     /* The commands hx-touchd sends once the firmware is in (0xE1..0xEE, 16
      * bytes each) and what comes back; the upload itself is only counted. */
-    if(sz == 16 && hxt->tx_data[0] >= 0xE0)
-        hxt_trace(hxt, "cmd %16ph -> %16ph\n", hxt->tx_data, hxt->rx_data + hxt->rx_size);
-    else {
+    hx_touch_trace_spi(hxt, hxt->tx_data, hxt->rx_data + hxt->rx_size, sz);
+    if(!(sz == 16 && hxt->tx_data[0] >= 0xE0)) {
         hxt->nxfer++;
         hxt->nbytes += sz;
     }
@@ -485,6 +529,36 @@ static ssize_t hx_touch_misc_dev_read(struct file *filp, char __user *udata, siz
     return sz;
 }
 
+static void hx_touch_reset(struct hx_touch_data *hxt)
+{
+    mutex_lock(&hxt->mutex);
+    hxt->ready = 0;
+    gpiod_direction_output(hxt->gpiod_cs, 1);
+    usleep_range(1000, 1500);
+    gpiod_direction_output(hxt->gpiod_reset, 0);
+    usleep_range(2000, 2500);
+    gpiod_direction_output(hxt->gpiod_reset, 1);
+    mutex_unlock(&hxt->mutex);
+}
+
+static int hx_touch_ready(struct hx_touch_data *hxt)
+{
+    if(hxt->ready)
+        return -EINVAL;
+    gpiod_direction_output(hxt->gpiod_cs, 1);
+    if(hxt->gpiod_dl)
+        gpiod_direction_output(hxt->gpiod_dl, 0);
+
+    mutex_lock(&hxt->mutex);
+    hxt_trace(hxt, "READY after %u ATTN, %u other transfers (%u bytes); metrics x %d..%d y %d..%d\n",
+              hxt->nirq, hxt->nxfer, hxt->nbytes, hxt->metrics.left, hxt->metrics.right,
+              hxt->metrics.top, hxt->metrics.bottom);
+    hxt->ready = 1;
+    hx_touch_read_all_reports(hxt);
+    mutex_unlock(&hxt->mutex);
+    return 0;
+}
+
 static long hx_touch_misc_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
     struct hx_touch_data *hxt = miscdev_to_hxt(filp->private_data);
@@ -506,30 +580,10 @@ static long hx_touch_misc_dev_ioctl(struct file *filp, unsigned int cmd, unsigne
         gpiod_direction_output(hxt->gpiod_dl, !!arg);
         return 0;
     case HXT_IOC_RESET:
-        mutex_lock(&hxt->mutex);
-        hxt->ready = 0;
-        gpiod_direction_output(hxt->gpiod_cs, 1);
-        usleep_range(1000, 1500);
-        gpiod_direction_output(hxt->gpiod_reset, 0);
-        usleep_range(2000, 2500);
-        gpiod_direction_output(hxt->gpiod_reset, 1);
-        mutex_unlock(&hxt->mutex);
+        hx_touch_reset(hxt);
         return 0;
     case HXT_IOC_READY:
-        if(hxt->ready)
-            return -EINVAL;
-        gpiod_direction_output(hxt->gpiod_cs, 1);
-        if(hxt->gpiod_dl)
-            gpiod_direction_output(hxt->gpiod_dl, 0);
-
-        mutex_lock(&hxt->mutex);
-        hxt_trace(hxt, "READY after %u ATTN, %u other transfers (%u bytes); metrics x %d..%d y %d..%d\n",
-                  hxt->nirq, hxt->nxfer, hxt->nbytes, hxt->metrics.left, hxt->metrics.right,
-                  hxt->metrics.top, hxt->metrics.bottom);
-        hxt->ready = 1;
-        hx_touch_read_all_reports(hxt);
-        mutex_unlock(&hxt->mutex);
-        return 0;
+        return hx_touch_ready(hxt);
     case HXT_IOC_SETUP_IRQ:
         if(hxt->ready)
             return -EINVAL;
@@ -573,6 +627,466 @@ static const struct file_operations hx_touch_misc_dev_fops = {
     .write = hx_touch_misc_dev_write,
     .unlocked_ioctl = hx_touch_misc_dev_ioctl,
 };
+
+/* ---- the Z2 bootload in the kernel -------------------------------------
+ *
+ * tools/z2-boot.c -Z, step for step and transfer for transfer, for a board
+ * whose DT names the firmware: the iPad 2's Z2F13 (MTSPIBootloader_Z2).
+ * z2-boot.c describes the HBPP packets and where each step comes from. */
+
+/* One chip-select window, n bytes each way, in pieces of MAX_DATA_CHUNK:
+ * z2-boot's xfer(), which writes and reads the misc device that way. */
+static int z2_xfer(struct hx_touch_data *hxt, const u8 *tx, u8 *rx, size_t n)
+{
+    struct spi_transfer xfer = { .tx_buf = hxt->tx_data, .rx_buf = hxt->rx_data };
+    size_t off, c;
+    int ret = 0;
+
+    gpiod_direction_output(hxt->gpiod_cs, 0);
+    usleep_range(1000, 1200);
+    for(off = 0; off < n && !ret; off += c) {
+        c = min_t(size_t, n - off, MAX_DATA_CHUNK);
+        memcpy(hxt->tx_data, tx + off, c);
+        xfer.len = c;
+        ret = spi_sync_transfer(hxt->spi, &xfer, 1);
+        hx_touch_trace_spi(hxt, hxt->tx_data, hxt->rx_data, c);
+        if(!ret && rx)
+            memcpy(rx + off, hxt->rx_data, c);
+    }
+    gpiod_direction_output(hxt->gpiod_cs, 1);
+    usleep_range(1000, 1200);
+    return ret;
+}
+
+/* A transfer with chip select off, so the controller drives the clock to
+ * its idle level (z2-boot's write and read of 4 bytes between the resets). */
+static void z2_idle_xfer(struct hx_touch_data *hxt)
+{
+    struct spi_transfer xfer = { .tx_buf = hxt->tx_data, .rx_buf = hxt->rx_data, .len = 4 };
+
+    memset(hxt->tx_data, 0, 4);
+    spi_sync_transfer(hxt->spi, &xfer, 1);
+    hx_touch_trace_spi(hxt, hxt->tx_data, hxt->rx_data, 4);
+}
+
+static void z2_arm_attn(struct hx_touch_data *hxt)
+{
+    reinit_completion(&hxt->irq_done);
+}
+
+static bool z2_wait_attn(struct hx_touch_data *hxt, unsigned ms)
+{
+    return wait_for_completion_timeout(&hxt->irq_done, msecs_to_jiffies(ms)) != 0;
+}
+
+static void z2_put32(u8 *p, u32 v)
+{
+    p[0] = v >> 8; p[1] = v; p[2] = v >> 24; p[3] = v >> 16;
+}
+
+static int z2_atn_ack(struct hx_touch_data *hxt, u16 *st)
+{
+    static const u8 tx[2] = { 0x1a, 0xa1 };
+    u8 rx[2];
+    int ret = z2_xfer(hxt, tx, rx, 2);
+
+    if(!ret)
+        *st = rx[0] << 8 | rx[1];
+    return ret;
+}
+
+static int z2_long_atn_ack(struct hx_touch_data *hxt, u32 *v)
+{
+    static const u8 tx[8] = { 0x1a, 0xa1, 0x18, 0xe1, 0x18, 0xe1, 0x18, 0xe1 };
+    u8 rx[8];
+    int ret = z2_xfer(hxt, tx, rx, 8);
+
+    if(!ret)
+        *v = (u32)rx[4] << 24 | (u32)rx[5] << 16 | (u32)rx[2] << 8 | rx[3];
+    return ret;
+}
+
+static bool z2_status_word(u16 w)
+{
+    return w == 0x18e1 || w == 0x1aa1 || w == 0x1f01 || w == 0x4879 ||
+           w == 0x4969 || w == 0x4ad1 || w == 0x4bc1;
+}
+
+static bool z2_hbpp_check(struct hx_touch_data *hxt)
+{
+    u8 tx[16] = { 0x1a, 0xa1 }, rx[16];
+    int i;
+
+    for(i = 2; i < 16; i += 2) {
+        tx[i] = 0x18;
+        tx[i + 1] = 0xe1;
+    }
+    if(z2_xfer(hxt, tx, rx, 16))
+        return false;
+    return z2_status_word(rx[0] << 8 | rx[1]) && z2_status_word(rx[2] << 8 | rx[3]);
+}
+
+static int z2_reg_read(struct hx_touch_data *hxt, u32 addr, u32 *v)
+{
+    u8 p[8] = { 0x1c, 0x73 };
+    u16 c;
+    int ret;
+
+    z2_put32(p + 2, addr);
+    c = hx_touch_sum16(p + 2, 4);
+    p[6] = c >> 8; p[7] = c;
+    z2_arm_attn(hxt);
+    ret = z2_xfer(hxt, p, NULL, 8);
+    if(ret)
+        return ret;
+    z2_wait_attn(hxt, 20);
+    ret = z2_long_atn_ack(hxt, v);
+    hxt_trace(hxt, "read %08x = %08x\n", addr, *v);
+    return ret;
+}
+
+static int z2_reg_write(struct hx_touch_data *hxt, u32 addr, u32 val, u32 mask)
+{
+    u8 p[16] = { 0x1e, 0x33 };
+    u16 c, st = 0;
+    int ret;
+
+    z2_put32(p + 2, addr);
+    z2_put32(p + 6, mask);
+    z2_put32(p + 10, val);
+    c = hx_touch_sum16(p + 2, 12);
+    p[14] = c >> 8; p[15] = c;
+    z2_arm_attn(hxt);
+    ret = z2_xfer(hxt, p, NULL, 16);
+    if(ret)
+        return ret;
+    z2_wait_attn(hxt, 20);
+    ret = z2_atn_ack(hxt, &st);
+    hxt_trace(hxt, "write %08x <- %08x (mask %08x): ack %04x\n", addr, val, mask, st);
+    return ret ?: st == 0x4ad1 ? 0 : -EIO;
+}
+
+/* DATA packets of at most 0x3f0 bytes, each answered by ATN_ACK 4bc1, up to
+ * five tries each; the length padded to whole words with zeros. */
+static int z2_download(struct hx_touch_data *hxt, u32 addr, const u8 *src, size_t len)
+{
+    size_t alen = (len + 3) & ~(size_t)3, off, chunk, i, k;
+    u8 *pkt = hxt->boot_pkt, *o = pkt + 2, w[4];
+    u32 dsum;
+    u16 st = 0;
+    int tries, ret;
+
+    for(off = 0; off < alen; off += chunk) {
+        chunk = min_t(size_t, alen - off, 0x3f0);
+        pkt[0] = 0x18; pkt[1] = 0xe1;
+        o[0] = 0x30; o[1] = 0x01;
+        o[2] = chunk >> 10; o[3] = chunk >> 2;
+        z2_put32(o + 4, addr + off);
+        o[8] = hx_touch_sum16(o + 2, 6) >> 8; o[9] = hx_touch_sum16(o + 2, 6);
+        dsum = 0;
+        for(i = 0; i < chunk; i += 4) {
+            memset(w, 0, 4);
+            k = off + i + 4 <= len ? 4 : len > off + i ? len - off - i : 0;
+            memcpy(w, src + off + i, k);
+            z2_put32(o + 10 + i, (u32)w[3] << 24 | (u32)w[2] << 16 | w[1] << 8 | w[0]);
+            dsum += o[10 + i] + o[11 + i] + o[12 + i] + o[13 + i];
+        }
+        z2_put32(o + 10 + chunk, dsum);
+        for(tries = 0; tries < 5; tries++) {
+            z2_arm_attn(hxt);
+            ret = z2_xfer(hxt, pkt, NULL, chunk + 16);
+            if(ret)
+                return ret;
+            z2_wait_attn(hxt, 200);
+            ret = z2_atn_ack(hxt, &st);
+            if(ret)
+                return ret;
+            if(st == 0x4bc1)
+                break;
+        }
+        if(st != 0x4bc1) {
+            dev_err(&hxt->spi->dev, "download to %08x: ack %04x after 5 tries\n", addr + (u32)off, st);
+            return -EIO;
+        }
+    }
+    return 0;
+}
+
+static int z2_execute(struct hx_touch_data *hxt, u32 addr)
+{
+    u8 p[12] = { 0x1d, 0x53 };
+    u16 c;
+
+    z2_put32(p + 2, addr);
+    z2_put32(p + 6, 1);
+    c = hx_touch_sum16(p + 2, 8);
+    p[10] = c >> 8; p[11] = c;
+    return z2_xfer(hxt, p, NULL, 12);
+}
+
+/* A 16-byte command with its sum16, little-endian, in the last two bytes. */
+static int z2_cmd(struct hx_touch_data *hxt, const u8 *in, u8 *r)
+{
+    u8 b[16];
+    u16 s;
+
+    memcpy(b, in, 16);
+    s = hx_touch_sum16(b, 14);
+    b[14] = s; b[15] = s >> 8;
+    return z2_xfer(hxt, b, r, 16);
+}
+
+/* GET report as AppleMultitouchZ2SPI's control read does it: a stage-0
+ * command, then stage 1 carrying the answer (z2-boot's ios_get). */
+static void z2_get(struct hx_touch_data *hxt, u8 id, unsigned len, bool lng)
+{
+    u8 c[16] = { lng ? 0xe7 : 0xe6, id, 0, len }, r[16], b[64], a[64];
+    u16 s = c[0] + id + len;
+    unsigned n = lng ? len + 5 : 16;
+
+    c[14] = s; c[15] = s >> 8;
+    if(z2_xfer(hxt, c, r, 16) || n > sizeof(b))
+        return;
+    memset(b, 0, n);
+    memcpy(b, c, 4);
+    b[2] = 1;
+    b[n - 2] = s; b[n - 1] = s >> 8;
+    if(z2_xfer(hxt, b, a, n))
+        return;
+    if(id == 0xd9)
+        memcpy(hxt->d9, a, n);
+}
+
+static void z2_set(struct hx_touch_data *hxt, u8 id, const u8 *data, u8 len)
+{
+    u8 c[16] = { 0xe4, id, len }, r[16];
+
+    memcpy(c + 3, data, len);
+    z2_cmd(hxt, c, r);
+    memset(c, 0, 16);           /* a clean e1 00, as iOS sends it */
+    c[0] = 0xe1;
+    z2_cmd(hxt, c, r);
+}
+
+/* The surface from report d9, as z2-boot hands it over with METRICS: a
+ * Z2F13's d9 carries width and height only, so the surface is 0..w, 0..h. */
+static void z2_metrics(struct hx_touch_data *hxt)
+{
+    const u8 *d = hxt->d9;
+    struct hxt_metrics m = { 0, 0, 0, 0 };
+
+    if(d[0] == 0xe7 && d[1] == 0xd9 && d[2] == 0) {
+        int w = d[3] | d[4] << 8, h = d[7] | d[8] << 8;
+
+        m.left = (s16)(d[11] | d[12] << 8);
+        m.top = (s16)(d[13] | d[14] << 8);
+        m.right = (s16)(d[15] | d[16] << 8);
+        m.bottom = (s16)(d[17] | d[18] << 8);
+        if(w > 0 && h > 0 && !(m.right > m.left && m.bottom > m.top &&
+                               m.left > -w / 4 && m.right < w + w / 4 &&
+                               m.top > -h / 4 && m.bottom < h + h / 4)) {
+            m.left = 0; m.right = w;
+            m.top = 0; m.bottom = h;
+        }
+    }
+    if(m.left == m.right) {
+        m.left = 0;
+        m.right = 10000;
+    }
+    if(m.top == m.bottom) {
+        m.top = 0;
+        m.bottom = 10000;
+    }
+    mutex_lock(&hxt->mutex);
+    hxt->metrics = m;
+    mutex_unlock(&hxt->mutex);
+}
+
+/* MTSPIBootloader_Z2::performCalibSeq: unless the chip reads back version
+ * 0x5a020028, fll-mval and three fixed writes; then the calibration
+ * request, 65 ms, its ATN_ACK.  Errors are logged and passed over, as
+ * z2-boot does. */
+static void z2_calib_seq(struct hx_touch_data *hxt)
+{
+    static const u8 req[2] = { 0x1f, 0x01 };
+    u8 res[2];
+    u32 ver = 0;
+    u16 st;
+
+    z2_reg_read(hxt, 0x10008ffc, &ver);
+    if(ver != 0x5a020028) {
+        z2_reg_write(hxt, 0x10001c04, hxt->fll_mval, 0x1fff);
+        z2_reg_write(hxt, 0x10001c08, 0x840000, 0xff0000);
+        z2_reg_write(hxt, 0x1000300c, 5, 0x85);
+        z2_reg_write(hxt, 0x1000304c, 0x20, 0xffffffff);
+    }
+    z2_arm_attn(hxt);
+    z2_xfer(hxt, req, res, 2);
+    msleep(65);
+    z2_wait_attn(hxt, 100);
+    z2_atn_ack(hxt, &st);
+}
+
+/* The post-boot dialogue iOS has (logs/ios-mtlog1.txt): device info, the
+ * GETs, then bf and af twice, which start the scan. */
+static void z2_start_scan(struct hx_touch_data *hxt)
+{
+    static const u8 af[1] = { 0 };
+    u8 c[16] = { 0xe2 }, res[16];
+
+    z2_cmd(hxt, c, res);
+    z2_cmd(hxt, c, res);
+    z2_get(hxt, 0xd1, 1, false);
+    z2_get(hxt, 0xd3, 12, true);
+    z2_get(hxt, 0xd0, 8, false);
+    z2_get(hxt, 0xa1, 6, false);
+    z2_get(hxt, 0xd9, 16, true);
+    z2_set(hxt, 0xbf, hxt->scan_report, 4);
+    z2_set(hxt, 0xaf, af, 1);
+    z2_set(hxt, 0xbf, hxt->scan_report, 4);
+    z2_set(hxt, 0xaf, af, 1);
+}
+
+static int z2_boot_sequence(struct hx_touch_data *hxt, const struct firmware *fw,
+                            const struct firmware *cal)
+{
+    u16 st;
+    int ret;
+
+    hx_touch_reset(hxt);
+    z2_idle_xfer(hxt);
+    usleep_range(1000, 1200);
+    z2_arm_attn(hxt);
+    hx_touch_reset(hxt);
+    if(!z2_wait_attn(hxt, 500))
+        hxt_trace(hxt, "no boot ATTN in 500 ms\n");
+    if(!z2_hbpp_check(hxt)) {
+        dev_err(&hxt->spi->dev, "the digitizer is not in HBPP\n");
+        return -ENODEV;
+    }
+
+    if(hxt->cal_first) {
+        ret = z2_download(hxt, hxt->cal_addr, cal->data, cal->size);
+        if(ret)
+            return ret;
+    }
+    z2_arm_attn(hxt);
+    ret = z2_xfer(hxt, fw->data, NULL, fw->size);
+    if(ret)
+        return ret;
+    z2_wait_attn(hxt, 200);
+    ret = z2_atn_ack(hxt, &st);
+    if(ret)
+        return ret;
+    if(st != 0x4bc1) {
+        dev_err(&hxt->spi->dev, "firmware not accepted: ack %04x\n", st);
+        return -EIO;
+    }
+    if(!hxt->cal_first) {
+        ret = z2_download(hxt, hxt->cal_addr, cal->data, cal->size);
+        if(ret)
+            return ret;
+    }
+
+    z2_calib_seq(hxt);
+
+    /* enable_download is let go with EXECUTE: held after it, the Z2F13
+     * falls back into HBPP */
+    z2_arm_attn(hxt);
+    ret = z2_execute(hxt, hxt->exec_addr);
+    if(hxt->gpiod_dl)
+        gpiod_direction_output(hxt->gpiod_dl, 0);
+    if(ret)
+        return ret;
+    msleep(40);
+    z2_wait_attn(hxt, 200);
+
+    z2_start_scan(hxt);
+    z2_metrics(hxt);
+    return hx_touch_ready(hxt);
+}
+
+static int z2_boot(struct hx_touch_data *hxt, const struct firmware *fw, const struct firmware *cal)
+{
+    int ret;
+
+    ret = hx_touch_power_on(hxt);
+    if(ret)
+        return ret;
+    if(hxt->gpiod_dl)
+        gpiod_direction_output(hxt->gpiod_dl, 1);
+    ret = z2_boot_sequence(hxt, fw, cal);
+    if(ret) {
+        if(hxt->gpiod_dl)
+            gpiod_direction_output(hxt->gpiod_dl, 0);
+        hx_touch_power_off(hxt);
+    }
+    return ret;
+}
+
+static void z2_fw_loaded(const struct firmware *fw, void *context)
+{
+    struct hx_touch_data *hxt = context;
+    struct device *dev = &hxt->spi->dev;
+    const struct firmware *cal = NULL;
+    int ret = -ENOENT;
+
+    if(!fw)
+        dev_err(dev, "%s not found\n", hxt->fw_name);
+    else
+        ret = request_firmware(&cal, hxt->cal_name, dev);
+    if(!ret)
+        ret = z2_boot(hxt, fw, cal);
+
+    if(ret) {
+        hxt->boot = Z2_BOOT_FAILED;
+        dev_err(dev, "Z2 bootload failed (%d); /dev/hx-touch is free for z2-boot\n", ret);
+    } else {
+        hxt->boot = Z2_BOOT_READY;
+        dev_info(dev, "Z2 firmware loaded (%zu bytes, calibration %zu), surface x %d..%d y %d..%d\n",
+                 fw->size, cal->size, hxt->metrics.left, hxt->metrics.right,
+                 hxt->metrics.top, hxt->metrics.bottom);
+    }
+    release_firmware(cal);
+    release_firmware(fw);
+}
+
+/* firmware-name = firmware, calibration; and the board's values.  Without
+ * firmware-name the bootload stays in userspace, as before. */
+static void hx_touch_parse_boot(struct hx_touch_data *hxt)
+{
+    struct device_node *np = hxt->spi->dev.of_node;
+
+    if(!hxt_kload || of_property_read_string_index(np, "firmware-name", 0, &hxt->fw_name))
+        return;
+    if(of_property_read_string_index(np, "firmware-name", 1, &hxt->cal_name) ||
+       of_property_read_u32(np, "apple,fll-mval", &hxt->fll_mval) ||
+       of_property_read_u32(np, "apple,exec-addr", &hxt->exec_addr) ||
+       of_property_read_u32(np, "apple,cal-addr", &hxt->cal_addr) ||
+       of_property_read_u8_array(np, "apple,scan-report", hxt->scan_report, 4)) {
+        dev_err(&hxt->spi->dev, "firmware-name without the Z2 bootload's values; leaving it to userspace\n");
+        return;
+    }
+    hxt->cal_first = of_property_read_bool(np, "apple,cal-first");
+    hxt->boot = Z2_BOOT_LOADING;
+}
+
+/* none (userspace bootload), loading, ready or failed: stage 2 reads it to
+ * decide whether to start z2-boot. */
+static ssize_t z2_boot_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    static const char * const names[] = { "none", "loading", "ready", "failed" };
+    struct hx_touch_data *hxt = spi_get_drvdata(to_spi_device(dev));
+
+    return sysfs_emit(buf, "%s\n", names[hxt->boot]);
+}
+static DEVICE_ATTR_RO(z2_boot);
+
+static struct attribute *hx_touch_attrs[] = {
+    &dev_attr_z2_boot.attr,
+    NULL
+};
+ATTRIBUTE_GROUPS(hx_touch);
 
 static int hx_touch_spi_create_touch_input(struct hx_touch_data *hxt)
 {
@@ -715,6 +1229,8 @@ static int hx_touch_spi_probe(struct spi_device *spi)
         return ret;
     disable_irq(hxt->virq);
 
+    hx_touch_parse_boot(hxt);
+
     misc_dev = &hxt->misc_dev;
     misc_dev->minor = MISC_DYNAMIC_MINOR;
     misc_dev->name = "hx-touch";
@@ -723,6 +1239,16 @@ static int hx_touch_spi_probe(struct spi_device *spi)
     if(ret) {
         dev_err(&spi->dev, "failed to register control device: %d.\n", ret);
         return ret;
+    }
+
+    /* Asynchronous: the files may be in an initramfs not unpacked yet. */
+    if(hxt->boot == Z2_BOOT_LOADING) {
+        ret = request_firmware_nowait(THIS_MODULE, FW_ACTION_UEVENT, hxt->fw_name, &spi->dev,
+                                      GFP_KERNEL, hxt, z2_fw_loaded);
+        if(ret) {
+            hxt->boot = Z2_BOOT_FAILED;
+            dev_err(&spi->dev, "Z2 bootload not started: %d\n", ret);
+        }
     }
 
     return 0;
@@ -737,6 +1263,7 @@ static struct spi_driver hx_touch_spi_driver = {
     .driver = {
         .name = "apple-z2",
         .of_match_table = of_match_ptr(hx_touch_of_match),
+        .dev_groups = hx_touch_groups,
     },
     .probe = hx_touch_spi_probe,
 };

@@ -266,7 +266,20 @@ fi
 # which ./cascadia a5 firmware takes out of the IPSW, and a calibration: the
 # default one in initramfs/, or this iPad's own from ./cascadia a5 mtcal.
 BOARD=$(cascadia-board 2>/dev/null || echo unknown)
-if [ "$BOARD" = k93 ]; then
+# With apple_z2.kload=1 and the firmware named in the DT, apple-z2 loads it
+# itself: wait for that to finish, and start z2-boot only if it did not
+# (z2_boot reads none when the driver left the bootload to z2-boot).
+Z2_BOOT=none
+for f in /sys/bus/spi/drivers/apple-z2/*/z2_boot; do
+    [ -r "$f" ] || continue
+    n=0
+    while Z2_BOOT=$(cat "$f") && [ "$Z2_BOOT" = loading ] && [ $n -lt 20 ]; do
+        sleep 1; n=$((n + 1))
+    done
+done
+if [ "$Z2_BOOT" = ready ]; then
+    msg "P105: touch -- loaded by apple-z2"
+elif [ "$BOARD" = k93 ]; then
     # The iPad 2's digitizer: plain Z2 (Z2F13,2), iOS 8.4.1's own bootload
     # for it (MTSPIBootloader_Z2): enable_download held through it and let
     # go at EXECUTE, the panel's calibration to 0x1000c000, the Z2

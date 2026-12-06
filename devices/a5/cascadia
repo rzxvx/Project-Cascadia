@@ -615,6 +615,14 @@ make_overlay_k93() {
             note "note: no $f yet -- ./cascadia k93 firmware"
         fi
     done
+    # The digitizer's firmware packet out of K93.mtprops, as a plain file for
+    # apple-z2's own bootload (firmware-name in dts/k93ap.dts), so the kernel
+    # never parses a plist.
+    if [ -s "$OVL/lib/firmware/K93.mtprops" ]; then
+        python3 -c 'import plistlib, sys; open(sys.argv[2], "wb").write(plistlib.load(open(sys.argv[1], "rb"))["Z2F13,2"]["Constructed Firmware"])' \
+            "$OVL/lib/firmware/K93.mtprops" "$OVL/lib/firmware/apple/z2-k93.bin" \
+            && note "ok: apple/z2-k93.bin, the firmware packet from K93.mtprops"
+    fi
 }
 
 make_overlay_p105() {
