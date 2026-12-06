@@ -314,6 +314,161 @@ the live bootload says:
   bottom, so the touch node now carries `touchscreen-inverted-y`, as
   `p105ap.dts` does for the same reason.
 
+## A desktop on the 4S, measured (2026-12-06)
+
+The phone was taken from "touch works" to a usable Wayland session -- labwc,
+`foot` and `wvkbd` on the glass -- and five things were settled by
+measurement rather than by reading.  Each one is written so it can be re-run:
+same commands, same records, same conclusion.
+
+### 1. Does one tap make one character?
+
+**Question.** The tap deadzone in `apple-z2` (a contact's reported position is
+held at its make-touch point until it leaves a 150-unit radius,
+`patches/files-sandcastle-port/drivers/input/touchscreen/apple-z2.c`) was
+supposed to turn every finger press into exactly one tap.  Does it?
+
+**Method.** Boot from the jailbroken iOS (`./cascadia n94 flash --kdfu`), start
+the session, type on the glass, and read four independent records of the same
+taps:
+
+| record | how |
+|---|---|
+| what the shell received | `od -c /tmp/typed.txt` |
+| every key `wvkbd` chose | `wvkbd-mobintl ... -o -D` |
+| every key event the seat delivered | `wev` |
+| every contact the driver saw | `dmesg \| grep apple-z2` |
+
+**Result.** Taps arrived, but each intended key appeared twice, the second copy
+capitalised: `aApPkK` for a, p, k and `dXiIlLoO` for x, i, l, o.  The records
+separated the suspects:
+
+* `wvkbd`'s log shows **one** key per tap, at that key's own coordinates:
+  `get key: +179+216` -> `d`, `release key 32`; then `get key: +496+163` ->
+  `i`, `release key 23`.  `wvkbd` is not the source.
+* `wev` shows **two** key events per tap, from two different xkb keymaps
+  (35356 and 22013 bytes, alternating), the second one always with
+  `depressed: 00000009: Shift Mod1`.  That is the capital.
+* `ps` names the second typist: `fbkeyboard -d /dev/input/event0 -f
+  /usr/share/fonts/dejavu/DejaVuSans.ttf`, the initramfs's own on-screen
+  keyboard (`initramfs/sbin/p105-stage2`), which opens the touchscreen's evdev
+  node directly.  labwc agrees it is a second keyboard on the seat:
+  `Adding fbkeyboard [1:1]`, `configuring input device fbkeyboard (event2)`.
+
+**Conclusion.** One finger press is typed twice: once by `wvkbd` through the
+compositor's pointer, once by `fbkeyboard` behind the compositor's back.  Its
+latched **Shift+Mod1** is both the capital (`i` -> `I`) and the stray `0x1b` in
+earlier transcripts -- Alt+letter reaches the terminal as `ESC` + letter, and
+Shift+Return as `ESC [ 27 ; 2 ; 13 ~`.  Neither the digitizer nor `wvkbd` is
+involved.
+
+**Verification.** `kill 167` makes labwc log `Removing fbkeyboard [1:1]`; for
+the same taps `wev` then shows one press and one release each, with no modifier
+block between them (`key: 10 pressed "1"`, `released`, `key: 11 pressed "2"`,
+...).  One character per tap.
+
+**Reproducing it.** The console keyboard has to be off while a session runs on
+the glass; `tools/desktop/labwc/labwc-setup.sh` already stops it before it
+starts labwc, which is why the tree's own desktop never showed the doubling --
+this session was started by hand over ssh.  From a shell use `killall
+fbkeyboard`: busybox `pkill -x` compares the whole `argv[0]`, and this one is
+started as `/usr/bin/fbkeyboard`.
+
+### 2. How tall is the keyboard?
+
+`wvkbd`'s `-L` is the **landscape** height, so on a portrait panel `-L 300` is
+silently no help; the portrait height is `-H`.  Measured with
+
+    wvkbd-mobintl -H 360 --fn "DejaVu Sans 22" -R 10
+
+its log says `Resize 640x360`: four rows of 90 px, keys 64x90 px (the default
+height leaves 75 px rows, in which a contact that rolls a few tens of units
+crosses a row and types the neighbour).  `foot -f "DejaVu Sans Mono:size=13"`
+then gets the 640x600 px above it, about 78x35 characters.  Alpine ships only
+`DejaVuSans.ttf`; `apk add font-dejavu` brings the Mono face `foot` wants.
+
+### 3. Why labwc loses the output -- and which VT
+
+After a session dies the console takes the CRTC back, and the next labwc finds
+a DRM output that never becomes a `wl_output`:
+
+    wl_output globals a client sees: 0
+    foot: err: wayland.c:1827: no monitors available
+    labwc: connector Unknown-1 (connected, needs CRTC): no CRTC -> CRTC 35
+    labwc: [backend/drm/drm.c:980] connector Unknown-1: Modesetting ...   <- absent
+
+Two things were needed, and the second was only found by trying VTs:
+
+* `echo 0 > /sys/class/vtconsole/vtcon1/bind` -- the framebuffer console must
+  let go of the CRTC (`vtcon1` reads `(M) frame buffer device bind=0` after).
+* labwc must not be started on the VT the dead session left in graphics state.
+  Restarts on tty2 gave 0 `wl_output` on four attempts; `openvt -c 4` (any VT
+  not used before) gave 1 `wl_output` at once, with `Modesetting with 640x960 @
+  60.000 Hz` in the log.
+
+The display was never in doubt: `modetest -M apple_sgx -s 32:640x960 -P
+33@35:640x960` and `cage` both modeset, and
+`/sys/kernel/debug/apple-sgx/screen` is the referee -- `updates shown by
+pointing the layer` stands still while no output is enabled and climbs as soon
+as one is.
+
+### 4. What kills the GUI: `apk`, not the compositor
+
+Every package install tried with the session up ended in the OOM killer, and
+the victim is always labwc:
+
+    [1873] update-ca-certi invoked oom-killer ... Killed process 954 (labwc)
+    [2319] apk invoked oom-killer ...            Killed process 2079 (labwc)
+    [2458] labwc invoked oom-killer ...          Killed process 2323 (labwc)
+
+The budget explains it.  The machine has 469 MB and `/` is the initramfs:
+`/usr/lib` alone is 276 MB of it, so 50-72 MB is all that is free, while labwc
+alone is ~48 MB resident (249 MB virtual).  `echo 3 >
+/proc/sys/vm/drop_caches` does not help -- the initramfs is not cache.  A
+trivial `apk add` is enough to go over, and the OOM killer picks the largest
+task: labwc, with `wvkbd` and `foot` dying with it as its clients.
+
+Two consequences for how this tree is used:
+
+* install packages with the session **down**, or from the console, never while
+  it is up;
+* `echo -500 > /proc/$(pidof labwc)/oom_score_adj` once it starts, so a later
+  allocation storm takes the installer instead of the screen.
+
+### 5. dillo: X11, and no room for it
+
+`dillo` is X11/FLTK, so under labwc it can only say `Can't open display: :0`.
+labwc 0.20.0 here is built `+xwayland`, `Xwayland` is in the image and `xauth`
+was the missing piece.  With an X server it works -- under `cage`:
+
+    cage -- sh -c 'Xwayland :0 & sleep 4; DISPLAY=:0 exec dillo http://example.com'
+    Nav_open_url: new url='http://example.com'
+    Dns_server [0]: example.com is 172.66.147.243 ...
+    Connecting to 172.66.147.243:80
+
+and then it does not stay: `X I/O error`, `[xwayland/server.c:215] Restarting
+Xwayland (lazy)`, and cage exits with its child.  cage (~15 MB) + Xwayland
+(~25 MB) + dillo (~20 MB) does not fit in the 50-70 MB above.  Until the rootfs
+is off RAM, a text browser (`lynx`, ~2 MB) in `foot`, or the console, is what
+fits.
+
+### The session, as it was run
+
+    ssh root@10.55.0.2
+    killall fbkeyboard
+    export XDG_RUNTIME_DIR=/tmp/xdg LIBSEAT_BACKEND=seatd \
+           SEATD_SOCK=/run/seatd.sock WLR_RENDERER=pixman
+    unset WAYLAND_DISPLAY DISPLAY
+    echo 0 > /sys/class/vtconsole/vtcon1/bind
+    setsid openvt -c 4 -s -w -- sh -c 'exec labwc -d >/tmp/labwc.log 2>&1' &
+    sleep 8
+    echo -500 > /proc/$(pidof labwc)/oom_score_adj
+    setsid wvkbd-mobintl -H 360 --fn "DejaVu Sans 22" -R 10 >/tmp/wvkbd.log 2>&1 &
+    setsid foot -f "DejaVu Sans Mono:size=13" >/tmp/foot.log 2>&1 &
+
+`wayland-info | grep -c wl_output` says 1 when the session has the panel, and
+`/sys/kernel/debug/apple-sgx/screen` shows the frames arriving.
+
 ## Charging
 
 The battery gauge (bq27540 on UART5's HDQ line) already works: 50 % and
