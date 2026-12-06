@@ -1,0 +1,46 @@
+u_ether: a link the host has just connected is not suspended.
+
+gether_suspend() sets the link's is_suspend on every bus suspend, also
+while the link is down, and only gether_resume() and gether_disconnect()
+clear it.  But ecm_disable() calls gether_disconnect() only when the
+data endpoints are enabled.  So when the bus suspends while the host has
+not selected the ECM data interface (alt 0) and a USB reset follows
+instead of a resume, the flag survives: gether_connect() keeps it when
+the host then selects alt 1, and eth_start_xmit() stops the queue and
+returns NETDEV_TX_BUSY ('Port suspended. Triggering wakeup' -- but the
+bus is not suspended, so no resume follows).  Nothing from the iPad
+reaches the host until the host happens to suspend and resume the bus.
+A PC's boot does exactly that: its firmware enumerates the iPad without
+using the network, the bus goes idle at the hand-over to the OS, and the
+OS resets it.  The iPad's network was found dead after the PC it was
+plugged into had been shut down and booted again: 'USB reset out of L0'
+in the iPad's dmesg, the host's RX counter at 0, until the host
+runtime-suspended and resumed the device.  Reproduced on the iPad mini
+2026-12-06 from a running Linux host: unbind cdc_ether (the data
+interface goes to alt 0), let the device runtime-suspend, switch its
+port off and on (the port's 'disable'): no reply to pings until a
+suspend and a resume; with this patch, replies at once.  Mainline
+(2026-12) has the same code; the flag came with 0a1af6dfa077 ("usb:
+gadget: f_ecm: Add suspend/resume and remote wakeup support").  Fix:
+gether_connect() clears is_suspend -- the host selects the alternate
+setting with a control request, so the bus is active whenever it runs.
+
+diff --git a/drivers/usb/gadget/function/u_ether.c b/drivers/usb/gadget/function/u_ether.c
+--- a/drivers/usb/gadget/function/u_ether.c
++++ b/drivers/usb/gadget/function/u_ether.c
+@@ -1150,6 +1150,15 @@
+ 
+ 		spin_lock(&dev->lock);
+ 		dev->port_usb = link;
++		/*
++		 * A link that the host has just selected is not suspended.
++		 * gether_suspend() sets is_suspend even while no link is up,
++		 * and a function's disable callback (ecm_disable()) skips
++		 * gether_disconnect(), which would clear it, when the data
++		 * endpoints were never enabled: a stale flag here would hold
++		 * every packet in eth_start_xmit() until a bus resume.
++		 */
++		link->is_suspend = false;
+ 		if (netif_running(dev->net)) {
+ 			if (link->open)
+ 				link->open(link);
