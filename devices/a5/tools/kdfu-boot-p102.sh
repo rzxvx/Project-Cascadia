@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LIK="$HOME/Code/scratch/Legacy-iOS-Kit"
+LIK="${LIK:-$HOME/Code/personal/legacy-ios-kit}"
 LBIN="$LIK/bin/linux/x86_64"
 export LD_LIBRARY_PATH="$LBIN/lib"
 

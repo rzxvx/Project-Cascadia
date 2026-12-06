@@ -963,6 +963,14 @@ cmd_build() {
     fi
     note "ok: iw, wpa_supplicant, fbkeyboard, bluez, dbus, alsa-utils, e2fsprogs, NFS RPC configuration"
     make_overlay
+    # iPad 4: the A6X loader jumps to the kernel without main(), the step that
+    # copies the overlay layer to the DTB's initrd, so the layer would never be
+    # unpacked.  Fold it into the kernel's own initramfs instead (firmware, ssh
+    # key, calibration), as this board always shipped them.
+    if [ "$BOARD" = p102 ]; then
+        cp -a "$ROOT/build/overlay/." "$ROOT/build/initramfs-root/"
+        note "ok: iPad 4: the local layer folded into the initramfs (no overlay copy on this loader)"
+    fi
 
     say "3/6 kernel"
     # set -o pipefail INSIDE the container shell: without it a failed build
