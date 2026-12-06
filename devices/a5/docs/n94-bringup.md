@@ -75,29 +75,32 @@ ADT: AIC 0x3f200000, UART0 0x32500000, UART3 0x32800000, UART5/HDQ
 - **The battery gauge**, the bq27540 on UART5's HDQ bus.
 - **The buttons**, as `gpio-keys` (GPIO 0..4), as input events.
 
-### The framebuffer address is the one guess
+### The framebuffer address, measured
 
-The ADT's `/vram` is zero in the static image; iBoot fills it at boot with
-the address it scanned out from.  0x9f6fc000 -- where both iPads' iBoot puts
-it, below iBEC at 0x9ff00000 -- is used in `dts/n94ap.dts` and in the
-loader.  If the screen stays dark while the serial log runs, the kernel did
-boot; read the truth with
+The ADT's `/vram` is zero in the static image; iBoot fills it at boot.  The
+4S's controller scans **0x9f8f4000**, not the iPads' 0x9f6fc000 -- found on
+hardware, after the console came up as a narrow band at the top of the
+panel.  The A5 display controller's window 0 base (`CLCD + 0x44`, i.e.
+0x3a104044) reads 0x9f8f4000, and its mode registers (`+0x50`, `+0x58`,
+`+0x70`) read 0x028003c0 = 640 << 16 | 960, so the panel really is
+640x960 portrait with a 2560-byte line.
 
-```sh
-cat /proc/device-tree/vram | od -An -tx1   # the live value iBoot left
-```
+How it was checked, with a module built against the shipped kernel (no
+reflash; `insmod peer.ko`):
 
-or, with Linux up over ssh, read the display controller's live scanout
-pointer the way `pongo/memprobe.S` finds it -- the boot framebuffer is the
-word in the CLCD's window that points into DRAM (0x80000000..0xa0000000):
+* filling 0x9f8f4000 with green paints the whole panel green;
+* writing the same pattern through `/dev/fb0` at the old 0x9f6fc000 painted
+  nothing -- that buffer was never scanned.
 
-```sh
-peek r 3a104000 32      # CLCD + 0x4000; pongo/memprobe.S scans the same window
-```
+So `dts/n94ap.dts` puts `framebuffer0` and its reserved region at
+0x9f8f4000, and the loader no longer hard-codes an address at all: it reads
+`CLCD + 0x44` before drawing (`pongo/linux_boot.c`,
+`fb_text_scanout_from_clcd`), so `N94 linux-boot` lands wherever iBoot left
+the frame.  The address sits above this board's RAM node (which ends at
+0x9f6fc000), so Linux never allocates over the frame it is displaying.
 
-Put that address into both `fb_region`/`framebuffer0` in `dts/n94ap.dts` and
-`FB_TEXT_SCANOUT` for the loader (`BOARD_LOADER_FLAGS` in
-`devices/a5/cascadia`), then rebuild.
+If the panel ever stays dark while the serial/ACM log runs, read the
+register again -- that value, not this one, is the truth.
 
 ## What does not work yet, and why
 

@@ -1,7 +1,9 @@
 /*
  * linux_boot — iBEC ACE trampoline @ 0x80000000.
  *
- * No color bars. Status via fb_text8 @ scanout 0x9F6FC000 (768x1024).
+ * No color bars. Status via fb_text8 at the scanout the display controller
+ * is actually using: window 0's base register (CLCD + 0x44), not a constant
+ * (the iPhone 4S's is 0x9f8f4000, not the iPads' 0x9f6fc000).
  * Bundle layout: [this loader][pad to 0x8000][zImage-dtb @ 0x80008000]
  *                [pad to 4K][overlay cpio]
  *
@@ -54,6 +56,22 @@ static void line(int row, const char *s, u32 c)
 	draw_string8(8, 40 + row * LINE, s, c, SCALE);
 }
 
+/*
+ * The A5 display controller's window 0 base (CLCD + 0x44) is where iBoot put
+ * the frame buffer it is scanning.  It is not the same address on every
+ * board, and on the iPhone 4S it is not where this tree used to assume
+ * (0x9f8f4000, not 0x9f6fc000) -- writing the guessed one drew nothing on
+ * the glass.  Read it, and only trust it if it looks like DRAM.
+ */
+#define CLCD_WIN0_BASE	0x3A104044u
+static void fb_text_scanout_from_clcd(void)
+{
+	u32 base = *(volatile u32 *)CLCD_WIN0_BASE;
+
+	if (base >= 0x80000000u && base < 0xA0000000u)
+		fb_text_base = base;
+}
+
 static void copy_overlay(void)
 {
 	const volatile struct overlay_hdr *h = (const void *)(BUNDLE_BASE + 0x7F00u);
@@ -77,11 +95,13 @@ u32 main(void)
 {
 	u32 cbar, entry, magic;
 
+	fb_text_scanout_from_clcd();
 	fb_text_fill(0, 0, FB_TEXT_W, FB_TEXT_H, BG);
 
 	line(0, BOARD_NAME " linux-boot", ACC);
 	line(1, "ACE iBEC trampoline", FG);
-	line(2, "FB 0x9F6FC000", FG);
+	line(2, "FB ", FG);
+	draw_u32(8 + 3 * 8 * SCALE, 40 + 2 * LINE, fb_text_base, FG);
 
 	__asm__ volatile("mrc p15, 4, %0, c15, c0, 0" : "=r"(cbar));
 	cbar &= 0xFFFFE000u;

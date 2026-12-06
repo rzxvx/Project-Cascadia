@@ -37,11 +37,14 @@
  *     and an "ap3gdl" gyro (i2c2 0x68)
  *
  * The framebuffer iBoot leaves is not in the static ADT (its /vram reg is
- * zero; iBoot fills it at boot).  0x9f6fc000, where both iPads' iBoot puts
- * it, is used here, below iBEC at 0x9ff00000 and with room for the 4S's
- * 640x960x4 bytes.  Verify it on the first serial boot: the real value is
- * in /proc/device-tree/vram once Linux is up, and if it differs only the
- * fb_region/framebuffer nodes below need it.
+ * zero; iBoot fills it at boot), and it is not the iPads' 0x9f6fc000: the
+ * 4S's controller scans 0x9f8f4000.  That is measured, not assumed -- the
+ * A5 display controller's window 0 base register (CLCD + 0x44, 0x3a104044)
+ * reads 0x9f8f4000 on this board, filling that address with green paints
+ * the panel, and filling 0x9f6fc000 painted nothing.  The panel mode is
+ * 640x960 too: CLCD + 0x50/0x58/0x70 read 0x028003c0 (640 << 16 | 960).
+ * The loader reads the same register at boot (pongo/linux_boot.c) so its
+ * status lines land wherever iBoot put the frame.
  *
  * Boot protocol (32-bit ARM): r0 = 0, r1 = ~0, r2 = <dtb physical address>
  */
@@ -86,9 +89,10 @@
 		#size-cells = <1>;
 		ranges;
 
-		/* 640 x 960 x 4 = 2.4 MiB */
-		fb_region: framebuffer@9f6fc000 {
-			reg = <0x9f6fc000 0x258000>;
+		/* 640 x 960 x 4 = 2.4 MiB, at iBoot's address (above this RAM
+		 * node's end, so Linux never allocates over it) */
+		fb_region: framebuffer@9f8f4000 {
+			reg = <0x9f8f4000 0x258000>;
 			no-map;
 		};
 
@@ -101,10 +105,10 @@
 	};
 
 	/* iBoot's scanout, as it leaves it: the 4S's panel is portrait
-	 * 640x960, one line 640 x 4 bytes. */
-	framebuffer0: framebuffer@9f6fc000 {
+	 * 640x960, one line 640 x 4 bytes, at the controller's own base. */
+	framebuffer0: framebuffer@9f8f4000 {
 		compatible = "simple-framebuffer";
-		reg = <0x9f6fc000 0x258000>;
+		reg = <0x9f8f4000 0x258000>;
 		width = <640>;
 		height = <960>;
 		stride = <2560>;

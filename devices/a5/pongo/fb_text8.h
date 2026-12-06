@@ -19,10 +19,18 @@
 
 typedef unsigned int u32;
 
+/*
+ * Where the display controller is actually scanning from.  The board's
+ * build-time value is only a fallback: iBoot allocates the frame buffer
+ * itself and the controller's window 0 base register is the truth.  The
+ * loader sets this before it draws (fb_text_scanout_from_clcd).
+ */
+static u32 fb_text_base = FB_TEXT_SCANOUT;
+
 static inline void fb_text_pixel(int x, int y, u32 c) {
 	if ((u32)x >= FB_TEXT_W || (u32)y >= FB_TEXT_H)
 		return;
-	*(volatile u32 *)(FB_TEXT_SCANOUT + y * FB_TEXT_STRIDE + x * 4) = c;
+	*(volatile u32 *)(fb_text_base + y * FB_TEXT_STRIDE + x * 4) = c;
 }
 
 static inline void fb_text_fill(int x, int y, int w, int h, u32 c) {
