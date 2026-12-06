@@ -601,6 +601,10 @@ cmd_rootfs() {
 # 3D event program Mesa loads (Apple's code, cut from a gltrace capture of the
 # iPad 4: scripts/extract-sgx554-event.py), on top of the p105 firmware layer.
 make_overlay_p102() {
+    # Opt-in: the SGX554 Mesa and kernel driver are not in this tree yet (the
+    # kernel here is upstream's SGX543 driver), so a Mesa built from the
+    # 554 work would not match it.  P102_MESA=1 for a tree that has both.
+    [ "${P102_MESA:-0}" = 1 ] || return 0
     if [ -d "$ROOT/build/mesa/image/usr/local/lib/sgx-mesa" ]; then
         cp -a "$ROOT/build/mesa/image/." "$OVL/"
         note "ok: Mesa ($(du -sh "$ROOT/build/mesa/image/usr/local/lib/sgx-mesa" | cut -f1), ./cascadia mesa)"
