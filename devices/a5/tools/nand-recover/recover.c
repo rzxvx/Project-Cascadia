@@ -55,6 +55,19 @@ static bool torn(const struct sftl *fs, u32 sb)
 	return (fs->torn[sb / 8] >> (sb % 8)) & 1;
 }
 
+static u32 lbas_in(struct sftl *fs, u32 sb)
+{
+	u32 lba, n = 0;
+
+	for (lba = 0; lba < fs->total_lbas; lba++) {
+		u32 v = sftl_map_get(&fs->map, lba);
+
+		if (v != SFTL_UNMAPPED && sftl_sb_of(v) == sb)
+			n++;
+	}
+	return n;
+}
+
 static int all_erased(struct sftl *fs, u32 sb, u8 *data, u8 *meta)
 {
 	u32 i, pg, k;
@@ -81,7 +94,7 @@ int recover_run(const struct recover_args *a)
 {
 	struct sftl *fs;
 	u8 *data = sftl_alloc(SFTL_PAGE_SIZE), *meta = sftl_alloc(SFTL_META_PAGE);
-	u32 sb, i, ntorn = 0, inmap = 0;
+	u32 sb, i, ntorn = 0, inmap = 0, refused = 0;
 	int ret = 0;
 
 	if (!data || !meta) {
@@ -112,6 +125,19 @@ int recover_run(const struct recover_args *a)
 		    (r->type != SFTL_SB_ERASED && r->type != SFTL_SB_AWAIT_ERASE)) {
 			sftl_err("recover: sb %u is not a spare (type %u, %u valid): refusing",
 				 a->erase[i], r->type, r->valid);
+			ret = -EINVAL;
+			goto out;
+		}
+		/*
+		 * The SB array is the context's: an SB that was a spare then may
+		 * have been programmed since (iOS's frontier after the context,
+		 * or Linux's uncommitted one), and the replay put live LBAs in it.
+		 */
+		if (lbas_in(fs, a->erase[i]) ||
+		    (pr->first_type != SFTL_MT_ERASED && pr->first_weave > fs->ctx_weave)) {
+			sftl_err("recover: sb %u was written after the context (%u LBAs mapped, first page type %#x weave %llu): refusing",
+				 a->erase[i], lbas_in(fs, a->erase[i]), pr->first_type,
+				 (unsigned long long)pr->first_weave);
 			ret = -EINVAL;
 			goto out;
 		}
@@ -170,6 +196,13 @@ int recover_run(const struct recover_args *a)
 			continue;
 		}
 		ret = sftl_erase_spare(fs, s);
+		if (ret == -EINVAL) {
+			/* not a spare once the writer recounted it: nothing erased */
+			sftl_err("recover: sb %u: the writer refused to erase it", s);
+			refused++;
+			ret = 0;
+			continue;
+		}
 		if (!ret)
 			ret = all_erased(fs, s, data, meta);
 		if (ret) {
@@ -210,6 +243,12 @@ int recover_run(const struct recover_args *a)
 		sftl_err("recover: fresh mount: %u replayed, torn %s, %u LBAs in SBs waiting for erase",
 			 fs->replay_applied, ntorn == SFTL_NUM_SB ? "still" : "none", inmap);
 		ret = -EIO;
+		goto out;
+	}
+	if (refused) {
+		sftl_err("recover: committed, but %u SB(s) were refused at the erase: not a pass",
+			 refused);
+		ret = -EINVAL;
 		goto out;
 	}
 	sftl_info("recover: PASS: context sb %u, nothing to replay, no LBA in an SB waiting for erase",

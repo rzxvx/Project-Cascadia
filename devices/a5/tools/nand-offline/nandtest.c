@@ -1470,8 +1470,11 @@ int main(int argc, char **argv)
 		for (i = 0; i < SFTL_BANKS; i++)
 			d->usage[i] = m->usage[i];
 		d->writes_enabled = true;
+		/* Spares in the context that nothing was written to since. */
 		for (sb = SFTL_NUM_SB; sb-- > 0 && ar.nerase < 2;)
-			if (m->rec[sb].type == SFTL_SB_ERASED && m->shape[sb].width == SFTL_BANKS)
+			if (m->rec[sb].type == SFTL_SB_ERASED && m->shape[sb].width == SFTL_BANKS &&
+			    (m->probe[sb].first_type == SFTL_MT_ERASED ||
+			     m->probe[sb].first_weave <= m->ctx_weave))
 				ar.erase[ar.nerase++] = sb;
 		ar.erase[ar.nerase++] = m->ctx_sb;
 		ret = recover_run(&ar);
@@ -1518,6 +1521,15 @@ int main(int argc, char **argv)
 			sftl_exit(w);
 			free(w);
 			d->fail_erase_all = false;
+			{
+				/* A spare in the context, programmed since: refused as a spare. */
+				struct recover_args ae = { .ops = &dev_ops, .hw = d, .dry_run = true };
+
+				ae.erase[ae.nerase++] = open_sb;
+				ret = recover_run(&ae);
+				CHECK(ret == -EINVAL, "recovery refuses to erase open sb %u, written after the context (%d)",
+				      open_sb, ret);
+			}
 			ag.give_up[ag.ngive++] = open_sb;
 			ag.dry_run = true;
 			ret = recover_run(&ag);
