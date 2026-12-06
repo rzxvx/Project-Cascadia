@@ -9,5 +9,6 @@ case "$c" in
     apple,p105ap) echo p105 ;;
     apple,k93ap)  echo k93 ;;
     apple,j1ap)   echo j1 ;;
+    apple,ipad3,5) echo p102 ;;
     *)            echo unknown ;;
 esac

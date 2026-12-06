@@ -1,0 +1,200 @@
+## 1
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3e 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0e 14 00 98 6b 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 0c 16
+060: 03 00 01 80 2e 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 2
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3c 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0e 14 00 98 6b 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 0c 16
+060: 03 00 01 80 31 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 3
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3c 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0c 14 00 98 6b 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 0c 16
+060: 03 00 01 80 33 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 4
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3c 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0c 14 00 98 6b 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 0c 16
+060: 03 00 01 80 35 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 5
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3e 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0d 14 00 98 6a 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 0c 16
+060: 03 00 01 80 37 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 6
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3c 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0d 14 00 98 6a 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 0c 16
+060: 03 00 01 80 39 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 7
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3e 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0b 14 00 98 6a 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 0c 16
+060: 03 00 01 80 3b 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 8
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3e 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0b 14 00 98 6a 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 3e 16
+060: 03 00 01 80 3d 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 9
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 20 00 00 00 00 00 00 00 6f 05 3e 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 28
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0b 14 00 98 6a 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 3e 16
+060: 03 00 01 80 3f 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 10
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3c 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0c 14 00 98 6a 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 3e 16
+060: 03 00 01 80 41 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 11
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3c 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0c 14 00 98 6a 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 3e 16
+060: 03 00 01 80 43 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 12
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3e 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0c 14 00 98 6a 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 3e 16
+060: 03 00 01 80 46 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 13
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3c 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0c 14 00 98 6a 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 3e 16
+060: 03 00 01 80 48 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 14
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3c 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0c 14 00 98 6a 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 3e 16
+060: 03 00 01 80 4a 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 15
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 00 00 00 00 00 00 00 00 6f 05 3e 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0c 14 00 98 67 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 3e 16
+060: 03 00 01 80 4c 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 16
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 01 00 00 00 00 00 00 00 00 00 6e 05 3c 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 7f e7 c6 ac 03 00 30 62 00 00 00 28
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0c 14 00 98 67 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 3e 16
+060: 03 00 01 80 4e 16 03 00 11 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 17
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 40 00 00 00 00 00 00 00 6f 05 3f 62 46
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 ff e7 c6 ac 03 00 30 62 00 00 00 28
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 07 14 00 98 67 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 3e 16
+060: 03 00 01 80 50 16 03 00 51 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 18
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 40 00 00 00 00 00 00 00 6f 05 3f 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 ff e7 c6 ac 03 00 30 62 00 00 00 28
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 07 14 00 98 67 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 3e 16
+060: 03 00 01 80 52 16 03 00 51 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 19
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 40 00 00 00 00 00 00 00 6f 05 3c 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 ff e7 c6 ac 03 00 30 62 00 00 00 23
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0f 14 00 98 67 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 3e 16
+060: 03 00 01 80 54 16 03 00 51 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12
+## 20
+AppleARMPMUCharger AppleRegisterDump: 128 bytes
+000: 49 00 00 40 00 00 00 00 00 00 00 6f 05 3f 62 40
+010: 00 00 00 00 08 e7 5e ff bf f9 ff ff 6f ff 33 00
+020: 11 00 00 00 ff e7 c6 ac 03 00 30 62 00 00 00 28
+030: 52 e0 98 f0 24 2a 0e 18 1a 10 12 14 12 0a 16 10
+040: 70 d3 23 bf 3f d8 f7 e1 0a 0f 14 00 98 67 72 35
+050: 92 00 76 00 5f 3f 4e 3f 40 3f 1a 41 0b 63 3e 16
+060: 03 00 01 80 56 16 03 00 51 49 0b 0b 0b da ba ba
+070: ba ea b9 7b fa c8 fa b9 01 12 12 02 10 02 12 12

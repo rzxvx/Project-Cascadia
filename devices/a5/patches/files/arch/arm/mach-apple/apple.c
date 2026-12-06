@@ -4,6 +4,8 @@
  */
 
 #include <linux/init.h>
+#include <linux/reboot.h>
+#include <linux/notifier.h>
 #include <linux/io.h>
 #include <linux/irqchip.h>
 #include <linux/sizes.h>
@@ -15,6 +17,8 @@
 #include <linux/sched.h>
 #include <linux/sched/task.h>
 #include <asm/cputype.h>
+#include <asm/outercache.h>
+#include <asm/barrier.h>
 #include <asm/barrier.h>
 #include <asm/thread_info.h>
 #include <asm/exception.h>
@@ -46,6 +50,12 @@ bool apple_aic1_early_irq_escape = true;
 void __init apple_s5l_pmccntr_enable_counter(void);
 void __init apple_s5l_pmccntr_init(unsigned long rate);
 unsigned long __init apple_s5l_calibrate_cpu_hz(void);
+void apple_s5l_wdt_reset(void);
+#ifdef CONFIG_SMP
+void apple_s5l_cpus_stop(void);
+#else
+static inline void apple_s5l_cpus_stop(void) { }
+#endif
 void __init apple_s5l_wdt_clocksource_init(void);
 void __init apple_s5l_pmu_clkevt_init(unsigned long cpu_hz);
 
@@ -351,8 +361,51 @@ static void __init apple_s5l_a9_errata(void)
 		variant, midr & 0xf, diag);
 }
 
+extern void apple_s5l_swift_tune(void);
+
+/*
+ * Swift's L2 as an outer cache.  The ARM cache-by-address operations only reach L1 here: with the L2
+ * on (headsmp.S), USB DMA data was read stale out of it -- 22% of received TCP segments failed their
+ * checksum and a bulk transfer from the host stalled (2026-11-15).  iOS's kernel keeps the L2 coherent
+ * with two whole-cache operations after its L1 loops (xnu 0x800a8704 and 0x800a8758): c15,c10,2 cleans
+ * the L2, c15,c14,2 cleans and invalidates it.  No range version exists, so every outer-cache call is the
+ * whole cache; an invalidate has to be a clean+invalidate, since a dirty line would otherwise be lost.
+ */
+static void swift_l2_clean(unsigned long start, unsigned long end)
+{
+	dsb(sy);
+	asm volatile("mcr p15, 0, %0, c15, c10, 2" : : "r" (0) : "memory");
+	dsb(sy);
+}
+
+static void swift_l2_flush(unsigned long start, unsigned long end)
+{
+	dsb(sy);
+	asm volatile("mcr p15, 0, %0, c15, c14, 2" : : "r" (0) : "memory");
+	dsb(sy);
+}
+
+static void swift_l2_flush_all(void)
+{
+	swift_l2_flush(0, 0);
+}
+
+static void swift_l2_sync(void)
+{
+	dsb(sy);
+}
+
 static void __init apple_s5l_init_early(void)
 {
+	/* the boot CPU's share of the Swift tuning (secondary cores get theirs in headsmp.S) */
+	if (read_cpuid_implementor() == 0x61) {
+		apple_s5l_swift_tune();
+		outer_cache.inv_range = swift_l2_flush;
+		outer_cache.clean_range = swift_l2_clean;
+		outer_cache.flush_range = swift_l2_flush;
+		outer_cache.flush_all = swift_l2_flush_all;
+		outer_cache.sync = swift_l2_sync;
+	}
 	p105_fb_dbg("init_early");
 	apple_s5l_a9_errata();
 }
@@ -405,6 +458,15 @@ static void __init apple_s5l_init_time(void)
 	 * rate used to be a hardcoded 1 GHz guess, which made all wall-clock time
 	 * wrong.  The same measured figure is what the PMU tick is scaled by. */
 	p105_fb_dbg("pmccntr_init");
+	if (read_cpuid_implementor() == 0x61) {
+		/* Swift (A6/A6X): ID_DFR0.PerfMon = 0.  The c9 PMU registers read as
+		 * zero and ignore writes, so there is no cycle counter to enable,
+		 * no CPU rate to measure and no PMU overflow tick.  The 24 MHz
+		 * watchdog counter is the clocksource and the AIC timer the tick. */
+		apple_s5l_calibrate_cpu_hz();	/* only maps the counter */
+		apple_s5l_wdt_clocksource_init();
+		return;
+	}
 	apple_s5l_pmccntr_enable_counter();
 	cpu_hz = apple_s5l_calibrate_cpu_hz();
 
@@ -421,9 +483,47 @@ static void __init apple_s5l_init_time(void)
 	p105_fb_dbg("pmccntr_done");
 }
 
+/* reboot/halt: the watchdog's RESET_EN path.  Without this the machine hangs. */
+static void apple_s5l_restart(enum reboot_mode mode, const char *cmd)
+{
+	apple_s5l_cpus_stop();
+	apple_s5l_wdt_reset();
+}
+
+/*
+ * Power off.  Only the D1946 PMU has a power-off handler (apple-pmu-i2c.c); on
+ * the A6X (D2018) nothing registers one, so poweroff ended in "power off not
+ * available, system halted instead" with the SoC still powered -- a thermal
+ * critical trip would then leave the board stuck hot until a forced reset.
+ * Fall back to the watchdog reset: iBoot runs and, with no key held, boots
+ * iOS, which looks after its own temperature.  Lowest priority, so a real PMU
+ * handler (default priority) wins whenever one exists.
+ */
+static int apple_s5l_power_off_fallback(struct sys_off_data *data)
+{
+	pr_emerg("apple: no PMU power-off here, restarting into iOS instead\n");
+	apple_s5l_restart(REBOOT_COLD, NULL);
+	return NOTIFY_DONE;
+}
+
+static int __init apple_s5l_power_off_init(void)
+{
+	if (!of_machine_is_compatible("apple,s5l8955x"))
+		return 0;
+	/* A failure here only means the old "halted instead" behaviour. */
+	WARN_ON(register_sys_off_handler(SYS_OFF_MODE_POWER_OFF,
+					 SYS_OFF_PRIO_LOW,
+					 apple_s5l_power_off_fallback, NULL) ?
+		true : false);
+	return 0;
+}
+arch_initcall(apple_s5l_power_off_init);
+
 static const char * const apple_s5l_dt_compat[] __initconst = {
 	"apple,s5l8940x",
 	"apple,s5l8942x",
+	"apple,s5l8950x",
+	"apple,s5l8955x",
 	NULL
 };
 
@@ -434,6 +534,7 @@ DT_MACHINE_START(APPLE_S5L, "Apple S5L (Device Tree)")
 	.init_early	= apple_s5l_init_early,
 	.init_irq	= apple_s5l_init_irq,
 	.init_time	= apple_s5l_init_time,
+	.restart	= apple_s5l_restart,
 	/* Keep iBoot's AUX (16 x 64 KB); a mask at all is what makes
 	 * init_IRQ() bring the PL310 up from the DT (dts: cache-controller). */
 	.l2c_aux_val	= 0,

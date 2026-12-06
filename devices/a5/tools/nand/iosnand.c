@@ -44,12 +44,16 @@
 
 #include "ppn.h"
 
-#define NLBA            (16000000000ull / 4096)         /* disk0, in 4 KB */
+#define NLBA            (PPN_DISK_BYTES / 4096)         /* disk0, in 4 KB */
 #define NONE            0xffffffffu
 #define META_LEN        (3 * PPN_CHUNK + PPN_META_OFF + 16)     /* through chunk 3's metadata */
 #define FIRST_BLOCK     1       /* block 0: boot pages on CAU0, retired on CAU1 */
 
+#ifdef PPN_A6X
+#define LWVM_CHUNK      (32ull << 20)       /* 32 GB disk: 1024 map entries of 32 MiB */
+#else
 #define LWVM_CHUNK      (16ull << 20)
+#endif
 #define LWVM_HDR        0xf000
 #define LWVM_FREE       0xf3ff
 
@@ -144,7 +148,7 @@ static uint8_t pbuf[PPN_PAGE_RAW] __attribute__((aligned(4)));
 
 static int read_raw(int die, int blk, int pg, uint32_t len, uint8_t *st)
 {
-    if (ppn_read_page(die >> 1, 0, PPN_ROW(die & 1, blk, pg), pbuf, len, st)) {
+    if (ppn_read_page(die / PPN_CAUS, 0, PPN_ROW(die % PPN_CAUS, blk, pg), pbuf, len, st)) {
         fprintf(stderr, "iosnand: die %d block %d page %d: read failed (status 0x%02x)\n",
                 die, blk, pg, *st);
         return -1;
@@ -304,7 +308,7 @@ static int read_lba(uint32_t lba, uint8_t *out)
         unsigned slot = pcache_next++ % PCACHE;
         uint8_t st;
         pcache[slot].key = 0;
-        if (ppn_read_page(die >> 1, 0, PPN_ROW(die & 1, blk, pg), pcache[slot].data, PPN_PAGE_RAW, &st) ||
+        if (ppn_read_page(die / PPN_CAUS, 0, PPN_ROW(die % PPN_CAUS, blk, pg), pcache[slot].data, PPN_PAGE_RAW, &st) ||
             !PPN_ST_OK(st)) {
             fprintf(stderr, "iosnand: LBA %u: die %d block %d page %d read failed (0x%02x)\n",
                     lba, die, blk, pg, st);

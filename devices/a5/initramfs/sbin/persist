@@ -1,0 +1,62 @@
+#!/bin/sh
+# persist -- the iPad 4's persistent directory, /persist, kept as one 16 MB store on its NAND (sftlstore).
+#
+#   persist load    mount a tmpfs on /persist and unpack the newest saved copy into it (stage 2 does this at boot)
+#   persist save    pack /persist and write it as the newest copy (a few seconds of NAND programming; call it
+#                   after changing something worth keeping, not in a loop)
+#   persist info    what the store holds
+#
+# Layout of the 16760832-byte store: 128-byte header ("CASCADIA-PERSIST v1", len=, sha256=), then a tar of
+# /persist, then zeros.  A copy whose length or sha256 does not match is ignored.  docs/research/p102-nand.md.
+IMG=/tmp/persist.img
+DIR=/persist
+SIZE=16760832
+export PPNW_I_UNDERSTAND=erase-and-program-one-block
+
+hdr_get() { head -c 128 "$IMG" | tr -d '\000' | sed -n "s/^$1=//p"; }
+
+case "$1" in
+load)
+    mkdir -p $DIR
+    awk '$2 == "/persist" { f = 1 } END { exit !f }' /proc/mounts || mount -t tmpfs -o size=20m,mode=755,nosuid,nodev persist $DIR
+    if ! sftlstore read $IMG > /tmp/persist.read 2>&1; then
+        echo "persist: no saved copy (empty /persist)"; exit 0
+    fi
+    # iOS's garbage collector had moved the chunks: sftlstore found them again, write them back as a store superblock
+    grep -q "recovered from relocated" /tmp/persist.read && RESAVE=1
+    if [ "$(head -c 19 $IMG)" != "CASCADIA-PERSIST v1" ]; then
+        echo "persist: the store has no persist header (empty /persist)"; rm -f $IMG; exit 0
+    fi
+    len=$(hdr_get len); sum=$(hdr_get sha256)
+    if [ -z "$len" ] || [ "$len" -gt $((SIZE - 128)) ]; then echo "persist: bad length"; rm -f $IMG; exit 1; fi
+    dd if=$IMG bs=128 skip=1 2>/dev/null | head -c "$len" > /tmp/persist.tar
+    if [ "$(sha256sum < /tmp/persist.tar | cut -d' ' -f1)" != "$sum" ]; then
+        echo "persist: checksum mismatch, not unpacking"; rm -f $IMG /tmp/persist.tar; exit 1
+    fi
+    tar -xf /tmp/persist.tar -C $DIR && echo "persist: loaded $len bytes into $DIR"
+    rm -f $IMG /tmp/persist.tar /tmp/persist.read
+    [ -n "$RESAVE" ] && { echo "persist: store had been relocated by iOS, saving it again"; "$0" save; }
+    ;;
+save)
+    tar -cf /tmp/persist.tar -C $DIR . || exit 1
+    len=$(wc -c < /tmp/persist.tar)
+    if [ "$len" -gt $((SIZE - 128)) ]; then echo "persist: $DIR is too big ($len bytes, max $((SIZE - 128)))"; exit 1; fi
+    sum=$(sha256sum < /tmp/persist.tar | cut -d' ' -f1)
+    { printf 'CASCADIA-PERSIST v1\nlen=%s\nsha256=%s\n' "$len" "$sum"; } > $IMG.h
+    dd if=/dev/zero bs=128 count=1 2>/dev/null | dd of=$IMG bs=128 count=1 conv=notrunc 2>/dev/null
+    dd if=$IMG.h of=$IMG bs=128 count=1 conv=notrunc 2>/dev/null
+    dd if=/tmp/persist.tar of=$IMG bs=128 seek=1 conv=notrunc 2>/dev/null
+    truncate -s $SIZE $IMG
+    sftlstore write $IMG > /tmp/persist.log 2>&1
+    rc=$?
+    tail -2 /tmp/persist.log
+    rm -f $IMG $IMG.h /tmp/persist.tar
+    exit $rc
+    ;;
+info)
+    sftlstore info
+    ;;
+*)
+    echo "usage: persist load|save|info"; exit 2
+    ;;
+esac

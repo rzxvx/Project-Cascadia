@@ -215,6 +215,14 @@ scan() {
         END { out() }' | sort -rn
 }
 
+# On the iPad 4 /persist is saved to the NAND (`persist save`): mirror the remembered networks there after a change.
+persist_wifi() {
+    [ -x /sbin/persist ] && grep -q ' /persist ' /proc/mounts || return 0
+    mkdir -p /persist/wifi && rm -rf /persist/wifi/networks && cp -a $NETS /persist/wifi/networks 2>/dev/null
+    if [ -e $DIR/auto ]; then touch /persist/wifi/auto; else rm -f /persist/wifi/auto; fi
+    (persist save >/dev/null 2>&1 &)
+}
+
 case "$1" in
     ""|status)
         status ;;
@@ -237,8 +245,10 @@ case "$1" in
         if start $f; then
             mv $f "$NETS/$(hexof "$2").conf"
             say "Connected: $(addr4). Remembered -- 'wifi up' joins it again."
+            persist_wifi
         else
             mv $f "$NETS/$(hexof "$2").conf"
+            persist_wifi
             exit 1
         fi ;;
     up)
@@ -259,11 +269,11 @@ case "$1" in
         [ -n "$2" ] || die "usage: wifi forget SSID"
         f="$NETS/$(hexof "$2").conf"
         [ -e "$f" ] || die "\"$2\" is not remembered"
-        rm -f "$f"; say "Forgot \"$2\"." ;;
+        rm -f "$f"; say "Forgot \"$2\"."; persist_wifi ;;
     auto)
         case "$2" in
-            on)  mkdir -p $DIR; touch $DIR/auto; say "Joins the remembered networks at boot." ;;
-            off) rm -f $DIR/auto; say "No Wi-Fi at boot." ;;
+            on)  mkdir -p $DIR; touch $DIR/auto; say "Joins the remembered networks at boot."; persist_wifi ;;
+            off) rm -f $DIR/auto; say "No Wi-Fi at boot."; persist_wifi ;;
             *)   die "usage: wifi auto on|off" ;;
         esac ;;
     -h|--help|help)

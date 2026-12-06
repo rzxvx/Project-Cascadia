@@ -96,7 +96,7 @@ int main(int argc, char **argv)
 
     if (argc >= 2 && !strcmp(argv[1], "regs")) {
         for (int b = 0; b < 2; b++) {
-            printf("FMI%d gates: 0x%08x 0x%08x\n", b, R(ppn_pmgr, 0xc4 + b * 8), R(ppn_pmgr, 0xc8 + b * 8));
+            printf("FMI%d gates: 0x%08x 0x%08x\n", b, R(ppn_pmgr, ppn_gate_base() + b * 8), R(ppn_pmgr, ppn_gate_base() + 4 + b * 8));
             if (!ppn_gates_on(b))
                 continue;
             dump("  FMI", ppn_fmi[b], FMI_BASE(b), 0x40, 1);
@@ -187,6 +187,49 @@ int main(int argc, char **argv)
         }
         return r ? 1 : 0;
     }
+    if (argc >= 5 && !strcmp(argv[1], "bootpage2")) {        /* A6X: whitened boot page, iBEC's sequence */
+        int bus = atoi(argv[2]) & 1, ce = atoi(argv[3]);
+        if (!ppn_ce_ok(ce))
+            return 1;
+        uint32_t row = strtoul(argv[4], NULL, 0), ecc[3] = { 0 };
+        uint8_t buf[1536] __attribute__((aligned(4))) = { 0 }, st = 0;
+        if (!ppn_claim(bus))
+            return 1;
+        int sdr = argc >= 7 && !strcmp(argv[6], "sdr"), r;
+        uint32_t sdr_if = getenv("NAND_SDR_IF") ? strtoul(getenv("NAND_SDR_IF"), NULL, 0) : 0xffff;
+        if (sdr) {      /* iBEC's transitionWorldFromDDR(2): state 1 in DDR, FMC to SDR, state 2 in SDR */
+            if (ppn_set_power_state(bus, ce, PPN_PS_ASYNC, &st))
+                return 1;
+            W(ppn_fmi[bus], FMI_CONTROL, 6);
+            W(ppn_fmc[bus], FMC_ON, 1);
+            W(ppn_fmc[bus], FMC_IF_CTRL, 0xffff);
+            if (ppn_set_power_state(bus, ce, PPN_PS_SDR2, &st))
+                printf("state 2 failed (status 0x%02x)\n", st);
+            W(ppn_fmc[bus], FMC_IF_CTRL, sdr_if);
+        }
+        r = ppn_read_bootpage(bus, ce, row, buf, &st, ecc);
+        if (sdr) {      /* transitionWorldToDDR(2): state 1, then 0xa, then FMC to DDR */
+            uint8_t st2 = 0;
+            W(ppn_fmc[bus], FMC_IF_CTRL, 0xffff);
+            if (ppn_set_power_state(bus, ce, PPN_PS_ASYNC, &st2) || ppn_set_power_state(bus, ce, PPN_PS_DDR, &st2))
+                printf("WARNING: could not return to DDR (status 0x%02x)\n", st2);
+            W(ppn_fmc[bus], FMC_ON, 5);
+            W(ppn_fmc[bus], FMC_IF_CTRL, 0);
+        }
+        printf("FMI%d CE%d boot page 0x%06x: status 0x%02x%s, ECC 0x%08x 0x%08x 0x%08x\n", bus, ce, row, st,
+               r ? " (failed)" : "", ecc[0], ecc[1], ecc[2]);
+        if (argc >= 6) {
+            FILE *f = fopen(argv[5], "wb");
+            if (!f || fwrite(buf, 1, sizeof(buf), f) != sizeof(buf)) {
+                perror(argv[5]);
+                return 1;
+            }
+            fclose(f);
+        } else {
+            hexdump(buf, 0x80);
+        }
+        return r ? 1 : 0;
+    }
     if (argc >= 3 && !strcmp(argv[1], "recover")) {
         int bus = atoi(argv[2]) & 1;
         if (!ppn_claim(bus))
@@ -247,9 +290,9 @@ int main(int argc, char **argv)
             return 1;
         uint32_t cau = strtoul(argv[4], NULL, 0), blk = strtoul(argv[5], NULL, 0);
         uint32_t n = strtoul(argv[6], NULL, 0);
-        static uint8_t buf[PAGE_RAW] __attribute__((aligned(4))), sts[256];
+        static uint8_t buf[PAGE_RAW] __attribute__((aligned(4))), sts[PPN_PAGES];
         char stname[256];
-        if (cau > 1 || blk + n > 1064 || !ppn_claim(bus))
+        if (cau >= PPN_CAUS || blk + n > PPN_BLOCKS || !ppn_claim(bus))
             return 1;
         int out = strcmp(argv[7], "-") ? open(argv[7], O_WRONLY | O_CREAT | O_TRUNC, 0644) : 1;
         snprintf(stname, sizeof(stname), "%s.st", strcmp(argv[7], "-") ? argv[7] : "/tmp/dump");
@@ -261,9 +304,9 @@ int main(int argc, char **argv)
         uint64_t t0 = now_us();
         for (uint32_t b = blk; b < blk + n; b++) {
             int bad = 0;
-            for (uint32_t pg = 0; pg < 256; pg++) {
+            for (uint32_t pg = 0; pg < PPN_PAGES; pg++) {
                 uint8_t st = 0;
-                if (ppn_read_page(bus, ce, pg | b << 8 | cau << 19, buf, PAGE_RAW, &st)) {
+                if (ppn_read_page(bus, ce, PPN_ROW(cau, b, pg), buf, PAGE_RAW, &st)) {
                     memset(buf, 0, PAGE_RAW);
                     st = 0;
                 }
@@ -274,13 +317,13 @@ int main(int argc, char **argv)
                     return 1;
                 }
             }
-            if (write(stf, sts, 256) != 256) {
+            if (write(stf, sts, PPN_PAGES) != PPN_PAGES) {
                 perror("write");
                 return 1;
             }
             fprintf(stderr, "FMI%d CE%d CAU%u block %4u: %3d pages not 0x40, %.1f MB/s\n",
                     bus, ce, cau, b, bad,
-                    (b - blk + 1) * 256.0 * PAGE_RAW / (now_us() - t0 + 1));
+                    (b - blk + 1) * (double)PPN_PAGES * PAGE_RAW / (now_us() - t0 + 1));
         }
         close(stf);
         if (out != 1)

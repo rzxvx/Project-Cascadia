@@ -80,6 +80,7 @@ struct hx_touch_data {
     u8 rx_data[MAX_DATA_CHUNK];
     unsigned rx_size, rx_rdptr;
     struct hxt_metrics metrics;
+    u32 def_right, def_bottom;      /* raw panel extent when z2-boot gives none (DT apple,panel-size) */
     struct touchscreen_properties prop;
     unsigned read_tag;
     unsigned nirq, nxfer, nbytes, nframes, nretries;
@@ -553,11 +554,11 @@ static long hx_touch_misc_dev_ioctl(struct file *filp, unsigned int cmd, unsigne
         }
         if(hxt->metrics.left == hxt->metrics.right) {
             hxt->metrics.left = 0;
-            hxt->metrics.right = 10000;
+            hxt->metrics.right = hxt->def_right;
         }
         if(hxt->metrics.top == hxt->metrics.bottom) {
             hxt->metrics.top = 0;
-            hxt->metrics.bottom = 10000;
+            hxt->metrics.bottom = hxt->def_bottom;
         }
         mutex_unlock(&hxt->mutex);
         return 0;
@@ -698,10 +699,14 @@ static int hx_touch_spi_probe(struct spi_device *spi)
     if(of_property_read_u32_index(spi->dev.of_node, "generation", 0, &hxt->generation))
         hxt->generation = 2;
 
+    hxt->def_right = 10000;
+    hxt->def_bottom = 10000;
+    of_property_read_u32_index(spi->dev.of_node, "apple,panel-size", 0, &hxt->def_right);
+    of_property_read_u32_index(spi->dev.of_node, "apple,panel-size", 1, &hxt->def_bottom);
     hxt->metrics.left = 0;
-    hxt->metrics.right = 10000;
+    hxt->metrics.right = hxt->def_right;
     hxt->metrics.top = 0;
-    hxt->metrics.bottom = 10000;
+    hxt->metrics.bottom = hxt->def_bottom;
 
     gpiod_direction_output(hxt->gpiod_reset, 0);
     gpiod_direction_output(hxt->gpiod_cs, 0);

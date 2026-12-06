@@ -57,16 +57,23 @@ BOARD="${BOARD:-${CASCADIA_BOARD:-p105}}"
 case "$BOARD" in
     p105) BOARD_MODEL="iPad2,5"; BOARD_DESC="iPad mini 1 (iPad2,5)"
           BOARD_FW="$ROOT/build/firmware"; BOARD_KEEP="$ROOT/build/keep"
-          BOARD_CONFIG_EXTRA=""; BOARD_LOADER_FLAGS="" ;;
+          BOARD_CONFIG_FRAGMENT=""; BOARD_CONFIG_EXTRA=""; BOARD_LOADER_FLAGS="" ;;
+    p102) BOARD_MODEL="iPad3,5"; BOARD_DESC="iPad 4 Wi-Fi (iPad3,5, A6X)"
+          BOARD_FW="$ROOT/build/firmware"; BOARD_KEEP="$ROOT/build/keep"
+          BOARD_CONFIG_FRAGMENT="config/p102ap.config"; BOARD_CONFIG_EXTRA=""
+          # 1536x2048 portrait scanout at 0xBDB00000 (docs/research/p102-*.md)
+          BOARD_LOADER_FLAGS="-DCASCADIA_A6X -DFB_TEXT_W=1536 -DFB_TEXT_H=2048 -DFB_TEXT_STRIDE=8192 -DFB_TEXT_SCANOUT=0xBDB00000u"
+          [ "${MARK:-0}" = 1 ] && BOARD_LOADER_FLAGS="$BOARD_LOADER_FLAGS -DCASCADIA_MARK"
+          [ "${KEEPWDT:-0}" = 1 ] && BOARD_LOADER_FLAGS="$BOARD_LOADER_FLAGS -DCASCADIA_KEEPWDT" ;;
     k93)  BOARD_MODEL="iPad2,1"; BOARD_DESC="iPad 2 Wi-Fi (iPad2,1)"
           BOARD_FW="$ROOT/build/k93/firmware"; BOARD_KEEP="$ROOT/build/k93/keep"
-          BOARD_CONFIG_EXTRA="config/k93ap.config"
+          BOARD_CONFIG_FRAGMENT=""; BOARD_CONFIG_EXTRA="config/k93ap.config"
           # landscape 1024x768 scanout; the stack below the kernel at
           # 0x80008000, not inside it (docs/k93-bringup.md)
           BOARD_LOADER_FLAGS="-DBOARD_K93 -DFB_TEXT_W=1024 -DFB_TEXT_H=768 -DFB_TEXT_STRIDE=4096 -DBOOT_STACK_TOP=0x80007000" ;;
-    *) printf 'error: unknown BOARD=%s (p105 or k93)\n' "$BOARD" >&2; exit 1 ;;
+    *) printf 'error: unknown BOARD=%s (p105, k93 or p102)\n' "$BOARD" >&2; exit 1 ;;
 esac
-export BOARD BOARD_MODEL BOARD_FW BOARD_KEEP
+export BOARD_CONFIG_FRAGMENT BOARD BOARD_MODEL BOARD_FW BOARD_KEEP
 
 say()  { printf '==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -590,12 +597,33 @@ cmd_rootfs() {
     bash "$ROOT/scripts/build-alpine-rootfs.sh"
 }
 
+# iPad 4 (A6X): Mesa for the SGX554 (./cascadia mesa -> build/mesa/image) and the
+# 3D event program Mesa loads (Apple's code, cut from a gltrace capture of the
+# iPad 4: scripts/extract-sgx554-event.py), on top of the p105 firmware layer.
+make_overlay_p102() {
+    # Opt-in: the SGX554 Mesa and kernel driver are not in this tree yet (the
+    # kernel here is upstream's SGX543 driver), so a Mesa built from the
+    # 554 work would not match it.  P102_MESA=1 for a tree that has both.
+    [ "${P102_MESA:-0}" = 1 ] || return 0
+    if [ -d "$ROOT/build/mesa/image/usr/local/lib/sgx-mesa" ]; then
+        cp -a "$ROOT/build/mesa/image/." "$OVL/"
+        note "ok: Mesa ($(du -sh "$ROOT/build/mesa/image/usr/local/lib/sgx-mesa" | cut -f1), ./cascadia mesa)"
+        if python3 "$ROOT/scripts/extract-sgx554-event.py" "$ROOT/logs/ios/ipad4/gt_r_tri.bin" \
+            "$OVL/usr/local/lib/sgx2d" >/dev/null 2>&1; then
+            note "ok: SGX554 3D event program (logs/ios/ipad4/gt_r_tri.bin)"
+        else
+            note "note: no SGX554 event program -- Mesa cannot draw; make a gltrace render capture on the iPad 4"
+        fi
+    fi
+}
+
 # This machine's layer of the image, build/overlay (see build's step 2): made
 # at every build, from source or around a prebuilt kernel alike.
 make_overlay() {
     OVL="$ROOT/build/overlay"
     rm -rf "$OVL"; mkdir -p "$OVL"
     if [ "$BOARD" = k93 ]; then make_overlay_k93; else make_overlay_p105; fi
+    if [ "$BOARD" = p102 ]; then make_overlay_p102; fi
     make_overlay_common
 }
 
@@ -900,9 +928,24 @@ cmd_build() {
     note "ok: /sbin/p105-keys (static ARM)"
     # The NAND, read-only: nandctl pokes the PPN chips, iosnand serves iOS's
     # partitions as block devices (`ios mount`).  docs/research/p105-nand.md.
-    in_docker "arm-linux-gnueabihf-gcc -static -Os -D_FILE_OFFSET_BITS=64 -o build/initramfs-root/sbin/nandctl tools/nand/nandctl.c tools/nand/ppn.c && arm-linux-gnueabihf-gcc -static -O2 -D_FILE_OFFSET_BITS=64 -o build/initramfs-root/sbin/iosnand tools/nand/iosnand.c tools/nand/ppn.c"
+    nand_def=""; [ "$BOARD" = p102 ] && nand_def="-DPPN_A6X"     # 4 CAUs x 2088 blocks x 128 pages, 4-byte rows
+    in_docker "arm-linux-gnueabihf-gcc -static -Os $nand_def -D_FILE_OFFSET_BITS=64 -o build/initramfs-root/sbin/nandctl tools/nand/nandctl.c tools/nand/ppn.c && arm-linux-gnueabihf-gcc -static -O2 $nand_def -D_FILE_OFFSET_BITS=64 -o build/initramfs-root/sbin/iosnand tools/nand/iosnand.c tools/nand/ppn.c"
     [ -s "$ROOT/build/initramfs-root/sbin/iosnand" ] || fail "iosnand did not build"
     note "ok: /sbin/nandctl, /sbin/iosnand (static ARM)"
+    if [ "$BOARD" = p102 ]; then
+        # the A6X's own z2-boot (Z2F13,3: -J preset); the generic one is the A5 boards'
+        in_docker "arm-linux-gnueabihf-gcc -static -Os -o build/initramfs-root/sbin/z2-boot tools/p102/z2-boot.c"
+        # the A6X's buttons: Home is Meta for Phosh, the volume keys set the backlight
+        in_docker "arm-linux-gnueabihf-gcc -static -Os -Wall -o build/initramfs-root/sbin/p105-keys tools/p102/p102-keys.c"
+        # touchd: idle dim and the three-finger hold that toggles the keyboard
+        in_docker "arm-linux-gnueabihf-gcc -static -Os -Wall -o build/initramfs-root/sbin/touchd tools/p102/touchd.c"
+        [ -s "$ROOT/build/initramfs-root/sbin/touchd" ] || fail "touchd did not build"
+        # sftlstore/sftlbd: the persistent store and the NAND block device, one SFTL superblock iOS accepts
+        in_docker "arm-linux-gnueabihf-gcc -static -O2 -DPPN_A6X -D_FILE_OFFSET_BITS=64 -o build/initramfs-root/sbin/sftlstore tools/nand/sftlstore.c tools/nand/ppn.c && arm-linux-gnueabihf-gcc -static -O2 -DPPN_A6X -D_FILE_OFFSET_BITS=64 -o build/initramfs-root/sbin/sftlbd tools/nand/sftlbd.c tools/nand/ppn.c"
+        [ -s "$ROOT/build/initramfs-root/sbin/sftlstore" ] || fail "sftlstore did not build"
+        [ -s "$ROOT/build/initramfs-root/sbin/sftlbd" ] || fail "sftlbd did not build"
+        note "ok: /sbin/touchd, /sbin/sftlstore, /sbin/sftlbd (static ARM)"
+    fi
     # Wi-Fi's tools and the on-screen keyboard ride in the image (a RAM boot
     # has no network to apk add them with).  A tree made by an older
     # ./cascadia a5 rootfs lacks them; add them rather than make it start over.
@@ -910,6 +953,8 @@ cmd_build() {
         || [ ! -x "$ROOT/build/initramfs-root/usr/sbin/iw" ] \
         || [ ! -x "$ROOT/build/initramfs-root/usr/bin/fbkeyboard" ] \
         || [ ! -x "$ROOT/build/initramfs-root/usr/lib/bluetooth/bluetoothd" ] \
+        || [ ! -e "$ROOT/build/initramfs-root/usr/lib/libdrm.so.2" ] \
+        || [ ! -e "$ROOT/build/initramfs-root/usr/lib/libwayland-client.so.0" ] \
         || [ ! -s "$ROOT/build/initramfs-root/etc/netconfig" ] \
         || [ ! -x "$ROOT/build/initramfs-root/usr/bin/aplay" ] \
         || [ ! -x "$ROOT/build/initramfs-root/sbin/mke2fs" ]; then
@@ -918,12 +963,20 @@ cmd_build() {
     fi
     note "ok: iw, wpa_supplicant, fbkeyboard, bluez, dbus, alsa-utils, e2fsprogs, NFS RPC configuration"
     make_overlay
+    # iPad 4: the A6X loader jumps to the kernel without main(), the step that
+    # copies the overlay layer to the DTB's initrd, so the layer would never be
+    # unpacked.  Fold it into the kernel's own initramfs instead (firmware, ssh
+    # key, calibration), as this board always shipped them.
+    if [ "$BOARD" = p102 ]; then
+        cp -a "$ROOT/build/overlay/." "$ROOT/build/initramfs-root/"
+        note "ok: iPad 4: the local layer folded into the initramfs (no overlay copy on this loader)"
+    fi
 
     say "3/6 kernel"
     # set -o pipefail INSIDE the container shell: without it a failed build
     # returns the status of whatever the output was piped into, and the stale
     # artifacts from last time get shipped as if they were fresh.
-    in_docker "set -o pipefail; CONFIG_EXTRA='$BOARD_CONFIG_EXTRA' bash scripts/build-kernel.sh 2>&1 | tail -25"
+    in_docker "set -o pipefail; BOARD=$BOARD ${BOARD_CONFIG_FRAGMENT:+CONFIG_FRAGMENT=/cascadia/$BOARD_CONFIG_FRAGMENT} CONFIG_EXTRA='$BOARD_CONFIG_EXTRA' bash scripts/build-kernel.sh 2>&1 | tail -25"
 
     say "4/6 freshness"
     CPIO="$ROOT/build/linux/usr/initramfs_data.cpio"

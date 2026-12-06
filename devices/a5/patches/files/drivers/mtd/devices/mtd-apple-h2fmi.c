@@ -35,14 +35,14 @@
 #include <linux/module.h>
 #include <linux/mtd/mtd.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 
 #define H2FMI_BUSES		2
-#define H2FMI_CAUS		2
-#define H2FMI_DIES		(H2FMI_BUSES * H2FMI_CAUS)
-#define H2FMI_BLOCKS		1064
-#define H2FMI_PAGES		256
+#define H2FMI_MAX_CAUS		4		/* A6X; the A5 has 2 */
+#define H2FMI_MAX_DIES		(H2FMI_BUSES * H2FMI_MAX_CAUS)
 
 #define H2FMI_CHUNKS		4		/* per page */
 #define H2FMI_CHUNK_LO		1024		/* data before the metadata */
@@ -53,7 +53,6 @@
 #define H2FMI_PAGE_RAW		(H2FMI_CHUNKS * H2FMI_CHUNK_RAW)	/* 16448 */
 #define H2FMI_PAGE_DATA		(H2FMI_CHUNKS * (H2FMI_CHUNK_LO + H2FMI_CHUNK_HI))
 #define H2FMI_PAGE_OOB		(H2FMI_CHUNKS * H2FMI_CHUNK_META)	/* 64 */
-#define H2FMI_ERASESIZE		((u32)H2FMI_PAGES * H2FMI_PAGE_DATA)	/* 4 MiB */
 
 /* Data page and erase block are both powers of two (16 KiB and 4 MiB), so an
  * offset splits with shifts and masks.  This is a 32-bit kernel and the MTD is
@@ -61,7 +60,6 @@
  * for __aeabi_uldivmod, which is exactly the kind of thing that only shows up
  * at the end of a build. */
 #define H2FMI_PAGE_SHIFT	14
-#define H2FMI_PAGES_SHIFT	8			/* 256 pages a block */
 #define H2FMI_PAGE_MASK		((u32)H2FMI_PAGE_DATA - 1)
 
 /* The ADT's ce-bitmap is 0x101: CE0 on each bus, and nothing else.  Addressing
@@ -98,9 +96,32 @@
 #define PPN_ST_RETIRED		0x45
 #define PPN_ST_ERASED		0x49
 
-/* row for the page-read command */
-#define PPN_ROW(cau, blk, pg) \
-	((u32)(pg) | (u32)(blk) << 8 | (u32)(cau) << 19)
+/*
+ * Per-SoC geometry (ADT "page-address bits", "block bits", "cau bits"; checked
+ * on the A6X against the PPN device-parameters page the package returns).
+ * The row for the page-read command is page | block << page_bits |
+ * cau << 19, sent as row_bytes address bytes: iBEC sends 3 for the A5's PPN
+ * and 4 for PPN spec versions above 0x104ff (A6X).  A 3-byte read on the
+ * A6X makes the package report "general error" and stay in it.
+ */
+struct h2fmi_geo {
+	u8 caus;		/* per package */
+	u16 blocks;		/* per CAU */
+	u8 pages_shift;		/* log2 pages per block */
+	u8 row_bytes;
+};
+
+static const struct h2fmi_geo h2fmi_geo_a5 = {
+	.caus = 2, .blocks = 1064, .pages_shift = 8, .row_bytes = 3,
+};
+
+static const struct h2fmi_geo h2fmi_geo_a6x = {
+	.caus = 4, .blocks = 2088, .pages_shift = 7, .row_bytes = 4,
+};
+
+#define H2FMI_ERASESIZE(g)	((u32)H2FMI_PAGE_DATA << (g)->pages_shift)
+#define PPN_ROW(g, cau, blk, pg) \
+	((u32)(pg) | (u32)(blk) << (g)->pages_shift | (u32)(cau) << 19)
 
 /* The allowlist is the safety property, not a convenience: a sequence that is
  * not on it does not run.  Nothing here programs or erases. */
@@ -129,9 +150,11 @@ struct h2fmi_die {
 
 struct h2fmi {
 	struct device *dev;
+	const struct h2fmi_geo *geo;
+	unsigned int ndies;
 	struct h2fmi_bus bus[H2FMI_BUSES];
-	struct mtd_info mtd[H2FMI_DIES];
-	struct h2fmi_die die[H2FMI_DIES];
+	struct mtd_info mtd[H2FMI_MAX_DIES];
+	struct h2fmi_die die[H2FMI_MAX_DIES];
 };
 
 /*
@@ -318,7 +341,7 @@ static int h2fmi_read_raw_page(struct h2fmi *fmi, struct h2fmi_bus *b,
 	writel(1u << H2FMI_CE, b->fmc + FMC_CE_CTRL);
 	h2fmi_clear_irqs(b);
 
-	ret = h2fmi_cmd_addr_cmd(fmi, b, 0x0a, 0x37, row, 3);
+	ret = h2fmi_cmd_addr_cmd(fmi, b, 0x0a, 0x37, row, fmi->geo->row_bytes);
 	if (!ret)
 		ret = h2fmi_status(fmi, b, st);
 	if (!ret)
@@ -368,16 +391,16 @@ static int h2fmi_read_page_at(struct mtd_info *mtd, loff_t from,
 	struct h2fmi *fmi = die->fmi;
 	struct h2fmi_bus *b = &fmi->bus[die->bus];
 	u64 page = (u64)from >> H2FMI_PAGE_SHIFT;
-	u32 blk = (u32)(page >> H2FMI_PAGES_SHIFT);
-	u32 pg = (u32)page & (H2FMI_PAGES - 1);
+	u32 blk = (u32)(page >> fmi->geo->pages_shift);
+	u32 pg = (u32)page & ((1u << fmi->geo->pages_shift) - 1);
 	u8 st = 0;
 	int ret;
 
-	if (blk >= H2FMI_BLOCKS)
+	if (blk >= fmi->geo->blocks)
 		return -EINVAL;
 
 	mutex_lock(&b->lock);
-	ret = h2fmi_read_raw_page(fmi, b, PPN_ROW(die->cau, blk, pg), &st);
+	ret = h2fmi_read_raw_page(fmi, b, PPN_ROW(fmi->geo, die->cau, blk, pg), &st);
 	if (!ret)
 		h2fmi_split_page(b->page, data, oob);
 	mutex_unlock(&b->lock);
@@ -533,8 +556,8 @@ static int h2fmi_setup_mtd(struct h2fmi *fmi, int idx)
 	struct h2fmi_die *die = &fmi->die[idx];
 
 	die->fmi = fmi;
-	die->bus = idx / H2FMI_CAUS;
-	die->cau = idx % H2FMI_CAUS;
+	die->bus = idx / fmi->geo->caus;
+	die->cau = idx % fmi->geo->caus;
 
 	mtd->priv = die;
 	mtd->dev.parent = fmi->dev;
@@ -550,8 +573,8 @@ static int h2fmi_setup_mtd(struct h2fmi *fmi, int idx)
 	 * unless the device says erasing is not a thing it does.  Both come off
 	 * when the write path lands. */
 	mtd->flags = MTD_NO_ERASE;
-	mtd->size = (u64)H2FMI_BLOCKS * H2FMI_ERASESIZE;
-	mtd->erasesize = H2FMI_ERASESIZE;
+	mtd->size = (u64)fmi->geo->blocks * H2FMI_ERASESIZE(fmi->geo);
+	mtd->erasesize = H2FMI_ERASESIZE(fmi->geo);
 	mtd->writesize = H2FMI_PAGE_DATA;
 	mtd->writebufsize = H2FMI_PAGE_DATA;
 	mtd->oobsize = H2FMI_PAGE_OOB;
@@ -578,13 +601,16 @@ static int h2fmi_probe(struct platform_device *pdev)
 	int i, ret;
 
 	BUILD_BUG_ON(H2FMI_PAGE_DATA != (1 << H2FMI_PAGE_SHIFT));
-	BUILD_BUG_ON(H2FMI_PAGES != (1 << H2FMI_PAGES_SHIFT));
 	BUILD_BUG_ON(H2FMI_PAGE_RAW != 16448);
 
 	fmi = devm_kzalloc(&pdev->dev, sizeof(*fmi), GFP_KERNEL);
 	if (!fmi)
 		return -ENOMEM;
 	fmi->dev = &pdev->dev;
+	fmi->geo = of_device_get_match_data(&pdev->dev);
+	if (!fmi->geo)
+		return -EINVAL;
+	fmi->ndies = H2FMI_BUSES * fmi->geo->caus;
 
 	/* Six regions, in the ADT's order: FMI, FMC, ECC for bus 0, then bus 1. */
 	for (i = 0; i < H2FMI_BUSES; i++) {
@@ -612,7 +638,7 @@ static int h2fmi_probe(struct platform_device *pdev)
 			 i, readl(b->fmc + FMC_ON), readl(b->fmc + FMC_IF_CTRL));
 	}
 
-	for (i = 0; i < H2FMI_DIES; i++) {
+	for (i = 0; i < fmi->ndies; i++) {
 		ret = h2fmi_setup_mtd(fmi, i);
 		if (ret) {
 			while (--i >= 0)
@@ -623,7 +649,7 @@ static int h2fmi_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, fmi);
 	dev_info(&pdev->dev, "%d dies, %u blocks of %u KiB each, read-only\n",
-		 H2FMI_DIES, H2FMI_BLOCKS, H2FMI_ERASESIZE / 1024);
+		 fmi->ndies, fmi->geo->blocks, H2FMI_ERASESIZE(fmi->geo) / 1024);
 	return 0;
 }
 
@@ -632,12 +658,13 @@ static void h2fmi_remove(struct platform_device *pdev)
 	struct h2fmi *fmi = platform_get_drvdata(pdev);
 	int i;
 
-	for (i = 0; i < H2FMI_DIES; i++)
+	for (i = 0; i < fmi->ndies; i++)
 		mtd_device_unregister(&fmi->mtd[i]);
 }
 
 static const struct of_device_id h2fmi_of_match[] = {
-	{ .compatible = "apple,s5l8940x-fmi" },
+	{ .compatible = "apple,s5l8940x-fmi", .data = &h2fmi_geo_a5 },
+	{ .compatible = "apple,s5l8955x-fmi", .data = &h2fmi_geo_a6x },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, h2fmi_of_match);

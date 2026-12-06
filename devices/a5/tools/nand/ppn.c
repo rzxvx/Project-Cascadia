@@ -42,6 +42,38 @@
 volatile uint32_t *ppn_fmi[PPN_BUSES], *ppn_fmc[PPN_BUSES], *ppn_ecc[PPN_BUSES];
 volatile uint32_t *ppn_pmgr;
 
+/* Page-read address length.  iBEC: 3 bytes (A5) or, for PPN spec versions above 0x104ff, 4 (boot page) /
+ * 8 (regular read, two words).  A6X (compatible apple,s5l8955x) is detected from the device tree;
+ * PPN_ROWBYTES / PPN_ADDR_HI override. */
+int ppn_row_bytes = 3;
+uint32_t ppn_addr_hi;
+
+static int is_a6x(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        char buf[256] = "";
+        FILE *f = fopen("/proc/device-tree/compatible", "r");
+        if (f) {
+            size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+            for (size_t i = 0; i < n; i++)
+                if (!buf[i])
+                    buf[i] = ' ';
+            fclose(f);
+        }
+        v = strstr(buf, "s5l8955x") != NULL;
+    }
+    return v;
+}
+
+/* PMGR offset of FMI0's first gate.  A5: 0xc4 (ADT clock ids 59-62).  A6X: 0xc8 -- FMI0 0xc8, FMI0-BCH 0xcc,
+ * FMI1 0xd0, FMI1-BCH 0xd4, FMI-DLL 0xd8 (device-clocks of the p102 ADT).  PPN_GATE_BASE overrides (auto on the A6X). */
+uint32_t ppn_gate_base(void)
+{
+    const char *e = getenv("PPN_GATE_BASE");
+    return e ? strtoul(e, NULL, 0) : is_a6x() ? 0xc8 : 0xc4;
+}
+
 /* first byte, and the second one it may be paired with (0 = none) */
 static const uint8_t READ_ONLY_OPS[][2] = {
     { 0xff, 0 },        /* reset */
@@ -69,6 +101,12 @@ static void *map(int fd, uint32_t pa)
 
 int ppn_open(void)
 {
+    if (is_a6x())
+        ppn_row_bytes = 4;
+    if (getenv("PPN_ROWBYTES"))
+        ppn_row_bytes = strtoul(getenv("PPN_ROWBYTES"), NULL, 0);
+    if (getenv("PPN_ADDR_HI"))
+        ppn_addr_hi = strtoul(getenv("PPN_ADDR_HI"), NULL, 0);
     /* The kernel's PPN driver owns the controller (a NAND install): raw access
      * under it tears what it is programming. */
     if (access("/sys/bus/platform/drivers/apple-ppn/31200000.ppn", F_OK) == 0) {
@@ -155,7 +193,7 @@ int ppn_lock(int bus)
 
 int ppn_gates_on(int bus)
 {
-    uint32_t a = R(ppn_pmgr, 0xc4 + bus * 8), b = R(ppn_pmgr, 0xc8 + bus * 8);
+    uint32_t a = R(ppn_pmgr, ppn_gate_base() + bus * 8), b = R(ppn_pmgr, ppn_gate_base() + 4 + bus * 8);
     if ((a & 0xf0) != 0xf0 || (b & 0xf0) != 0xf0) {
         fprintf(stderr, "FMI%d clock gates off (0x%08x 0x%08x); not touching it\n", bus, a, b);
         return 0;
@@ -216,10 +254,10 @@ void ppn_recover(int bus)
     uint32_t v[sizeof(FMC_KEEP) / sizeof(FMC_KEEP[0])];
     for (size_t i = 0; i < sizeof(v) / sizeof(v[0]); i++)
         v[i] = R(fmc[bus], FMC_KEEP[i]);
-    uint32_t g = R(ppn_pmgr, 0xc4 + bus * 8);
-    W(ppn_pmgr, 0xc4 + bus * 8, g | 0x80000000u);
+    uint32_t g = R(ppn_pmgr, ppn_gate_base() + bus * 8);
+    W(ppn_pmgr, ppn_gate_base() + bus * 8, g | 0x80000000u);
     usleep(10);
-    W(ppn_pmgr, 0xc4 + bus * 8, g & ~0x80000000u);
+    W(ppn_pmgr, ppn_gate_base() + bus * 8, g & ~0x80000000u);
     W(fmi[bus], FMI_CONTROL, 6);
     for (size_t i = 1; i < sizeof(v) / sizeof(v[0]); i++)
         W(fmc[bus], FMC_KEEP[i], v[i]);
@@ -293,6 +331,8 @@ static int ppn_cmd_addr_cmd(int bus, uint8_t op, uint8_t op2, uint32_t addr, int
 {
     nand_cmd2(bus, op, op2);
     W(fmc[bus], FMC_ADDR0, addr);
+    if (naddr > 4)
+        W(fmc[bus], FMC_ADDR0 + 4, ppn_addr_hi);      /* ADDR1: bytes 4..7 */
     W(fmc[bus], FMC_ADDRNUM, (naddr + 7) & 7);
     W(fmc[bus], FMC_RW_CTRL, 0xb);
     return wait_done(fmc[bus], FMC_STATUS, 0xb, 0xb);
@@ -396,7 +436,7 @@ int ppn_set_power_state(int bus, int ce, uint32_t ps, uint8_t *st)
     uint32_t on = R(fmc[bus], FMC_ON), if_ctrl = R(fmc[bus], FMC_IF_CTRL);
     int r = -1;
 
-    if (ps != PPN_PS_ASYNC && ps != PPN_PS_DDR)
+    if (ps != PPN_PS_ASYNC && ps != PPN_PS_DDR && ps != PPN_PS_SDR2)
         return -1;
     W(fmc[bus], FMC_CE_CTRL, 1u << ce);
     W(fmi[bus], FMI_CONTROL, 6);
@@ -453,10 +493,47 @@ int ppn_read_page(int bus, int ce, uint32_t row, uint8_t *buf, uint32_t len, uin
     *st = 0;
     W(fmc[bus], FMC_CE_CTRL, 1u << ce);
     clear_irqs(bus);
-    if (ppn_cmd_addr_cmd(bus, 0x0a, 0x37, row, 3) == 0 && ppn_status(bus, st) == 0)
+    if (ppn_cmd_addr_cmd(bus, 0x0a, 0x37, row, ppn_row_bytes) == 0 && ppn_status(bus, st) == 0)
         r = ppn_data_out(bus, buf, len);
     ppn_cmd1(bus, 0x77);
     W(fmc[bus], FMC_CE_CTRL, 0);
+    device_reset(bus, on, if_ctrl);
+    return r;
+}
+
+/* A6X boot page (flash partition table, LLB): iBEC's h2fmi_ppn_read_bootpage (0x9ff07aac).  The same 0a/37 page read,
+ * but the FMI is set to 0x41f5 (ECC 30 << 3 | 5, plus 0x4000 and 0x100: on the A6X the page is whitened and the FMI
+ * undoes it, seeded with the page address + sector number written to FMI+0x3c), the ECC block to 0x1a8, and three
+ * 512-byte sectors are read out one by one.  Read-only.  buf: 1536 bytes.  *ecc gets the ECC block's status per
+ * sector (bit 1 = uncorrectable, bits 20:16 = corrected bits). */
+int ppn_read_bootpage(int bus, int ce, uint32_t row, uint8_t *buf, uint8_t *st, uint32_t ecc[3])
+{
+    uint32_t on = R(fmc[bus], FMC_ON), if_ctrl = R(fmc[bus], FMC_IF_CTRL);
+    uint32_t ecc_cfg = R(ppn_ecc[bus], 0x10);
+    int r = -1;
+
+    *st = 0;
+    W(fmc[bus], FMC_CE_CTRL, 1u << ce);
+    clear_irqs(bus);
+    W(ppn_ecc[bus], 0x10, 0x1a8);
+    if (ppn_cmd_addr_cmd(bus, 0x0a, 0x37, row, ppn_row_bytes) == 0 && ppn_status(bus, st) == 0 && *st == 0x40 &&
+        ppn_cmd1(bus, 0x7a) == 0) {
+        W(fmi[bus], FMI_CONFIG, 0x41f5);
+        W(fmi[bus], FMI_PIO_CONFIG, 0x20001);
+        W(fmi[bus], FMI_CONTROL, 0x800);
+        r = 0;
+        for (int s = 0; s < 3 && r == 0; s++) {
+            W(fmi[bus], 0x3c, row + s);
+            W(fmi[bus], FMI_CONTROL, 3);
+            r = pio_read(bus, (uint32_t *)(buf + s * 512), 512);
+            if (ecc)
+                ecc[s] = R(ppn_ecc[bus], 0x0c);
+        }
+    }
+    W(fmi[bus], FMI_CONTROL, 6);
+    ppn_cmd1(bus, 0x77);
+    W(fmc[bus], FMC_CE_CTRL, 0);
+    W(ppn_ecc[bus], 0x10, ecc_cfg);
     device_reset(bus, on, if_ctrl);
     return r;
 }

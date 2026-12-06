@@ -1,0 +1,624 @@
+diff --git a/arch/arm/boot/compressed/head.S b/arch/arm/boot/compressed/head.S
+index 9f406e9c0..18bda6ec7 100644
+--- a/arch/arm/boot/compressed/head.S
++++ b/arch/arm/boot/compressed/head.S
+@@ -174,6 +174,19 @@
+ #endif
+ 		.endm
+ 
++	.macro	DBGSTAMP row, color, ra, rc, rn
++	movw	\ra, #:lower16:(0xBDB00000 + \row * 8192)
++	movt	\ra, #:upper16:(0xBDB00000 + \row * 8192)
++	movw	\rc, #:lower16:\color
++	movt	\rc, #:upper16:\color
++	movw	\rn, #8192
++9998:	str	\rc, [\ra], #4
++	mcr	p15, 0, \ra, c7, c10, 1
++	subs	\rn, \rn, #1
++	bne	9998b
++	mcr	p15, 0, \rn, c7, c10, 4
++	.endm
++
+ 		.section ".start", "ax"
+ /*
+  * sort out different calling conventions
+@@ -221,6 +234,7 @@ start:
+ 
+ 		__EFI_HEADER
+ 1:
++		DBGSTAMP 800, 0xFF00FFFF, r3, r4, r5
+  ARM_BE8(	setend	be		)	@ go BE8 if compiled for BE8
+  AR_CLASS(	mrs	r9, cpsr	)
+ #ifdef CONFIG_ARM_VIRT_EXT
+@@ -246,6 +260,7 @@ not_angel:
+ 		msr	spsr_cxsf, r9		@ Save the CPU boot mode in
+ 						@ SPSR
+ #endif
++		DBGSTAMP 900, 0xFFFF00FF, r3, r4, r5
+ 		/*
+ 		 * Note that some cache flushing and other stuff may
+ 		 * be needed here - is there an Angel SWI call for this?
+@@ -627,6 +642,7 @@ not_relocated:	mov	r0, #0
+  *   r7  = architecture ID
+  *   r8  = atags pointer
+  */
++		DBGSTAMP 1000, 0xFFFFFFFF, r0, r1, r2
+ 		mov	r0, r4
+ 		mov	r1, sp			@ malloc space above stack
+ 		add	r2, sp, #MALLOC_SIZE	@ 64k max
+@@ -639,6 +655,7 @@ not_relocated:	mov	r0, #0
+ 		add	r1, r1, r0		@ end of inflated image
+ 		bl	cache_clean_flush
+ 		bl	cache_off
++		DBGSTAMP 1100, 0xFF0000FF, r0, r1, r2
+ 
+ #ifdef CONFIG_ARM_VIRT_EXT
+ 		mrs	r0, spsr		@ Get saved CPU boot mode
+diff --git a/arch/arm/kernel/head-common.S b/arch/arm/kernel/head-common.S
+index 42cae73fc..0e570afe8 100644
+--- a/arch/arm/kernel/head-common.S
++++ b/arch/arm/kernel/head-common.S
+@@ -75,6 +75,7 @@ ENDPROC(__vet_atags)
+  */
+ 	__INIT
+ __mmap_switched:
++	DBGSTAMP 1022, 0xFF0000FF, r3, r4, r5
+ 
+ 	mov	r7, r1
+ 	mov	r8, r2
+@@ -117,6 +118,10 @@ __mmap_switched:
+ #ifdef CONFIG_KASAN
+ 	bl	kasan_early_init
+ #endif
++	mov	r0, #1032
++	movw	r1, #0x8000
++	movt	r1, #0xFFFF
++	bl	dbg_stamp
+ 	mov	lr, #0
+ 	b	start_kernel
+ ENDPROC(__mmap_switched)
+diff --git a/arch/arm/kernel/head.S b/arch/arm/kernel/head.S
+index f22c50d4b..fdcabd379 100644
+--- a/arch/arm/kernel/head.S
++++ b/arch/arm/kernel/head.S
+@@ -87,10 +87,69 @@ kernel_sec_end:
+  * crap here - that's what the boot loader (or in extreme, well justified
+  * circumstances, zImage) is for.
+  */
++	.macro	DBGSTAMP row, color, ra, rc, rn
++	movw	\ra, #:lower16:(0xBDB00000 + \row * 8192)
++	movt	\ra, #:upper16:(0xBDB00000 + \row * 8192)
++	movw	\rc, #:lower16:\color
++	movt	\rc, #:upper16:\color
++	movw	\rn, #8192
++9998:	str	\rc, [\ra], #4
++	mcr	p15, 0, \ra, c7, c10, 1
++	subs	\rn, \rn, #1
++	bne	9998b
++	mcr	p15, 0, \rn, c7, c10, 4
++	.endm
++
++	.macro	DBGBITS row, rv, ra, rn, rb, rc, rm, rt
++	movw	\ra, #:lower16:(0xBDB00000 + \row * 8192)
++	movt	\ra, #:upper16:(0xBDB00000 + \row * 8192)
++	mov	\rn, #24
++7771:	mov	\rt, \rv
++	mov	\rb, #32
++7772:	lsls	\rt, \rt, #1
++	mvncs	\rc, #0
++	movwcc	\rc, #0x4040
++	movtcc	\rc, #0xFF40
++	mov	\rm, #44
++7773:	str	\rc, [\ra], #4
++	subs	\rm, \rm, #1
++	bne	7773b
++	mov	\rc, #0xFF000000
++	mov	\rm, #4
++7774:	str	\rc, [\ra], #4
++	subs	\rm, \rm, #1
++	bne	7774b
++	subs	\rb, \rb, #1
++	bne	7772b
++	subs	\rn, \rn, #1
++	bne	7771b
++	.endm
++
++
++/* DBGHEX line, tag, reg: print "TAG:XXXXXXXX" on text grid line `line`.
++ * Saves/restores r0-r11, lr, sp at phys 0x80002000 (r12 clobbered).
++ * Works with MMU off (phys) or on (FB is identity mapped). */
++	.macro	DBGHEX line, tag, rv
++	movw	r12, #0x2000
++	movt	r12, #0x8000
++	stmia	r12, {r0-r11, lr}
++	str	sp, [r12, #52]
++	mov	r0, \rv
++	mov	r1, #\line
++	movw	r2, #:lower16:\tag
++	movt	r2, #:upper16:\tag
++	bl	__dbg_hex
++	movw	r12, #0x2000
++	movt	r12, #0x8000
++	ldmia	r12, {r0-r11, lr}
++	ldr	sp, [r12, #52]
++	.endm
++
+ 	.arm
+ 
+ 	__HEAD
+ ENTRY(stext)
++	DBGSTAMP 1200, 0xFFFF8000, r3, r4, r5
+  ARM_BE8(setend	be )			@ ensure we are in BE8 mode
+ 
+  THUMB(	badr	r9, 1f		)	@ Kernel is always entered in ARM.
+@@ -109,6 +168,7 @@ ENTRY(stext)
+ 	movs	r10, r5				@ invalid processor (r5=0)?
+  THUMB( it	eq )		@ force fixup-able long branch encoding
+ 	beq	__error_p			@ yes, error 'p'
++	DBGSTAMP 1300, 0xFFFFFF00, r0, r3, r4
+ 
+ #ifdef CONFIG_ARM_LPAE
+ 	mrc	p15, 0, r3, c0, c1, 4		@ read ID_MMFR0
+@@ -130,6 +190,7 @@ ENTRY(stext)
+ 	 * r8 = phys_offset, r9 = cpuid, r10 = procinfo
+ 	 */
+ 	bl	__vet_atags
++	DBGSTAMP 1400, 0xFF00FF00, r0, r3, r4
+ #ifdef CONFIG_SMP_ON_UP
+ 	bl	__fixup_smp
+ #endif
+@@ -137,6 +198,7 @@ ENTRY(stext)
+ 	bl	__fixup_pv_table
+ #endif
+ 	bl	__create_page_tables
++	DBGSTAMP 1500, 0xFFFF0000, r0, r3, r5
+ 
+ 	/*
+ 	 * The following calls CPU specific code in a position independent
+@@ -169,10 +231,146 @@ ENTRY(stext)
+ 	ldr	r12, [r10, #PROCINFO_INITFUNC]
+ 	add	r12, r12, r10
+ 	ret	r12
+-1:	b	__enable_mmu
++1:	DBGSTAMP 1600, 0xFF00FFFF, r3, r5, r6
++	b	__enable_mmu
+ ENDPROC(stext)
+ 	.ltorg
+ 
++/*
++ * __dbg_hex: r0 = value, r1 = line, r2 = tag (4 ASCII chars, first = low byte)
++ * Draws 13 glyphs (scale 6, 48px) at row 80 + line*56 of the 8192-byte-stride FB.
++ * PIC: no absolute references.  Clobbers r0-r12.
++ */
++__dbg_hex:
++	movw	r4, #:lower16:(0xBDB00000 + 160 * 8192)
++	movt	r4, #:upper16:(0xBDB00000 + 160 * 8192)
++	movw	r3, #0x4000
++	movt	r3, #0x6
++	mla	r4, r1, r3, r4
++	mov	r5, #0
++1:	cmp	r5, #13
++	bhs	9f
++	cmp	r5, #4
++	blo	3f
++	beq	4f
++	rsb	r6, r5, #12
++	mov	r6, r6, lsl #2
++	mov	r6, r0, lsr r6
++	and	r6, r6, #15
++	cmp	r6, #10
++	addlo	r6, r6, #'0'
++	addhs	r6, r6, #('A' - 10)
++	b	5f
++3:	mov	r6, r5, lsl #3
++	mov	r6, r2, lsr r6
++	and	r6, r6, #0xff
++	b	5f
++4:	mov	r6, #':'
++5:	sub	r6, r6, #32
++	cmp	r6, #64
++	movhs	r6, #0
++	adr_l	r1, __dbg_font
++	add	r6, r1, r6, lsl #3
++	mov	r9, #192
++	mla	r9, r5, r9, r4
++	mov	r10, r9
++	mov	r7, #0
++6:	ldrb	r8, [r6, r7]
++	mov	r12, #6
++7:	mov	r11, #0
++	mov	r1, r10
++8:	mov	r3, r8, lsr r11
++	tst	r3, #1
++	mvnne	r3, #0
++	moveq	r3, #0xFF000000
++	str	r3, [r1], #4
++	str	r3, [r1], #4
++	str	r3, [r1], #4
++	str	r3, [r1], #4
++	str	r3, [r1], #4
++	str	r3, [r1], #4
++	add	r11, r11, #1
++	cmp	r11, #8
++	blo	8b
++	add	r10, r10, #8192
++	subs	r12, r12, #1
++	bne	7b
++	add	r7, r7, #1
++	cmp	r7, #8
++	blo	6b
++	add	r5, r5, #1
++	b	1b
++9:	bx	lr
++	.ltorg
++	.balign	4
++__dbg_font:
++	.byte 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
++	.byte 0x18, 0x3c, 0x3c, 0x18, 0x18, 0x00, 0x18, 0x00
++	.byte 0x36, 0x36, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
++	.byte 0x36, 0x36, 0x7f, 0x36, 0x7f, 0x36, 0x36, 0x00
++	.byte 0x0c, 0x3e, 0x03, 0x1e, 0x30, 0x1f, 0x0c, 0x00
++	.byte 0x00, 0x63, 0x33, 0x18, 0x0c, 0x66, 0x63, 0x00
++	.byte 0x1c, 0x36, 0x1c, 0x6e, 0x3b, 0x33, 0x6e, 0x00
++	.byte 0x06, 0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00
++	.byte 0x18, 0x0c, 0x06, 0x06, 0x06, 0x0c, 0x18, 0x00
++	.byte 0x06, 0x0c, 0x18, 0x18, 0x18, 0x0c, 0x06, 0x00
++	.byte 0x00, 0x66, 0x3c, 0xff, 0x3c, 0x66, 0x00, 0x00
++	.byte 0x00, 0x0c, 0x0c, 0x3f, 0x0c, 0x0c, 0x00, 0x00
++	.byte 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x0c, 0x06
++	.byte 0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x00, 0x00
++	.byte 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x0c, 0x00
++	.byte 0x60, 0x30, 0x18, 0x0c, 0x06, 0x03, 0x01, 0x00
++	.byte 0x3e, 0x63, 0x73, 0x7b, 0x6f, 0x67, 0x3e, 0x00
++	.byte 0x0c, 0x0e, 0x0c, 0x0c, 0x0c, 0x0c, 0x3f, 0x00
++	.byte 0x1e, 0x33, 0x30, 0x1c, 0x06, 0x33, 0x3f, 0x00
++	.byte 0x1e, 0x33, 0x30, 0x1c, 0x30, 0x33, 0x1e, 0x00
++	.byte 0x38, 0x3c, 0x36, 0x33, 0x7f, 0x30, 0x78, 0x00
++	.byte 0x3f, 0x03, 0x1f, 0x30, 0x30, 0x33, 0x1e, 0x00
++	.byte 0x1c, 0x06, 0x03, 0x1f, 0x33, 0x33, 0x1e, 0x00
++	.byte 0x3f, 0x33, 0x30, 0x18, 0x0c, 0x0c, 0x0c, 0x00
++	.byte 0x1e, 0x33, 0x33, 0x1e, 0x33, 0x33, 0x1e, 0x00
++	.byte 0x1e, 0x33, 0x33, 0x3e, 0x30, 0x18, 0x0e, 0x00
++	.byte 0x00, 0x0c, 0x0c, 0x00, 0x00, 0x0c, 0x0c, 0x00
++	.byte 0x00, 0x0c, 0x0c, 0x00, 0x00, 0x0c, 0x0c, 0x06
++	.byte 0x18, 0x0c, 0x06, 0x03, 0x06, 0x0c, 0x18, 0x00
++	.byte 0x00, 0x00, 0x3f, 0x00, 0x00, 0x3f, 0x00, 0x00
++	.byte 0x06, 0x0c, 0x18, 0x30, 0x18, 0x0c, 0x06, 0x00
++	.byte 0x1e, 0x33, 0x30, 0x18, 0x0c, 0x00, 0x0c, 0x00
++	.byte 0x3e, 0x63, 0x7b, 0x7b, 0x7b, 0x03, 0x1e, 0x00
++	.byte 0x0c, 0x1e, 0x33, 0x33, 0x3f, 0x33, 0x33, 0x00
++	.byte 0x3f, 0x66, 0x66, 0x3e, 0x66, 0x66, 0x3f, 0x00
++	.byte 0x3c, 0x66, 0x03, 0x03, 0x03, 0x66, 0x3c, 0x00
++	.byte 0x1f, 0x36, 0x66, 0x66, 0x66, 0x36, 0x1f, 0x00
++	.byte 0x7f, 0x46, 0x16, 0x1e, 0x16, 0x46, 0x7f, 0x00
++	.byte 0x7f, 0x46, 0x16, 0x1e, 0x16, 0x06, 0x0f, 0x00
++	.byte 0x3c, 0x66, 0x03, 0x03, 0x73, 0x66, 0x7c, 0x00
++	.byte 0x33, 0x33, 0x33, 0x3f, 0x33, 0x33, 0x33, 0x00
++	.byte 0x1e, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x1e, 0x00
++	.byte 0x78, 0x30, 0x30, 0x30, 0x33, 0x33, 0x1e, 0x00
++	.byte 0x67, 0x66, 0x36, 0x1e, 0x36, 0x66, 0x67, 0x00
++	.byte 0x0f, 0x06, 0x06, 0x06, 0x46, 0x66, 0x7f, 0x00
++	.byte 0x63, 0x77, 0x7f, 0x7f, 0x6b, 0x63, 0x63, 0x00
++	.byte 0x63, 0x67, 0x6f, 0x7b, 0x73, 0x63, 0x63, 0x00
++	.byte 0x1c, 0x36, 0x63, 0x63, 0x63, 0x36, 0x1c, 0x00
++	.byte 0x3f, 0x66, 0x66, 0x3e, 0x06, 0x06, 0x0f, 0x00
++	.byte 0x1e, 0x33, 0x33, 0x33, 0x3b, 0x1e, 0x38, 0x00
++	.byte 0x3f, 0x66, 0x66, 0x3e, 0x36, 0x66, 0x67, 0x00
++	.byte 0x1e, 0x33, 0x07, 0x0e, 0x38, 0x33, 0x1e, 0x00
++	.byte 0x3f, 0x2d, 0x0c, 0x0c, 0x0c, 0x0c, 0x1e, 0x00
++	.byte 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x3f, 0x00
++	.byte 0x33, 0x33, 0x33, 0x33, 0x33, 0x1e, 0x0c, 0x00
++	.byte 0x63, 0x63, 0x63, 0x6b, 0x7f, 0x77, 0x63, 0x00
++	.byte 0x63, 0x63, 0x36, 0x1c, 0x1c, 0x36, 0x63, 0x00
++	.byte 0x33, 0x33, 0x33, 0x1e, 0x0c, 0x0c, 0x1e, 0x00
++	.byte 0x7f, 0x63, 0x31, 0x18, 0x4c, 0x66, 0x7f, 0x00
++	.byte 0x1e, 0x06, 0x06, 0x06, 0x06, 0x06, 0x1e, 0x00
++	.byte 0x03, 0x06, 0x0c, 0x18, 0x30, 0x60, 0x40, 0x00
++	.byte 0x1e, 0x18, 0x18, 0x18, 0x18, 0x18, 0x1e, 0x00
++	.byte 0x08, 0x1c, 0x36, 0x63, 0x00, 0x00, 0x00, 0x00
++	.byte 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff
++	.balign	4
++
++
+ /*
+  * Setup the initial page tables.  We only setup the barest
+  * amount which are required to get the kernel running, which
+@@ -245,6 +443,17 @@ __create_page_tables:
+ 	addlo	r5, r5, #1			@ next section
+ 	blo	1b
+ 
++	/* DBG: identity-map the Recovery framebuffer (0xBDB00000..0xBFFFFFFF) */
++	movw	r5, #0xBDB
++	movw	r6, #0xBFF
++1:	mov	r3, #0xC00
++	orr	r3, r3, #2
++	orr	r3, r3, r5, lsl #SECTION_SHIFT
++	str	r3, [r4, r5, lsl #PMD_ENTRY_ORDER]
++	cmp	r5, r6
++	addlo	r5, r5, #1
++	blo	1b
++
+ 	/*
+ 	 * The main matter: map in the kernel using section mappings, and
+ 	 * set two variables to indicate the physical start and end of the
+@@ -385,6 +594,7 @@ ENTRY(secondary_startup_arm)
+  THUMB(	bx	r9		)	@ If this is a Thumb-2 kernel,
+  THUMB(	.thumb			)	@ switch to Thumb now.
+  THUMB(1:			)
++
+ ENTRY(secondary_startup)
+ 	/*
+ 	 * Common entry point for secondary CPUs.
+diff --git a/arch/arm/kernel/setup.c b/arch/arm/kernel/setup.c
+index e6a857bf0..cb771c99e 100644
+--- a/arch/arm/kernel/setup.c
++++ b/arch/arm/kernel/setup.c
+@@ -1099,6 +1099,99 @@ static struct notifier_block arm_restart_nb = {
+ 	.priority = 128,
+ };
+ 
++
++
++#include "../mach-apple/font8x8.h"
++#include <linux/console.h>
++/* Framebuffer text console: x=640.., rows 100.., 16px glyphs, 88 cols x 77 lines, no wrap.
++ * dbg_skip (variant word 7 at phys 0x80001000) lines are not drawn: pick which log page is on screen. */
++#define DBG_X0 640
++#define DBG_Y0 100
++#define DBG_COLS 88
++#define DBG_LINES 77
++static unsigned int dbg_cx, dbg_total, dbg_skip;
++static void notrace dbg_glyph(unsigned long x, unsigned long y, int ch)
++{
++	unsigned int r, c, dy, dx;
++	const unsigned char *g;
++
++	if (ch < FONT8_FIRST || ch > FONT8_LAST)
++		ch = ' ';
++	g = &font8x8[(ch - FONT8_FIRST) * FONT8_H];
++	for (r = 0; r < 8; r++)
++		for (dy = 0; dy < 2; dy++) {
++			volatile unsigned int *p = (volatile unsigned int *)(0xBDB00000UL + (y + r * 2 + dy) * 8192UL + x * 4);
++
++			for (c = 0; c < 8; c++)
++				for (dx = 0; dx < 2; dx++)
++					p[c * 2 + dx] = (g[r] >> c) & 1 ? 0xFFFFFFFFu : 0xFF000000u;
++		}
++}
++
++static bool notrace dbg_visible(void)
++{
++	return dbg_total >= dbg_skip && dbg_total < dbg_skip + DBG_LINES;
++}
++
++void notrace dbg_putc(char ch)
++{
++	if (ch == '\r')
++		return;
++	if (ch == '\n' || dbg_cx >= DBG_COLS) {
++		dbg_cx = 0;
++		dbg_total++;
++		if (ch == '\n')
++			return;
++	}
++	if (dbg_visible())
++		dbg_glyph(DBG_X0 + dbg_cx * 16, DBG_Y0 + (dbg_total - dbg_skip) * 20, ch);
++	dbg_cx++;
++}
++
++void notrace dbg_msg(const char *s, unsigned int val, int hex)
++{
++	int k;
++
++	while (*s)
++		dbg_putc(*s++);
++	if (hex) {
++		dbg_putc(' ');
++		for (k = 0; k < 8; k++) {
++			unsigned int n = (val >> (28 - 4 * k)) & 15;
++
++			dbg_putc(n < 10 ? '0' + n : 'A' + n - 10);
++		}
++	}
++	dbg_putc('\n');
++	asm volatile("mcr p15, 0, %0, c7, c10, 4" : : "r"(0) : "memory");
++}
++
++static void dbg_con_write(struct console *co, const char *s, unsigned int n)
++{
++	while (n--)
++		dbg_putc(*s++);
++	asm volatile("mcr p15, 0, %0, c7, c10, 4" : : "r"(0) : "memory");
++}
++
++static struct console dbg_con = {
++	.name	= "dbgfb",
++	.write	= dbg_con_write,
++	.flags	= CON_PRINTBUFFER | CON_BOOT,
++	.index	= -1,
++};
++
++void notrace dbg_stamp(unsigned int row, unsigned int color)
++{
++	volatile unsigned int *fb = (volatile unsigned int *)(0xBDB00000UL + row * 8192UL);
++	unsigned int i;
++
++	for (i = 0; i < 8192; i++) {
++		fb[i] = color;
++		asm volatile("mcr p15, 0, %0, c7, c10, 1" : : "r"(&fb[i]) : "memory");
++	}
++	asm volatile("mcr p15, 0, %0, c7, c10, 4" : : "r"(0) : "memory");
++}
++
+ void __init setup_arch(char **cmdline_p)
+ {
+ 	const struct machine_desc *mdesc = NULL;
+@@ -1107,7 +1200,9 @@ void __init setup_arch(char **cmdline_p)
+ 	if (__atags_pointer)
+ 		atags_vaddr = FDT_VIRT_BASE(__atags_pointer);
+ 
++	dbg_msg("sa:enter", 0, 0);
+ 	setup_processor();
++	dbg_msg("sa:processor", 0, 0);
+ 	if (atags_vaddr) {
+ 		mdesc = setup_machine_fdt(atags_vaddr);
+ 		if (mdesc)
+@@ -1125,6 +1220,7 @@ void __init setup_arch(char **cmdline_p)
+ 		dump_machine_table();
+ 	}
+ 
++	dbg_msg("sa:machine_fdt", 0, 0);
+ 	machine_desc = mdesc;
+ 	machine_name = mdesc->name;
+ 	dump_stack_set_arch_desc("%s", mdesc->name);
+@@ -1140,13 +1236,25 @@ void __init setup_arch(char **cmdline_p)
+ 
+ 	early_fixmap_init();
+ 	early_ioremap_init();
++	{
++		volatile unsigned int *v = early_ioremap(0x80001000UL, 32);
++
++		if (v) {
++			dbg_skip = v[7];
++			early_iounmap((void *)v, 32);
++		}
++	}
++	dbg_msg("sa:early_ioremap", 0, 0);
+ 
+ 	parse_early_param();
++	dbg_msg("sa:early_param", 0, 0);
+ 
+ #ifdef CONFIG_MMU
+ 	early_mm_init(mdesc);
++	dbg_msg("sa:early_mm", 0, 0);
+ #endif
+ 	setup_dma_zone(mdesc);
++	dbg_msg("sa:dma_zone", 0, 0);
+ 	xen_early_init();
+ 	arm_efi_init();
+ 	/*
+@@ -1155,14 +1263,19 @@ void __init setup_arch(char **cmdline_p)
+ 	 */
+ 	adjust_lowmem_bounds();
+ 	arm_memblock_init(mdesc);
++	dbg_msg("sa:memblock", 0, 0);
+ 	/* Memory may have been removed so recalculate the bounds. */
+ 	adjust_lowmem_bounds();
+ 
+ 	early_ioremap_reset();
+ 
++	dbg_msg("sa:pre_paging", 0, 0);
+ 	paging_init(mdesc);
+ 	kasan_init();
++	dbg_msg("sa:paging_done", 0, 0);
++	register_console(&dbg_con);
+ 	request_standard_resources(mdesc);
++	dbg_msg("sa:resources", 0, 0);
+ 
+ 	if (mdesc->restart) {
+ 		__arm_pm_restart = mdesc->restart;
+@@ -1170,9 +1283,12 @@ void __init setup_arch(char **cmdline_p)
+ 	}
+ 
+ 	unflatten_device_tree();
++	dbg_msg("sa:unflatten", 0, 0);
+ 
+ 	arm_dt_init_cpu_maps();
++	dbg_msg("sa:cpu_maps", 0, 0);
+ 	psci_dt_init();
++	dbg_msg("sa:psci", 0, 0);
+ #ifdef CONFIG_SMP
+ 	if (is_smp()) {
+ 		if (!mdesc->smp_init || !mdesc->smp_init()) {
+diff --git a/arch/arm/mm/mmu.c b/arch/arm/mm/mmu.c
+index f5b7a16c5..a87cc6898 100644
+--- a/arch/arm/mm/mmu.c
++++ b/arch/arm/mm/mmu.c
+@@ -1288,6 +1288,7 @@ void __init adjust_lowmem_bounds(void)
+ 	memblock_set_current_limit(memblock_limit);
+ }
+ 
++extern void dbg_msg(const char *s, unsigned int v, int hex);
+ static __init void prepare_page_table(void)
+ {
+ 	unsigned long addr;
+@@ -1312,8 +1313,14 @@ static __init void prepare_page_table(void)
+ 	for (addr = KASAN_SHADOW_END; addr < MODULES_VADDR; addr += PMD_SIZE)
+ 		pmd_clear(pmd_off_k(addr));
+ #else
+-	for (addr = 0; addr < MODULES_VADDR; addr += PMD_SIZE)
++	dbg_msg("pt:start", (unsigned int)pmd_off_k(0), 1);
++	for (addr = 0; addr < MODULES_VADDR; addr += PMD_SIZE) {
++		if (addr >= 0xBDB00000UL)	/* DBG: keep the identity-mapped framebuffer */
++			continue;
++		if (!(addr & 0x1ffffff))
+ 		pmd_clear(pmd_off_k(addr));
++	}
++	dbg_msg("pt:loop1done", addr, 1);
+ #endif
+ 
+ #ifdef CONFIG_XIP_KERNEL
+@@ -1322,6 +1329,7 @@ static __init void prepare_page_table(void)
+ #endif
+ 	for ( ; addr < PAGE_OFFSET; addr += PMD_SIZE)
+ 		pmd_clear(pmd_off_k(addr));
++	dbg_msg("pt:loop2done", addr, 1);
+ 
+ 	/*
+ 	 * Find the end of the first block of lowmem.
+@@ -1334,9 +1342,11 @@ static __init void prepare_page_table(void)
+ 	 * Clear out all the kernel space mappings, except for the first
+ 	 * memory bank, up to the vmalloc region.
+ 	 */
++	dbg_msg("pt:end", (unsigned int)end, 1);
+ 	for (addr = __phys_to_virt(end);
+ 	     addr < VMALLOC_START; addr += PMD_SIZE)
+ 		pmd_clear(pmd_off_k(addr));
++	dbg_msg("pt:loop3done", addr, 1);
+ }
+ 
+ #ifdef CONFIG_ARM_LPAE
+@@ -1763,6 +1773,7 @@ static void __init early_fixmap_shutdown(void)
+  * paging_init() sets up the page tables, initialises the zone memory
+  * maps, and sets up the zero page, bad page and bad page tables.
+  */
++extern void dbg_msg(const char *s, unsigned int v, int hex);
+ void __init paging_init(const struct machine_desc *mdesc)
+ {
+ 	void *zero_page;
+@@ -1776,7 +1787,9 @@ void __init paging_init(const struct machine_desc *mdesc)
+ 		 kernel_sec_start, kernel_sec_end);
+ 
+ 	prepare_page_table();
++	dbg_msg("pi:prepare", 0, 0);
+ 	map_lowmem();
++	dbg_msg("pi:lowmem", 0, 0);
+ 	memblock_set_current_limit(arm_lowmem_limit);
+ 	pr_debug("lowmem limit is %08llx\n", (long long)arm_lowmem_limit);
+ 	/*
+@@ -1784,11 +1797,17 @@ void __init paging_init(const struct machine_desc *mdesc)
+ 	 * be used
+ 	 */
+ 	map_kernel();
++	dbg_msg("pi:kernel", 0, 0);
+ 	dma_contiguous_remap();
++	dbg_msg("pi:dma_remap", 0, 0);
+ 	early_fixmap_shutdown();
++	dbg_msg("pi:fixmap", 0, 0);
+ 	devicemaps_init(mdesc);
++	dbg_msg("pi:devmaps", 0, 0);
+ 	kmap_init();
++	dbg_msg("pi:kmap", 0, 0);
+ 	tcm_init();
++	dbg_msg("pi:tcm", 0, 0);
+ 
+ 	top_pmd = pmd_off_k(0xffff0000);
+ 
+@@ -1796,6 +1815,7 @@ void __init paging_init(const struct machine_desc *mdesc)
+ 	zero_page = early_alloc(PAGE_SIZE);
+ 
+ 	bootmem_init();
++	dbg_msg("pi:bootmem", 0, 0);
+ 
+ 	empty_zero_page = virt_to_page(zero_page);
+ 	__flush_dcache_folio(NULL, page_folio(empty_zero_page));

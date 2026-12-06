@@ -1,0 +1,130 @@
+user client open (type 0)
+log queue at 0x400000, 2081836 bytes
+selector 3 (logging on): 0x00000000
+== logging for 240 s -- lock and unlock the iPad, touch the glass
+   0.000000 AppleMultitouchSPI::setPowerEnabled[true]
+   0.000012 enabling power
+   0.000360 called power function
+   0.006016 enabling cs
+   0.006026 done enabling cs
+   0.006029 enabling clock
+   0.006387 done enabling clock
+   0.022426 ensuring S_CLK is high
+   0.022435 initiating dummy transfer
+   0.022542 SPI TX 16: 1a a1 18 e1 18 e1 18 e1 18 e1 18 e1 18 e1 18 e1 RX 16: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+   0.022545 Deasserting reset line
+   0.022556 disabling fw download mode
+   0.024858 scheduling bootloading with 15 ms delay
+   0.024901 host interrupt occurred
+   0.024907 ignoring.. device has no firmware
+   0.040907 AppleMultitouchSPI::bootloadTimerFiredHandler()
+   0.040917 Device has no firmware - will attempt to bootload
+   0.040921 enabling fw download mode
+   0.040928 checking if in HBPP
+   0.041087 SPI TX 16: 1a a1 18 e1 18 e1 18 e1 18 e1 18 e1 18 e1 18 e1 RX 16: 1f 01 48 79 48 79 48 79 48 79 48 79 48 79 48 79
+   0.041090 disabling fw download mode
+   0.041094 attempting to bootload device
+   0.041099 MTSPIBootloader_Z2::bootloadDevice()
+   0.041102 enabling fw download mode
+   0.041106 sending preconstructed firmware bytes
+   0.074530 performing HBPP ATN_ACK
+   0.074634 SPI TX 2: 1a a1 RX 2: 4b c1
+   0.074639 No prox calibration data present
+   0.074643 sending calibration bytes
+   0.074647 constructing HBPP DATA packet with 1008 bytes payload
+   0.075473 performing HBPP ATN_ACK
+   0.075566 SPI TX 2: 1a a1 RX 2: 4b c1
+   0.075570 constructing HBPP DATA packet with 16 bytes payload
+   0.075685 performing HBPP ATN_ACK
+   0.075765 SPI TX 2: 1a a1 RX 2: 4b c1
+   0.075769 MTSPIBootloader_Z2::performCalibSeq()
+   0.075772 reading register value: address=0x10008FFC
+   0.075867 SPI TX 8: 1c 73 8f fc 10 00 01 9b RX 8: 48 79 48 79 48 79 48 79
+   0.075871 performing long HBPP ATN_ACK for a MemRead
+   0.075959 SPI TX 8: 1a a1 18 e1 18 e1 18 e1 RX 8: 4c 39 00 2a 5a 02 00 86
+   0.075963 Detected Z2 Version: 0x5A02002A. Writing to registers
+   0.075968 writing register value: value=0x0000189C mask=0x00001FFF address=0x10001C04
+   0.076064 SPI TX 16: 1e 33 1c 04 10 00 1f ff 00 00 18 9c 00 00 02 02 RX 16: 48 79 48 79 48 79 48 79 48 79 48 79 48 79 48 79
+   0.076067 performing HBPP ATN_ACK
+   0.076151 SPI TX 2: 1a a1 RX 2: 4a d1
+   0.076154 writing register value: value=0x00840000 mask=0x00FF0000 address=0x10001C08
+   0.076268 SPI TX 16: 1e 33 1c 08 10 00 00 00 00 ff 00 00 00 84 01 b7 RX 16: 48 79 48 79 48 79 48 79 48 79 48 79 48 79 48 79
+   0.076272 performing HBPP ATN_ACK
+   0.076354 SPI TX 2: 1a a1 RX 2: 4a d1
+   0.076357 writing register value: value=0x00000005 mask=0x00000085 address=0x1000300C
+   0.076455 SPI TX 16: 1e 33 30 0c 10 00 00 85 00 00 00 05 00 00 00 d6 RX 16: 48 79 48 79 48 79 48 79 48 79 48 79 48 79 48 79
+   0.076458 performing HBPP ATN_ACK
+   0.076536 SPI TX 2: 1a a1 RX 2: 4a d1
+   0.076539 writing register value: value=0x00000020 mask=0xFFFFFFFF address=0x1000304C
+   0.076637 SPI TX 16: 1e 33 30 4c 10 00 ff ff ff ff 00 20 00 00 04 a8 RX 16: 48 79 48 79 48 79 48 79 48 79 48 79 48 79 48 79
+   0.076640 performing HBPP ATN_ACK
+   0.076719 SPI TX 2: 1a a1 RX 2: 4a d1
+   0.076723 requesting calibration
+   0.076803 SPI TX 2: 1f 01 RX 2: 48 79
+   0.076806 Waiting for calibration to end
+   0.142189 performing HBPP ATN_ACK
+   0.142296 SPI TX 2: 1a a1 RX 2: 49 69
+   0.142301 about to execute
+   0.142396 SPI TX 12: 1d 53 18 00 10 00 00 01 00 00 00 29 RX 12: 48 79 48 79 48 79 48 79 48 79 48 79
+   0.142400 disabling fw download mode
+   0.183422 successfully bootloaded device
+   0.183434 scheduling reset clock with 432000 s delay
+   0.185771 Getting device info (stage 1)
+   0.185900 SPI TX 16: e2 00 00 00 00 00 00 00 00 00 00 00 00 00 e2 00 RX 16: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+   0.185903 Getting device info (stage 2)
+   0.186003 SPI TX 16: e2 00 00 00 00 00 00 00 00 00 00 00 00 00 e2 00 RX 16: e2 13 01 e2 0f 00 00 00 00 00 00 00 00 00 e7 01
+   0.188286 GET report: 0xD1  allowKill: 0  retry: 4
+   0.188297 Performing control read (PIO) - Short, Stage 1
+   0.188425 SPI TX 16: e6 d1 00 01 00 00 00 00 00 00 00 00 00 00 b8 01 RX 16: e2 13 01 e2 0f 00 00 00 00 00 00 00 00 00 e7 01
+   0.188456 Performing control read (PIO) - Short, Stage 2
+   0.188543 SPI TX 16: e6 d1 01 01 00 00 00 00 00 00 00 00 00 00 b8 01 RX 16: e6 d1 00 13 00 00 00 00 00 00 00 00 00 00 ca 01
+   0.190818 GET report: 0xD3  allowKill: 0  retry: 4
+   0.190827 Performing control read (PIO) - Long, Stage 1
+   0.190922 SPI TX 16: e7 d3 00 0c 00 00 00 00 00 00 00 00 00 00 c6 01 RX 16: e1 00 00 e6 d1 00 e6 d1 11 e2 00 00 00 00 42 05
+   0.190953 Performing control read (PIO) - Long, Stage 2
+   0.191069 SPI TX 17: e7 d3 01 0c 00 00 00 00 00 00 00 00 00 00 00 c6 01 RX 17: e7 d3 00 01 28 32 01 74 00 28 32 e2 0f 00 00 d5 03
+   0.193376 GET report: 0xD0  allowKill: 0  retry: 4
+   0.193383 Performing control read (PIO) - Short, Stage 1
+   0.193511 SPI TX 16: e6 d0 00 08 00 00 00 00 00 00 00 00 00 00 be 01 RX 16: e1 00 00 e6 d1 11 e7 d3 00 e6 d1 00 00 00 1a 06
+   0.193540 Performing control read (PIO) - Short, Stage 2
+   0.193652 SPI TX 16: e6 d0 01 08 00 00 00 00 00 00 00 00 00 00 be 01 RX 16: e6 d0 00 01 01 00 28 01 00 1e 00 00 00 00 ff 01
+   0.195929 GET report: 0xA1  allowKill: 0  retry: 4
+   0.195938 Performing control read (PIO) - Short, Stage 1
+   0.196047 SPI TX 16: e6 a1 00 06 00 00 00 00 00 00 00 00 00 00 8d 01 RX 16: e1 00 00 e6 d0 00 e6 d0 11 e7 d3 00 00 00 18 06
+   0.196078 Performing control read (PIO) - Short, Stage 2
+   0.196212 SPI TX 16: e6 a1 01 06 00 00 00 00 00 00 00 00 00 00 8d 01 RX 16: e6 a1 00 00 00 0a 00 9d 02 00 00 00 00 00 30 02
+   0.198490 GET report: 0xD9  allowKill: 0  retry: 4
+   0.198498 Performing control read (PIO) - Short, Stage 1
+   0.198595 SPI TX 16: e6 d9 00 08 00 00 00 00 00 00 00 00 00 00 c7 01 RX 16: e1 00 00 e6 a1 00 e6 a1 11 e6 d0 00 00 00 b6 05
+   0.198625 Performing control read (PIO) - Short, Stage 2
+   0.198728 SPI TX 16: e6 d9 01 08 00 00 00 00 00 00 00 00 00 00 c7 01 RX 16: e6 d9 00 99 39 00 00 cc 4c 00 00 00 00 00 a9 03
+   0.198783 host interrupt occurred
+   0.198787 attempting to read a frame
+   0.198791 Reading result length
+   0.198988 SPI TX 16: eb 01 00 00 00 00 00 00 00 00 00 00 00 00 ec 00 RX 16: e1 00 00 e6 d9 00 e6 d9 11 e6 a1 00 00 00 f7 05
+   0.202580 SET report: 0xBF  length: 4  allowKill: 1  retry: 4
+   0.202594 Performing control write (PIO) - Short
+   0.202720 SPI TX 16: e4 bf 04 9f 0b 0b 02 00 00 00 00 00 00 00 5e 02 RX 16: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+   0.202724 Getting last CMD status
+   0.202823 SPI TX 16: e1 00 00 00 00 00 00 00 00 00 00 00 00 00 e1 00 RX 16: e1 00 00 eb 01 00 e4 bf 00 e6 d9 00 00 00 2f 05
+   0.205145 SET report: 0xAF  length: 1  allowKill: 1  retry: 4
+   0.205156 Performing control write (PIO) - Short
+   0.205253 SPI TX 16: e4 af 01 00 00 00 00 00 00 00 00 00 00 00 94 01 RX 16: e1 00 00 e4 bf 00 e1 00 00 eb 01 00 00 00 51 04
+   0.205257 Getting last CMD status
+   0.205347 SPI TX 16: e1 00 00 00 00 00 00 00 00 00 00 00 00 00 e1 00 RX 16: e1 00 00 e1 00 00 e4 af 00 e4 bf 00 00 00 f8 04
+   0.208163 SET report: 0x9D  length: 8  allowKill: 1  retry: 4
+   0.210462 SET report: 0xBF  length: 4  allowKill: 1  retry: 4
+   0.210468 Performing control write (PIO) - Short
+   0.210580 SPI TX 16: e4 bf 04 9f 0b 0b 02 00 00 00 00 00 00 00 5e 02 RX 16: e1 00 00 e4 af 00 e1 00 00 e1 00 00 00 00 36 04
+   0.210584 Getting last CMD status
+   0.210676 SPI TX 16: e1 00 00 00 00 00 00 00 00 00 00 00 00 00 e1 00 RX 16: e1 00 00 e1 00 00 e4 bf 00 e4 af 00 00 00 f8 04
+   0.212987 SET report: 0xAF  length: 1  allowKill: 1  retry: 4
+   0.212994 Performing control write (PIO) - Short
+   0.213093 SPI TX 16: e4 af 01 00 00 00 00 00 00 00 00 00 00 00 94 01 RX 16: e1 00 00 e4 bf 00 e1 00 00 e1 00 00 00 00 46 04
+   0.213097 Getting last CMD status
+   0.213185 SPI TX 16: e1 00 00 00 00 00 00 00 00 00 00 00 00 00 e1 00 RX 16: e1 00 00 e1 00 00 e4 af 00 e4 bf 00 00 00 f8 04
+   0.798620 host interrupt occurred
+   0.798642 attempting to read a frame
+   0.798647 Reading result length
+   0.798756 SPI TX 16: eb 02 00 00 00 00 00 00 00 00 00 00 00 00 ed 00 RX 16: e1 38 00 e4 af 00 e1 00 00 e1 00 00 00 00 6e 04
+   0.798762 Reading result data (PIO)

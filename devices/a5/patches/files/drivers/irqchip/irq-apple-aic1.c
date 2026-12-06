@@ -36,6 +36,7 @@
 #include <linux/processor.h>
 #include <linux/slab.h>
 #include <linux/smp.h>
+#include <asm/barrier.h>
 
 #include <asm/exception.h>
 #include <asm/mach/map.h>
@@ -545,6 +546,9 @@ static void __exception_irq_entry aic1_handle_irq(struct pt_regs *regs)
 	unsigned int limit, n = 0, last_hw = ~0U, same = 0;
 	u32 event;
 
+	/* CPU1 idles in WFE with interrupts unmasked (apple_smp.idle=3, platsmp.c): an interrupt taken between its
+	 * need_resched() check and the wfe must leave the event register set, or the wfe sleeps through the wake-up. */
+	sev();
 	aic1_handler_entries++;
 
 	if (apple_aic1_early_irq_escape)
@@ -1046,14 +1050,13 @@ int __init apple_aic1_timer_start(void)
 
 	aic1_tmr_registered = true;
 	aic1_tmr_percpu = aic1_tmr_win != AIC1_ALIAS_WINDOW;
-	if (aic1_tmr_percpu) {
-		cpuhp_setup_state(CPUHP_AP_IRQ_APPLE_AIC_STARTING,
-				  "irqchip/apple-aic1/timer:starting",
-				  aic1_tmr_cpu_starting, aic1_tmr_cpu_dying);
-	} else {
-		/* The alias fired: one timer, CPU0's. */
-		aic1_tmr_cpu_starting(0);
-	}
+	/* Either way every CPU gets a clockevent of its own through the STARTING
+	 * callback.  If the alias window fired, each CPU reaches its own timer
+	 * through the same alias (it decodes by the accessing CPU); without a
+	 * clockevent on CPU1 its tick never ran (A6X: workqueue lockup, RCU stall). */
+	cpuhp_setup_state(CPUHP_AP_IRQ_APPLE_AIC_STARTING,
+			  "irqchip/apple-aic1/timer:starting",
+			  aic1_tmr_cpu_starting, aic1_tmr_cpu_dying);
 #ifdef CONFIG_ARCH_APPLE_S5L
 	{
 		/* Tell the USB SOF fallback it is not needed, before dwc2 builds
@@ -1064,7 +1067,7 @@ int __init apple_aic1_timer_start(void)
 	}
 #endif
 	pr_err("AIC-TIMER: PASS -- clockevent registered at 24 MHz, %s. The tick no longer needs a USB host.\n",
-	       aic1_tmr_percpu ? "one per CPU" : "CPU0 only");
+	       aic1_tmr_percpu ? "one per CPU (own windows)" : "one per CPU (alias)");
 	return 0;
 }
 

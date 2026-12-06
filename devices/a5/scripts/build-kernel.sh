@@ -26,6 +26,7 @@ CONFIG_EXTRA="${CONFIG_EXTRA:-}"
 export ARCH=arm
 export CROSS_COMPILE=arm-linux-gnueabihf-
 
+BOARD="${BOARD:-p105}"
 JOBS="$(nproc)"
 CLEAN=0
 while [ $# -gt 0 ]; do
@@ -52,6 +53,8 @@ fi
 echo "==> Installing Apple S5L platform support"
 python3 "$ROOT/scripts/apply-kernel-patches.py" --tree "$TREE" --files-only
 bash "$ROOT/scripts/apply-kernel-edits.sh" --tree "$TREE"
+# iPad 4: the early boot console (invisible) the boot depends on, see scripts/apply-p102-boot-debug.sh
+[ "$BOARD" = p102 ] && bash "$ROOT/scripts/apply-p102-boot-debug.sh" --tree "$TREE"
 
 # Copy sandcastle-port driver sources verbatim over the tree so master edits in
 # patches/files-sandcastle-port/ are actually picked up on every rebuild.

@@ -59,7 +59,8 @@ main(int argc, char **argv)
       fprintf(stderr, "usage: rt-test W H NCORES BLK_VA VA0..VA5 OUTDIR PAYLOAD BLK CMD\n");
       return 2;
    }
-   if (!sgx_rt_layout(&rt, atoi(argv[1]), atoi(argv[2]), atoi(argv[3]))) {
+   if (!sgx_rt_layout_model(&rt, atoi(argv[1]), atoi(argv[2]), atoi(argv[3]),
+                            getenv("RT_MODEL") ? atoi(getenv("RT_MODEL")) : 543)) {
       fprintf(stderr, "rt-test: no layout for %sx%s\n", argv[1], argv[2]);
       return 1;
    }

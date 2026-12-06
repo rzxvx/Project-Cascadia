@@ -15,6 +15,7 @@
 #include <linux/kernel.h>
 #include <linux/sched_clock.h>
 
+#include <asm/cputype.h>
 #include <asm/delay.h>
 
 /* Fallback only.  apple_s5l_pmccntr_init() is handed the rate measured against
@@ -63,9 +64,13 @@ static void __init apple_pmccntr_enable(void)
 {
 	u32 v;
 
-	/* PMUSERENR: allow user + privileged access to PMU */
-	v = 1u | (1u << 2);
-	asm volatile("mcr p15, 0, %0, c9, c14, 0" :: "r"(v));
+	/* PMUSERENR: allow user + privileged access to PMU.  Swift (A6/A6X, MIDR
+	 * implementer 0x61 'a') has no PMUSERENR: the write is an undefined
+	 * instruction and panics the idle task in init_time. */
+	if ((read_cpuid_id() >> 24) != 0x61) {
+		v = 1u | (1u << 2);
+		asm volatile("mcr p15, 0, %0, c9, c14, 0" :: "r"(v));
+	}
 
 	/* PMCNTENCLR: clear enable bits before programming */
 	v = 0x80000000u;

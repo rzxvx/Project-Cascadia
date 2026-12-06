@@ -66,6 +66,24 @@ Section "Screen"
 EndSection
 END
 
+# iPad 4 (A6X, ipad3,5): the framebuffer is landscape (2048x1536) and the touch driver reports in
+# framebuffer orientation (DT touchscreen-swapped-x-y), so X rotates the screen CW and libinput gets
+# the matching 3x3 matrix (nine values; six is rejected as "Invalid matrix"): upright x = abs y,
+# upright y = 1 - abs x.  `desktop` also sets GDK_SCALE=2 there (264 ppi).
+case "$(cat /proc/device-tree/compatible 2>/dev/null)" in
+*ipad3,5*)
+    sed -i 's|^    Option     "fbdev" "/dev/fb0"|&\n    Option     "Rotate" "CW"|' /etc/X11/xorg.conf.d/99-fbdev.conf
+    cat > /etc/X11/xorg.conf.d/98-touch-a6x.conf <<'END'
+Section "InputClass"
+    Identifier "A6X touchscreen rotation"
+    MatchIsTouchscreen "on"
+    MatchDriver "libinput"
+    Option "CalibrationMatrix" "0 1 0 -1 0 1 0 0 1"
+EndSection
+END
+    ;;
+esac
+
 # A touchscreen class that forces evdev (an earlier recipe had one) takes the
 # touchscreen away from libinput, and with it multitouch and touchegg.
 for f in /etc/X11/xorg.conf.d/*.conf; do
@@ -102,6 +120,8 @@ pkill -x fbkeyboard 2>/dev/null
 # The session's PATH is whatever started it; ssh's lacks /usr/local/bin,
 # where kbd-toggle lives.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# iPad 4 (264 ppi): scale the toolkit and the cursor 2x
+case "$(cat /proc/device-tree/compatible 2>/dev/null)" in *ipad3,5*) export GDK_SCALE=2 XCURSOR_SIZE=48 ;; esac
 export XDG_RUNTIME_DIR=/tmp/xdg-$(id -u)
 mkdir -p -m 700 "$XDG_RUNTIME_DIR"
 # The system bus: a socket can survive a stopped daemon in the same RAM boot.

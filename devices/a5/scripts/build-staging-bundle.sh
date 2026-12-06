@@ -15,6 +15,11 @@ TEXT_OFF=32768
 
 CC=arm-linux-gnueabihf-gcc
 OBJCOPY=arm-linux-gnueabihf-objcopy
+BOARD="${BOARD:-p105ap}"
+BOARD_CFLAGS=""
+if [ "$BOARD" = p102 -o "$BOARD" = p102ap ]; then
+    BOARD_CFLAGS="-DCASCADIA_A6X -DFB_TEXT_W=1536 -DFB_TEXT_H=2048 -DFB_TEXT_STRIDE=8192 -DFB_TEXT_SCANOUT=0xBDB00000u"
+fi
 
 # Default input is zImage-dtb. If a fresher plain zImage exists, refuse to
 # silently wrap yesterday's DTB append (that shipped old color-band kernels).
@@ -85,7 +90,7 @@ inc.write_text(f"\t.equ\tDTB_PHYS, {va:#x}\n\t.equ\tDTB_SIZE, {tot:#x}\n")
 PY
 
 "$CC" -static -nostdlib -nostartfiles -O2 \
-    -I "$ROOT/pongo" \
+    -I "$ROOT/pongo" $BOARD_CFLAGS \
     -fno-builtin -ffreestanding \
     -Wl,--no-warn-rwx-segments -Wl,--build-id=none \
     -Wl,-T,"$ROOT/pongo/linux-boot.ld" \

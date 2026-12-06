@@ -68,6 +68,41 @@ if grep -q -e @ROOT@ -e @MODEL@ /etc/motd 2>/dev/null; then
     awk -v w="$where" -v m="$model" '{ sub(/@ROOT@/, w); sub(/@MODEL@/, m) } 1' /etc/motd > /run/motd \
         && cat /run/motd > /etc/motd
 fi
+# The template is the iPad mini's.  On the iPad 4 there are no buttons yet (no volume/power handling) and poweroff
+# hangs (the A6X has no power-off handler), so say what does work there instead.
+case "$(cat /proc/device-tree/compatible 2>/dev/null)" in
+*ipad3,5*)
+    awk '
+        /^Welcome to Alpine on Apple/ { print "Welcome to Alpine on Apple iPad 4th gen (P102AP / S5L8955X)."; next }
+        /^  (poweroff|volume buttons|power button)/ { next }
+        { print }
+        END {
+            print "  reboot          restarts (poweroff does not work on this iPad)"
+            print "  3 fingers held  shows or hides the on-screen keyboard (hidden at boot)"
+            print "  30 s untouched  dims the backlight to its floor; a touch wakes it"
+            print ""
+        }' /etc/motd > /run/motd && cat /run/motd > /etc/motd
+    ;;
+esac
+
+# zram swap (iPad 4 / A6X): ~951 MB of RAM and no disk.  Half of RAM as a zstd zram device at high priority; the
+# kernel only compresses what it would otherwise drop from the page cache or leave resident.
+if [ -d /sys/block/zram0 ] || modprobe zram 2>/dev/null; then
+    zkb=$(awk '/MemTotal/ {print int($2/2)}' /proc/meminfo)
+    echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null
+    echo "${zkb}K" > /sys/block/zram0/disksize 2>/dev/null \
+        && mkswap /dev/zram0 >/dev/null 2>&1 && swapon -p 100 /dev/zram0 \
+        && echo 100 > /proc/sys/vm/swappiness && echo 0 > /proc/sys/vm/page-cluster \
+        && msg "P102: zram swap ${zkb} KiB (zstd), swappiness 100"
+fi
+
+# CPU governor tuning (iPad 4 / A6X, apple_cpufreq).  ondemand's default up_threshold of 95 never holds the top
+# clock for a desktop that keeps one core ~70% busy (it picked 1008/1200 MHz half the time during a drag).  30 holds
+# 1392 MHz while there is real work and still falls back to 600 MHz when idle.  The tunable is global or per policy
+# depending on the kernel, so try both.
+for u in /sys/devices/system/cpu/cpufreq/ondemand/up_threshold /sys/devices/system/cpu/cpufreq/policy*/ondemand/up_threshold; do
+    [ -w "$u" ] && echo 30 > "$u" && msg "P102: ondemand up_threshold=30 ($u)"
+done
 
 # ------------------------------------------------------- ACM console (tty) --
 # getty, not a bare shell: it takes the tty as its controlling terminal and
@@ -236,6 +271,15 @@ if [ "$BOARD" = k93 ]; then
     else
         msg "K93: touch -- not started (no /dev/hx-touch, K93.mtprops or mtcal.bin)"
     fi
+elif [ "$BOARD" = p102 ]; then
+    # iPad 4 (A6X, Z2F13,3): z2-boot -J is the preset (P102.mtprops, execute 0x10001800, PMU GPIO0 clock,
+    # download pin high after execute); the firmware comes from the iPad's own P102.mtprops.
+    if [ -x /sbin/z2-boot ] && [ -s /lib/firmware/mtcal.bin ] && [ -s /lib/firmware/P102.mtprops ]; then
+        setsid /sbin/z2-boot -J -c /lib/firmware/mtcal.bin >/tmp/z2boot.log 2>&1 </dev/null &
+        msg "P102: touch -- z2-boot -J started (/tmp/z2boot.log)"
+    else
+        msg "P102: touch -- no /lib/firmware/P102.mtprops or mtcal.bin, not started"
+    fi
 elif [ -x /sbin/z2-boot ] && [ -s /lib/firmware/mtcal.bin ] && [ -s /lib/firmware/P105.mtprops ]; then
     setsid /sbin/z2-boot -c /lib/firmware/mtcal.bin >/tmp/z2boot.log 2>&1 </dev/null &
     msg "P105: touch -- z2-boot started (/tmp/z2boot.log)"
@@ -251,6 +295,7 @@ fi
 # fbkeyboard font-dejavu`.  The touchscreen is found
 # by name, not by event number: fbkeyboard's own uinput device is an event node
 # too.
+# iPad 4 (A6X): touch works since z2-boot -J sends SET af=01.
 if command -v fbkeyboard >/dev/null 2>&1; then
     ts=
     for n in /sys/class/input/event*; do
@@ -261,16 +306,41 @@ if command -v fbkeyboard >/dev/null 2>&1; then
     for f in /usr/share/fonts/dejavu/DejaVuSans.ttf /usr/share/fonts/*/*.ttf; do
         [ -f "$f" ] && font=$f && break
     done
+    # iPad 4: the framebuffer is landscape and fbcon runs rotated (fbcon=rotate:1), so the keyboard needs -r 1.
+    rot=
+    case "$(cat /proc/device-tree/compatible 2>/dev/null)" in *ipad3,5*) rot="-r 1" ;; esac
     if [ -n "$ts" ] && [ -n "$font" ]; then
-        setsid fbkeyboard -d "$ts" -f "$font" >/tmp/fbkeyboard.log 2>&1 </dev/null &
         # For `desktop`, which stops it while X owns the framebuffer and
-        # starts it again, the same way, when the session ends.
-        echo "-d $ts -f $font" > /run/fbkeyboard.args
-        msg "P105: fbkeyboard on $ts"
+        # starts it again, the same way, when the session ends -- and for touchd, which starts it on the
+        # first three-finger hold.
+        echo "-d $ts -f $font $rot" > /run/fbkeyboard.args
+        case "$(cat /proc/device-tree/compatible 2>/dev/null)" in
+        *ipad3,5*)
+            # iPad 4: hidden at boot; three fingers held toggle it (touchd)
+            msg "P102: fbkeyboard ready on $ts, hidden (three fingers held show it)"
+            ;;
+        *)
+            setsid fbkeyboard -d "$ts" -f "$font" $rot >/tmp/fbkeyboard.log 2>&1 </dev/null &
+            msg "P105: fbkeyboard on $ts"
+            ;;
+        esac
     else
         msg "P105: fbkeyboard installed, but no touchscreen ($ts) or font ($font)"
     fi
 fi
+
+# ------------------------------------------------- idle dim, 3-finger hold ---
+# iPad 4: after 30 s without a touch the backlight goes to level 4 (the floor; 1..256 all draw ~20 mA over off,
+# the normal 1686 draws ~460 mA more), the next touch restores it.  Three fingers held still for 0.8 s toggle the
+# on-screen keyboard (svkbd in X, fbkeyboard on the console).  tools/p102/touchd.c; waits for the digitizer.
+case "$(cat /proc/device-tree/compatible 2>/dev/null)" in
+*ipad3,5*)
+    if [ -x /sbin/touchd ]; then
+        setsid /sbin/touchd >/tmp/touchd.log 2>&1 </dev/null &
+        msg "P102: touchd (idle dim 30 s, 3-finger keyboard toggle)"
+    fi
+    ;;
+esac
 
 # --------------------------------------------------------------- buttons ---
 # Volume sets the speakers' volume or, with the side switch's orange showing,
@@ -280,6 +350,26 @@ if [ -x /sbin/p105-keys ]; then
     setsid /sbin/p105-keys >/tmp/p105-keys.log 2>&1 </dev/null &
 fi
 
+# ---------------------------------------------------------- persistent store ---
+# iPad 4: /persist is a tmpfs filled from the newest copy kept on the NAND (sftlstore; `persist save` writes it back),
+# a few seconds, before Wi-Fi so what it holds can be applied: Wi-Fi networks added with `wifi connect` (the baked-in
+# ones come with the image) and extra ssh keys (appended to root's authorized_keys, never replacing them).
+# /sbin/persist, docs/research/p102-nand.md.
+case "$(cat /proc/device-tree/compatible 2>/dev/null)" in
+*ipad3,5*)
+    if [ -x /sbin/sftlstore ] && [ -x /sbin/persist ]; then
+        timeout 40 /sbin/persist load >/tmp/persist.log 2>&1
+        msg "P102: $(tail -1 /tmp/persist.log)"
+        if [ -d /persist/wifi/networks ]; then
+            mkdir -p /etc/wifi/networks && cp -a /persist/wifi/networks/. /etc/wifi/networks/
+            [ -e /persist/wifi/auto ] && touch /etc/wifi/auto
+        fi
+        if [ -s /persist/ssh/authorized_keys ]; then
+            mkdir -p /root/.ssh && cat /persist/ssh/authorized_keys >> /root/.ssh/authorized_keys
+        fi
+    fi
+    ;;
+esac
 # ----------------------------------------------------------- task-killer ---
 # Home pressed three times (p105-keys counts them and signals it) opens a
 # window that kills everything but the basic processes (or the ones
@@ -361,8 +451,10 @@ fi
 # would: TERM everyone else, KILL whoever is left, sync, then ask the kernel,
 # which powers off through the PMU the way iOS does (apple-pmu-i2c.c).  Hold
 # starts the iPad again, into iOS.  The RAM busybox when there is one, so a
-# dead NFS root cannot hang the way down.  There is no restart yet: the PMU's
-# restart register is not understood, so reboot powers off too, and says so.
+# dead NFS root cannot hang the way down.  reboot restarts through the
+# watchdog's RESET_EN path (apple_s5l_wdt_reset in the kernel): the chip resets,
+# iBoot starts and, with no key held, boots iOS.  That is what makes the
+# test loop (tools/dbg-cycle.sh) need no hands.
 p105_down() {
     B=/bin/busybox
     [ -x "$RESCUE/busybox" ] && B="$RESCUE/busybox"
@@ -391,11 +483,21 @@ if [ "$(cascadia-board 2>/dev/null)" = k93 ]; then
         /bin/peek w 3f10302c 4 >/dev/null 2>&1
     }
     trap 'k93_bite; p105_down "restarting (back to iOS)" reboot' TERM
+elif [ "$(cascadia-board 2>/dev/null)" = p102 ]; then
+    trap 'p105_down "restarting" reboot' TERM
 else
     trap 'p105_down "no restart on this iPad yet -- powering off instead" poweroff' TERM
 fi
 trap 'p105_down "halt" halt' USR1
 
+case "$(cat /proc/device-tree/compatible 2>/dev/null)" in
+*ipad3,5*)
+    if [ -s /persist/sftlbd.extents ] && [ -x /sbin/sftlbd ] && [ -x /sbin/nura ]; then
+        setsid /sbin/nura start >/tmp/nura-boot.log 2>&1 </dev/null &
+        msg "P102: nura auto-mount + phosh starting"
+    fi
+    ;;
+esac
 msg "P105: stage2 done, shell on tty0"
 # PID 1 from here on, and a shell exec'd as PID 1 got two things wrong:
 # typing exit on the glass ended PID 1, which is a kernel panic, and it never

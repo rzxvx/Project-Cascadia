@@ -13,10 +13,24 @@
 #include <stdint.h>
 
 #define PPN_BUSES               2
+#ifdef PPN_A6X
+/* iPad 4 (p102ap): 4 CAUs per package, 2088 blocks per CAU, 128 pages per block; row = page | block << 7 |
+ * cau << 19 (ADT page-address bits 7, block bits 12, cau bits 2), sent as 4 address bytes. */
+#define PPN_CAUS                4
+#define PPN_BLOCKS              2088
+#define PPN_PAGES               128
+#define PPN_ROW_PAGE_BITS       7
+#define PPN_ROW_CAU_SHIFT       19
+#define PPN_DISK_BYTES          32000000000ull
+#else
 #define PPN_CAUS                2
-#define PPN_DIES                (PPN_BUSES * PPN_CAUS)
 #define PPN_BLOCKS              1064
 #define PPN_PAGES               256
+#define PPN_ROW_PAGE_BITS       8
+#define PPN_ROW_CAU_SHIFT       19
+#define PPN_DISK_BYTES          16000000000ull
+#endif
+#define PPN_DIES                (PPN_BUSES * PPN_CAUS)
 #define PPN_PAGE_RAW            16448
 #define PPN_CHUNK               4112            /* 1024 + 16 meta + 3072 */
 #define PPN_META_OFF            1024
@@ -27,7 +41,7 @@
 #define PPN_ST_ERASED           0x49
 
 /* row address for the page-read command: page | block << 8 | cau << 19 */
-#define PPN_ROW(cau, blk, pg)   ((uint32_t)(pg) | (uint32_t)(blk) << 8 | (uint32_t)(cau) << 19)
+#define PPN_ROW(cau, blk, pg)   ((uint32_t)(pg) | (uint32_t)(blk) << PPN_ROW_PAGE_BITS | (uint32_t)(cau) << PPN_ROW_CAU_SHIFT)
 
 /* Registers, for the tools that poke them directly (nandctl regs/sdr/ddr). */
 #define FMI_BASE(bus)           (0x31200000u + (bus) * 0x100000u)
@@ -61,6 +75,9 @@
 
 extern volatile uint32_t *ppn_fmi[PPN_BUSES], *ppn_fmc[PPN_BUSES], *ppn_ecc[PPN_BUSES];
 extern volatile uint32_t *ppn_pmgr;
+extern int ppn_row_bytes;
+extern uint32_t ppn_addr_hi;
+uint32_t ppn_gate_base(void);           /* PMGR offset of FMI0's gate; env PPN_GATE_BASE (A6X: 0xc8) */
 
 int ppn_open(void);                     /* map everything; exits on failure */
 int ppn_ce_ok(int ce);                  /* a chip behind this CE (ce-bitmap 0x101) */
@@ -78,9 +95,11 @@ void ppn_recover(int bus);
 /* One page, the first len bytes of it (a multiple of 4).  Returns 0 when the
  * data came out; *st is the PPN's status byte either way. */
 int ppn_read_page(int bus, int ce, uint32_t row, uint8_t *buf, uint32_t len, uint8_t *st);
+int ppn_read_bootpage(int bus, int ce, uint32_t row, uint8_t *buf, uint8_t *st, uint32_t ecc[3]);
 
 #define PPN_FEATURE_POWER_STATE 0x180
 #define PPN_PS_ASYNC            0x01
 #define PPN_PS_DDR              0x0a
+#define PPN_PS_SDR2             0x02    /* the second step of iBEC's transitionWorldFromDDR */
 
 #endif

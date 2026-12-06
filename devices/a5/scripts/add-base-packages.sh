@@ -14,6 +14,8 @@
 #   fbkeyboard          the on-screen keyboard, the only keyboard there is
 #   font-dejavu         its font.  Only DejaVuSans.ttf is kept: the package is
 #                       10 MB of variants (apk add font-dejavu for the rest)
+#   libdrm, wayland-libs-client, libstdc++
+#                       what the GPU's Mesa (mesa/build.sh) links against
 #   bluez, dbus         Bluetooth (`bluetooth`): a keyboard is the other way to
 #                       type, and in a RAM boot the only one besides the glass.
 #                       Their install scripts are not run here, so what they
@@ -43,7 +45,8 @@ TREE="$ROOT/build/initramfs-root"
 
 bash "$ROOT/scripts/add-apk-packages.sh" \
     nfs-utils libtirpc-conf busybox-static iw wpa_supplicant fbkeyboard font-dejavu bluez dbus \
-    alsa-utils i2c-tools e2fsprogs
+    alsa-utils i2c-tools e2fsprogs \
+    libdrm wayland-libs-client libstdc++
 [ -s "$TREE/etc/netconfig" ] || {
     echo "missing /etc/netconfig: libtirpc-conf was not installed" >&2
     exit 1

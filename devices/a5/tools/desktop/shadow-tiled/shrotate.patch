@@ -1,0 +1,22 @@
+--- /tmp/scratch/xs/xorg-server-21.1.26/miext/shadow/shrotate.c	2026-11-10 11:44:45.000000000 -0300
++++ shrotate.c	2026-11-15 17:58:03.389648582 -0300
+@@ -78,6 +78,19 @@
+     int x_dir;
+     int y_dir;
+ 
++    /* fast path: 32 bpp, pure 90/270 rotation -> cache-tiled copy (shrot32tile.h) */
++    if (pShadow->drawable.bitsPerPixel == 32 &&
++        !(pBuf->randr & (SHADOW_REFLECT_X | SHADOW_REFLECT_Y))) {
++        if ((pBuf->randr & SHADOW_ROTATE_ALL) == SHADOW_ROTATE_90) {
++            shadowUpdateRotate32_90(pScreen, pBuf);
++            return;
++        }
++        if ((pBuf->randr & SHADOW_ROTATE_ALL) == SHADOW_ROTATE_270) {
++            shadowUpdateRotate32_270(pScreen, pBuf);
++            return;
++        }
++    }
++
+     fbGetDrawable(&pShadow->drawable, shaBits, shaStride, shaBpp, shaXoff,
+                   shaYoff);
+     pixelsPerBits = (sizeof(FbBits) * 8) / shaBpp;

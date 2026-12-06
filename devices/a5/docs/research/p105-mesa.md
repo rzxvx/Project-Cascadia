@@ -4784,3 +4784,229 @@ turns).
   Mesa's own tests once there is a Mesa driver.
 - **iOS:** gltrace, for anything the hardware does that the corpus does not
   show yet.
+
+## M35: the iPad 4 (SGX554MP4) -- render targets (2026-11-16)
+
+The port to the iPad 4 starts where the mini's did (M10): the render target
+data the kext computes, rewritten in C and checked against the kext itself.
+`sgx_rt.c` takes a model (`sgx_rt_layout_model(.., 554)`; the old call is the 543)
+and `mesa/host/rt554-test.py` compares it with `tools/iosgpu/rtemu554.py` (the
+554 kext's init and 3D block builder under unicorn, four pipes).  **63 of 63
+sizes are byte-identical** (buffers, payload words, 3D block, TA command words):
+1x1 to 4096x4096, the sweep of the mini plus 2048x1536 and 1536x2048.
+`mesa/host/rt554-sweep.sh` makes the oracle's output (`KC841=` the iPad 4's
+decompressed 8.4.1 kernel, `PAYLOAD=` the 57 words of its GL payload).
+
+What differs from the mini's, all of it small:
+
+- sizes are the same formulas (macrotiles, regions, tails, the context areas);
+  the context buffer is a fixed 0x2000, the state buffer 0x1000;
+- the render details keep two copies 0x84 apart, but each copy's fields sit 8
+  bytes lower, the top has the `2` at `+0x14` (the mini's `+0x1c`) and the
+  entry -- the hardware render context, written by the driver -- at `+0x18`
+  (`+0x1c` is the frame fence);  the first-region arrays start at `+0x120`;
+- the state buffer has the full-screen object only: no tile object, no stream
+  entries (the details' state pointer `+0x58` is `state + 0x80`);
+- the 3D block points at the details from `+0x120/+0x124`;
+- the payload words from w51 on are two later (w53 = block, w54 = details, w55
+  = entry).
+
+Next: M36, the frame itself -- the template (PDS block, state words, USSE programs,
+the TA command and the 3D block's GL words) against the iPad 4's captures
+(`gt_t_*`, `gt_d_on`), then the Mesa build for armhf on the device.  The render
+node (`renderD128`) already exists on the iPad 4 and starts the microkernel on
+open.
+
+## M36: the iPad 4 (SGX554MP4) -- the template frame (step B, started)
+
+`sgx_template.c` takes a `model` (`sgx_device.model`, from the kernel's core id
+0x011a). Against the iPad 4's capture (rtemu554 block, rgen554 TA command):
+
+- TA command: 0x140 bytes (the mini's 0x120), word +0x14 is 0x10000000.
+- 3D block GL words: from +0x8c to +0xd8 one word later (+4), the event
+  program's from +0xfc five words later (+0x14, so w13..w17 at +0x110..+0x118
+  and the 0x01800000 at +0x158); +0x94 = 0x800 (tile limit, as rgen554.py).
+  Everything else of the 3D block that differs from the reference is what
+  `sgx_rt_block3d` fills (checked word by word at 64x64).
+- The 3D pass's end-of-tile emit: r0 0x00108000 for a linear target (the 2D fix).
+- The PDS block's shapes (event program words 0..16, background, loaders) are
+  the mini's in the 554 capture (gt_r_tri, 0x900000); the event program's
+  42 words must come from a 554 pack (the capture's first 168 bytes).
+
+Not yet run: the Mesa build for the device needs qemu-user-static (arm/v7
+containers); nothing of step B has touched the hardware.
+
+### M36 result: Mesa runs on the iPad 4 (SGX554MP4)
+
+`./cascadia mesa`'s build (docker, qemu-user-static, ~1 h under emulation; later builds
+minutes) installed with `mesa/install.py --install root@10.55.0.2`; the pack dir is
+`build/pack554` (pack.txt + the iPad 4's 168-byte event program cut from the
+gt_r_tri capture, not committed) at `/usr/local/lib/sgx2d`; the RAM root needs
+`apk add libdrm wayland-libs-client libstdc++`. Run each test after
+`echo 0/1 > /sys/kernel/debug/apple-sgx/boot` -- a wedged microkernel from an
+earlier failure makes the next test look broken.
+
+What the 554 needed, found by running Mesa's frame against the captures:
+
+1. 3D block: the render-PDS words at +0x9c/+0x110 (a render's own copy wrote
+   the mini's +0x98/+0xfc: a 3D pass that never finished, no fault).
+2. End-of-tile program and the other USSE programs: no dummy load after the
+   first PHAS (not a proven need; the captures have none).
+3. VDM stream: the state-load control words (consts 0x1001e102, stream tail
+   0x0801e100) have bit 16 set. Without it every draw is dropped (a clear
+   quad still works: the tail's own load is not needed for it).
+4. Render node: the frame fence is details +0x1c (poll used +0x24).
+
+Device results (fresh GPU boot each): gltri 11/11, glblend 14/14, glsize
+15/15, glcull 21/21, gldepth 10/12, glstencil 12/14, gldiscard 5/6, glclear 0
+wrong (44 ms). Failing: textures (gltex, glwrap, glmip: the texture state / PDS
+texture fetch), uniform arrays and loops (glldr, glfs, glflow), glvary's 7-8
+varyings, glvtx cases; some time out and restart the microkernel.
+
+### M36: textures, and the persistent image
+
+- Mesa, its three runtime libraries (libdrm, wayland-libs-client, libstdc++ in
+  scripts/add-base-packages.sh) and the 554's event program are in the image:
+  `./cascadia mesa` leaves a stripped tree in build/mesa/image (16 MB), `./cascadia
+  build` copies it in and cuts the event program from logs/ios/ipad4/gt_r_tri.bin
+  (scripts/extract-sgx554-event.py, not committed). After a reboot `sgx-gl gltri`
+  works with nothing installed (checked: 11/11 on a fresh boot).
+- Texture state on the SGX554 (iPad 4 captures: the background and the quad's
+  texture in the 3D PDS block; mip layout from the glGenerateMipmap transfers, the
+  same 0x4000, 0x5000, 0x5400... chain as the mini): word 1 gives the size in full,
+  type | 0x0c000000 | (w - 1) << 12 | (h - 1), for every texture (type 2 for a cube
+  map, 5 for a size that is not a power of two); word 0 has bit 26 set, word 3 is
+  0x2000. The mini's log2 form draws nothing on the 554; without bit 26 and
+  0x2000 a mipmapped texture faults and a cube map reads nothing.
+- Scoreboard on the iPad 4 (fresh GPU boot for each test): gltri 11/11, glblend
+  14/14, glsize 15/15, glcull 21/21, gltex 14/14, glwrap 9/9, gldiscard 6/6, glmip
+  15/17 (cube map levels, a 6 x 6 cube), glvary 37/39, glfs 37/40, gldepth 10/12,
+  glstencil 12/14, glvtx 8/12, glldr 6/15, glflow 2/10; glchurn and glseam draw
+  their programs' colours (3000/3000 for glseam).
+- Open: control flow (loops, if on uniforms: glflow, glfs loop_*), uniform arrays
+  indexed at run time (glldr), depth and stencil kept between two renders (the
+  second render's tiles the first did not draw in), byte indices from memory
+  and strips (glvtx: the microkernel stops taking TA after the render before
+  them, no fault), short colours, 64 draws a render.
+
+### M36: the 3D event program, what is known (not yet decodable independently)
+
+42 words: data rows `[eor_doutu, 0, eot_doutu, 0] [done_doutu, 0, 0, 0xffff0000]
+[0xff, 0xff00, 0xff, 0xff00] [0x100, 0x20000, 0xfffeffff, 0] [0x30000, 0, 0, 0]`,
+then 22 instructions. Found on the iPad 4 with `SGX_EVT=w,w,...` (replaces the
+instructions; test with `glclear 1` after a fresh GPU boot):
+
+- word 20 `0x9380000c` and word 32 `0x94800014` are conditional branches: opcode
+  `10010`, predicate 3 / 4 in bits 26:24, target = instruction index from the
+  start of the code (12 -> word 32, 20 -> word 40). P3 clear: handler A
+  (words 21..31, end of tile: ALU words `0xc*`/`0xf7*`, then a DOUT whose
+  operand is a computed data pointer, `0x07600b05`); P3 set, P4 clear: handler
+  B (words 33..39: ALU words, then `0x07018185`, DOUTU of row 0 = the end-of-render
+  program); both set: handler C (`0x07041185`, DOUTU of row 1 = done).
+- Handler A alone draws the tiles; replacing B's ALU words (33..37) with a
+  plain DOUTU makes the render never finish (pixels right, fence never signalled),
+  so B's ALU words do something the end of render needs. Their meaning, and A's
+  ALU words, is not known: the PDS instruction set is not documented anywhere
+  public (checked), so a program of our own needs those words found by experiment.
+
+### M37: the SGX554 and a render that loads depth (open)
+
+Loops of a run-time count: the branch's bit 20 ("all pixels alike") makes
+them run once on the 554 whatever the count; the 554 takes the branch without
+it (`glint` counts a loop for n = 0..6; `glflow` 10/10 now).
+
+`gldepth`'s `two_renders` (depth stored by one render, used by the next) is
+still wrong on the 554: the far quad of the second render is lost where the
+first drew nothing.  What the probes (`glzls`, `SGX_ZLS_W=off:value,...`,
+`SGX_ZLS_W_NOLOAD`/`_LOADONLY`, `SGX_ZLS_PAD`, `SGX_ZLS_V`,
+`SGX_ZLS_LOAD_CTL`) found:
+
+- the block's ZLS words sit where the mini's do (+0x14 base, +0x6c ZLSCTL,
+  +0x70/+0x74 load/store offsets): the kext's block for the iPad 4 depth
+  capture (rtemu554.py) has them there;
+- the second render times out and core0 faults at 0xaf000000 (BIF_INT_STAT
+  0x000d0400, flags 7: a missing page table, not a bad page) -- whatever is in
+  its ZLS words: ZLSCTL 0, a base of 0, a wild load offset change nothing, so
+  it is not the load itself;
+- one render alone, with the store, never faults; the fault needs a render
+  after it, and a different store offset in the *first* render (+0x80 or
+  more, with the buffer exactly the size we compute) makes it go away and the
+  test pass -- with the stores then running past the end of the buffer (BIF
+  faults at its end, harmless), while a buffer padded past that fails again;
+- the render's pixels are right when it times out; the 3D pass's end is not
+  signalled.
+
+Not yet explained: where 0xaf000000 comes from.
+
+### M38: the SGX554 and the glvtx wedge (open)
+
+`glvtx`'s byte-index case is not the cause: the same draw run first, or 14
+times in a row, is right every time (`GLVTX_BYTE_FIRST=n`).  What it
+needs: the section "a buffer written again between draws" (glBufferData then
+glBufferSubData of a buffer a render still reads, three renders) *before* it;
+left out (`GLVTX_SKIP=4`, sections numbered from 0 in main) all 12 cases pass,
+and the sections before 4 can be left out as well (0 is needed for the setup).
+With 0, 4 and any two more renders (`GLVTX_LATE=2`) the microkernel stops
+taking TA commands: "command TA NOT TAKEN, CCB write 4 read 3".  Kicking
+the core again (`wr 0x8ac8 1` every 50 ms from debugfs) does not help, so it
+is not a lost wake-up; it is busy or dead after the render before.  No
+fault is logged.  The cases after the wedge read stale pixels, which can make a
+case look right (`GLVTX_LATE`'s "late bytes").  Not yet explained; the next
+step would be the microkernel's own state at the wedge (its PC through the
+core's debug registers).
+
+M38, later: a `glFlush` (or `glFinish`, or a sleep after it) before the second
+write of `glvtx`'s section 4 ends the wedge (`GLVTX_S4=flush|finish|sleep`);
+rewriting the buffer with `glBufferData` instead of `glBufferSubData` wedges
+the same.  So it is the copy kept for gathered draws that read the old
+content (`sgx_buffer_bo`: the old bo goes, a new one is filled) that the
+554's microkernel does not take, not the order of the writes.  Workaround
+for the 554 (`SGX_NO_BUFFER_FLUSH=1` turns it off): the gathered draws are
+rendered before such a write.  `glvtx` 12 of 12.  Cost: a render per rewrite
+of a buffer a gathered draw reads (SDL's streaming does it a draw); the cause
+is still open.  Not the render count: `glpipe` (renders kicked with
+`glFlush`, no read back) is right at 3, 10 and 30 in flight.
+The EVENT_STATUS `0x24142600` of the wedge is the value after any healthy
+render (read after `gltri`), so it says nothing.
+
+### M39: the SGX554 and the faults at addresses that are no address (open)
+
+Three failures so far show the same kind of fault: a render that draws right
+(or nearly) but is never done, core0 BIF_INT_STAT `0x000d0400` or
+`0x00090400` (a page directory entry missing) and a BIF_FAULT whose address is
+no address anyone gave it, flags 7: `0xaf000007` (depth read by a second
+render, M37), `0x4dfb8007` (glvary, 1 varying, once in a run), `0x00000007`
+(the earlier null context).  A fault like that is the microkernel following a
+pointer out of a structure that holds something else -- the render details,
+the context or the render target data.
+`glvary`'s "whole numbers through a varying" and "a uniform bool's select,
+false" fail after such timeouts in the same process (the select program drawn
+alone, `glsel`, is right for n = 0 and 1; the first program after the
+timeouts comes out as the one before it: 173 is the div case's colour).
+`SGX_RT_REFILL=1` (the render target data filled again before each render)
+changes nothing.  Tools: `glsel`, `glpipe`, `GLVARY_MAXV`, `GLVARY_SWAP`.
+
+M39, with `SGX_DEBUG=rt` (the render target data at the kick against what a timed-out render left; `glvary` 1 varying, on a fresh boot, the first render of the process times out -- pixels right -- and the faults are `0x4dfb8007` then `0x00000007`):
+
+- the microkernel and the TA rewrote 80+ words of the render target data: the three arrays at +0x2000, +0x4000 and +0x5000 (our region headers: `01020400` ... `93060406`), and in +0x5004, +0x5010 ... the list pointers `0x0182b000 + 0x40 * i` (a pointer a region, into the parameter buffer pages) -- the TA ran and binned;
+- the details: +0x0e01c (the TA-started word) = `0xdfb80c80`, +0x0e094 `0x11` -> `0x20`;
+- so the TA finishes and the 3D pass faults on the way in.  The three arrays turn into one another's old contents (+0x4000 after = +0x5000 before, plus `0x400`): they look like ones the microkernel swaps between renders, which would make a render depend on what the one before left.  Not tested: our fill of them at the kernel's states (rtemu554.py shows the kext's).
+- the first render after a microkernel start timing out once in a while is in the kernel's own comment (apple_sgx_render_rekick), so this may be that, not the later failures; `glvary`'s later wrong cases come after it in the same process.
+
+The device went to iOS after a battery-low crash in between; back with
+`irecovery -c "setenv auto-boot true"`, `saveenv`, `reboot` (ideviceenterrecovery
+sets auto-boot false -- do not use it: the way in is tools/p102-run.sh from iOS).
+
+M39, narrowed (a run with `GLVARY_KMSG=1` writes each check's name to /dev/kmsg):
+
+- the timeouts are not the first render, nor a leak: they are exactly two renders of `glvary`, "whole numbers through a varying" and "a uniform bool's select, false", each 2 s late (the kernel's render timeout), and the microkernel restart that follows is what the wrong pixels come from -- the next render comes out as the one before it (173 = the div case's colour);
+- "whole numbers" alone (`GLVARY_ONLY=...`) is right with no timeout, and it is right after any of the n-varying cases; it hangs only after "a mat3 and a float, packed" has run in the process, however many right renders come between (`GLVARY_AFTER`), with the attribute arrays disabled again (`GLVARY_DISABLE`), with any `SGX_CC`, and with every draw's vertex size (state word 16) forced the same (`SGX_VSIZE`);
+- the TA command and the 3D block of the hanging render are word for word those of the right one; the draws differ in the state slot (state 6 `0dfbf110`, not `0dfbf108`) and in one fetch data word (`00f68983` for `00f68603`), both of them where the render's own memory put things;
+- `glpipe N T` (N renders of T triangles, no wrong ones, no read back but one pixel): 40 renders of 2, 32 and 256 triangles all in time -- not a count, not a parameter buffer running out;
+- `glsel` with attribute arrays 1..5 enabled and unused: right.
+
+So the render hangs depending on something an earlier render left that is
+neither in the TA command, nor in the 3D block, nor in the arrays
+`SGX_DEBUG=rt` shows changing.  Left: the vertex data and the fetch row
+(the layout of the render's memory), the microkernel's own state.
+(Correction: an earlier guess here, that the 554 interpolates an equal value inexactly by 1 ulp, is wrong: "whole numbers" alone is `ok`; its wrong pixels are the hang's.)

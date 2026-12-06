@@ -18,6 +18,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -91,10 +92,36 @@ check(const char *name, void (*want)(float sx, float sy, const void *arg, float 
 	int bad = 0, at = -1;
 	float rgba[4];
 
-	glClearColor(0, 0, 0, 0);
-	glClear(GL_COLOR_BUFFER_BIT);
-	glDrawElements(GL_TRIANGLES, N * N * 6, GL_UNSIGNED_SHORT, idx);
-	glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	if (getenv("GLVARY_ONLY")) {
+		char list[256], *t, *save = NULL;
+		int hit = 0;
+
+		snprintf(list, sizeof(list), "%s", getenv("GLVARY_ONLY"));
+		for (t = strtok_r(list, "|", &save); t; t = strtok_r(NULL, "|", &save))
+			hit |= strstr(name, t) != NULL;
+		if (!hit)
+			return;
+	}
+	{
+		struct timespec t0, t1;
+
+		if (getenv("GLVARY_KMSG")) {
+			FILE *k = fopen("/dev/kmsg", "w");
+
+			if (k) {
+				fprintf(k, "glvary: check %s\n", name);
+				fclose(k);
+			}
+		}
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		glClearColor(0, 0, 0, 0);
+		glClear(GL_COLOR_BUFFER_BIT);
+		glDrawElements(GL_TRIANGLES, N * N * 6, GL_UNSIGNED_SHORT, idx);
+		glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		if ((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000 > 1000)
+			printf("  (%s: %ld ms)\n", name, (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+	}
 	for (int i = 0; i < W * H; i++) {
 		int off = 0;
 
@@ -305,7 +332,7 @@ main(int argc, char **argv)
 	glEnableVertexAttribArray(0);
 	glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, pos);
 
-	for (int n = 1; n <= 8; n++) {
+	for (int n = 1; n <= (getenv("GLVARY_MAXV") ? atoi(getenv("GLVARY_MAXV")) : 8); n++) {
 		varyings(n, 0);
 		if (n > 1)
 			varyings(n, n - 1);
@@ -322,6 +349,15 @@ main(int argc, char **argv)
 	glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, 0, coords);
 	program(vs, fs);
 	check("a mat3 and a float, packed", want_matrix, NULL);
+	if (getenv("GLVARY_DISABLE"))
+		for (int c = 1; c <= 4; c++)
+			glDisableVertexAttribArray(c);
+	if (getenv("GLVARY_AFTER")) {
+		int k = atoi(getenv("GLVARY_AFTER"));
+
+		for (int i = 0; i < 3; i++)
+			varyings(k, 0);
+	}
 
 	/* the same at every vertex: the same at every pixel, to the last bit
 	 * here -- and as an int (dEQP's int operators: ivec4(v) of 24 at every
@@ -376,7 +412,10 @@ main(int argc, char **argv)
 	}
 
 	/* a select on a uniform bool (dEQP's loops' select_iteration_count) */
-	for (int t = 0; t < 2; t++) {
+	if (getenv("GLVARY_NOATTR5"))
+		glDisableVertexAttribArray(5);
+	for (int t0 = 0; t0 < 2; t0++) {
+		int t = getenv("GLVARY_SWAP") ? 1 - t0 : t0;
 		GLuint p = program("attribute vec4 a_position;\n"
 		                   "void main() { gl_Position = a_position; }\n",
 		                   "precision mediump float; uniform bool u_t;\n"

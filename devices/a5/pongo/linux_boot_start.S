@@ -13,6 +13,22 @@
 	.equ	WDT_BASE,	BOOT_WDT_BASE
 	.equ	PL310_BASE,	0x3e000000
 
+
+#ifdef CASCADIA_MARK
+/* Debug: paint rows [row, row+340) of the A6X scanout (0xBDB00000, stride 8192). 250 rows. Clobbers r1-r3. */
+	.macro	MARK row, color
+	ldr	r1, =0xBDB00000 + (\row * 8192)
+	ldr	r2, =(16 * 8192 / 4)
+	ldr	r3, =\color
+1:	str	r3, [r1], #4
+	subs	r2, r2, #1
+	bne	1b
+	.endm
+#else
+	.macro	MARK row, color
+	.endm
+#endif
+
 	.section .text.start, "ax"
 	.global	_start
 	.global	main
@@ -21,6 +37,17 @@ _start:
 	cpsid	if
 	msr	cpsr_c, #0xd3
 
+#ifdef CASCADIA_A6X
+	ldr	sp, =0x8000F000
+	.include "staging-generated.inc"
+	MARK	0, 0xFFFF0000	/* red: loader entered */
+#ifdef CASCADIA_MARK
+	ldr	r3, =0xBFF231CC	/* iBEC clean+invalidate D-cache, so the mark reaches DRAM */
+	blx	r3
+#endif
+	ldr	r0, =DTB_PHYS
+	b	linux_boot_jump
+#endif
 	/* Only the boot CPU runs this.  Started from the NAND, by iBEC's own jump
 	 * to a kernel, the loader ran twice over itself until the other core
 	 * was stopped here (docs/research/p105-pcless-boot.md).  Linux starts
@@ -64,12 +91,14 @@ linux_boot_jump:
 	mov	r0, #0
 	bl	k93_trace_block
 #endif
+#ifndef CASCADIA_A6X
 	bl	v7_flush_dcache_all
 #ifdef K93_BOOT_TRACE
 	mov	r0, #1
 	bl	k93_trace_block
 #endif
 	bl	l2x0_flush_all
+#endif
 #ifdef K93_BOOT_TRACE
 	mov	r0, #2
 	bl	k93_trace_block
@@ -94,6 +123,27 @@ linux_boot_jump:
 	mov	r0, #3
 	bl	k93_trace_block
 #endif
+#ifdef CASCADIA_A6X
+	MARK	20, 0xFFFFFF00	/* yellow: MMU+caches off */
+	/* Disable hardware watchdog now that MMU is off (physical addressing) */
+	ldr	r0, =0x3F103020
+	mov	r1, #0
+#ifdef CASCADIA_KEEPWDT	/* debug: arm a 90 s reset (CUR=0, BITE=90*24MHz, CTRL.RESET_EN) so a hung kernel self-resets */
+	str	r1, [r0, #0x0C]
+	str	r1, [r0, #0x00]
+	ldr	r2, =2160000000
+	str	r2, [r0, #0x04]
+	mov	r2, #4
+	str	r2, [r0, #0x0C]
+#else
+	str	r1, [r0, #0x00]
+	str	r1, [r0, #0x04]
+	str	r1, [r0, #0x08]
+	str	r1, [r0, #0x0C]
+#endif
+	MARK	40, 0xFF00FF00	/* green: torn down, jumping to kernel */
+#endif
+
 	mov	r0, #0
 	mvn	r1, #0
 	mov	r2, r4
