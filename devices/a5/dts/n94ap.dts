@@ -29,8 +29,8 @@
  *   - Wi-Fi is a Broadcom combo on EHCI/HSIC port 3 (ADT usb-ehci/wlan,
  *     vendor 0x05ac product 0x12a0), as the mini's BCM4334 is, not SDIO as
  *     the iPad 2's BCM4329; its Bluetooth half is on UART3
- *   - the touch digitizer is "multi-touch,n94" on SPI1: reset SoC GPIO 60,
- *     chip select GPIO 75, its attention line GPIO 21 (the ADT's
+ *   - the touch digitizer is "multi-touch,n94" on SPI1: reset SoC GPIO 39,
+ *     chip select GPIO 159, its attention line GPIO 21 (the ADT's
  *     interrupt-parent is the GPIO block and its single interrupt is 0x15),
  *     its power the D1881's LDO 19 + LDO 12 and its 32 kHz clock the D1881's
  *     GPIO 0.  All of that is described below; what is not is its firmware
@@ -598,10 +598,15 @@
 				 * The Wi-Fi combo's REG_ON: PMU GPIO 10, register 0x6b.
 				 *
 				 * The ADT's wlan function-device_reset is an OIPG record
-				 * whose second word selects the controller: 0x0f records
-				 * are SoC GPIOs and read (port, pin) -- port 7 pin 4 is the
-				 * digitizer's reset, GPIO 60, and pin 19 its CS, GPIO 75,
-				 * both as this tree has them -- while 0x24 records all name
+				 * whose payload after the tag is a little-endian u16,
+				 * (port << 8) | pin, eight pins to a port.  The 0x0f (OIPG)
+				 * records are SoC GPIOs, so the digitizer's `07 04` is
+				 * 0x0407 -- port 4 pin 7, GPIO 39 -- and its `07 13` is
+				 * 0x1307, port 19 pin 7, GPIO 159: the two pads that made
+				 * the chip answer on the board (2026-12-06).  Read the
+				 * bytes the other way round they are 60 and 75, unrelated
+				 * pads, which is how this tree first had them.  The 0x24
+				 * (Lump) records all name
 				 * a pin in 0..10, the D1881's range (pmu_exton 1, bb_on 2,
 				 * bb_usb_mux 3, battery_swi 5).  The wlan's is 0x24, pin 10.
 				 *

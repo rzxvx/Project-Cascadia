@@ -47,7 +47,7 @@ which is why the 4S's own parts differ from the iPad 2's:
 | PMU | Dialog **D1881** (`pmu,d1881`) at i2c0 0x74 | Dialog D1946 |
 | display | **640x960** portrait, CLCD at 0x3a100000, "lcd,pinot" on mipi-dsim | 1024x768 landscape |
 | buttons | SoC GPIO **0..4** (Home 0, Hold 1, vol- 2, vol+ 3, ringer 4) | GPIO 0/1/57/59/50 |
-| touch | `multi-touch,n94` on SPI1, reset GPIO 60, CS GPIO 75 | Z2F13,2, reset 141 |
+| touch | `multi-touch,n94` on SPI1, reset GPIO 39, CS GPIO 159 | Z2F13,2, reset 141 |
 | Wi-Fi | Broadcom combo on **EHCI/HSIC port 3** (0x05ac:0x12a0) | BCM4329 on SDIO |
 | Bluetooth | that combo's half, on UART3 | BCM4329 on UART3 |
 | codec | CS42L63 at i2c0 0x4a | CS42L63 |
@@ -142,8 +142,8 @@ The ADT calls the 4S's touch controller `multi-touch,n94` on SPI1, and
 | | ADT | in the tree |
 |---|---|---|
 | SPI1 | `0x2100000` (`0x32100000` physical), IRQ 29, PMGR gate 68 | `spi1` enabled, clocked by `spi1_ps` at `0x3f1010e8` (PMGR + 0x10e8; the ADT's own SPI1 entry) |
-| reset | `function-reset` `0x0704` | SoC GPIO 60 |
-| chip select | `function-enable_cs` `0x0713` | SoC GPIO 75 |
+| reset | `function-reset` bytes `07 04`, little-endian `0x0407` = port 4 pin 7 | SoC GPIO 39 |
+| chip select | `function-enable_cs` bytes `07 13`, `0x1307` = port 19 pin 7 | SoC GPIO 159 |
 | attention | `interrupts` `0x15`, `interrupt-parent` the GPIO block | SoC GPIO 21, active low |
 | 5 V rails | `function-power_ldo` 19, `function-power_xxx` 12 | `touch_ana` (`0x22` bits `0x06`), `touch_ldo` (`0x23` bit `0x40`) |
 | 32 kHz clock | `function-clock_enable` = PMU GPIO 0 | `touch_32k` (`0x61` bit 0), rate from `touchclk` |
@@ -185,10 +185,23 @@ repository.  What the file says, and what it settles:
 | `Constructed Firmware` | the image itself, one download packet (`18 e1 30 01 ...`) |
 | `PreconstructedBootloadPacketType` = `Z2` | the bootloader is `MTSPIBootloader_Z2`, so `z2-boot -Z` runs the right calibration sequence |
 
-Stage 2 boots the chip with `z2-boot -Z /lib/firmware/N94.mtprops` when that
-file is there.  There is no calibration to send with it: the ADT's
-`multi-touch-calibration` is all zeros, so this panel has none -- unlike the
-iPads', whose panels carry theirs.
+Stage 2 boots the chip the way iOS does, with this board's profile:
+
+    z2-boot -Y -E 0x10001800 -b 9f0b0b02 \
+            -c /lib/firmware/N94.cal.bin /lib/firmware/N94.mtprops
+
+`-Y` is the n94 sequence -- the N1 personality, the FLL word iOS's own
+bootload writes (`0x16e4`), iOS's reset order, and no write to the
+`0x10003518` 32 kHz gate.  `-E 0x10001800` is where iOS starts the image and
+`-b 9f0b0b02` the operating-mode word it sends with `e4 bf`.
+
+The ADT's `multi-touch-calibration` is all zeros, so the calibration is not in
+the DeviceTree: it is the file iOS keeps for this panel, read out of the
+phone's iOS into `build/n94/keep/lib/firmware/N94.cal.bin` (1024 bytes, md5
+`f7f2901a6738c3deed73ab780db8bf07`, 1008 bytes plus the 16 that go with them).
+Like the firmware it is Apple's, and this panel's, so it stays in
+`build/n94/keep/` and never in the repository; every build lays that directory
+over the initramfs.
 
 `--all` also takes what the rest of the bring-up will want, into
 `build/n94/firmware/` and not the image -- neither radio is powered yet, the
@@ -212,18 +225,19 @@ carries no codec firmware, `/System/Library/Extensions` has no audio kext, and
 register tables to reverse are in the 12H321 kernelcache this tree already
 has.
 
-Until the file is there, `z2-boot` gained **`-Q`**: open the driver, reset
-the chip, read the bootloader's HBPP status words, stop.  That one exchange
-is what proves the bus, the rails, the clock and ATTN, and it is what stage
-2 runs on this board:
+With the firmware and the calibration in place, stage 2 runs the whole
+bootload and `/tmp/z2boot.log` is the record.  `z2-boot` keeps **`-Q`** for
+when it does not answer: open the driver, reset the chip, read the
+bootloader's HBPP status words, stop.  That one exchange proves the bus, the
+rails, the clock and ATTN, and it is what this board was reduced to until the
+reset and chip-select pads were found (2026-12-06):
 
-    cat /tmp/z2probe.log
+    z2-boot -Q
 
 If it answers with HBPP status words (`18e1`, `1aa1`, `4bc1`, ...) the
-controller is a Z2 and only its firmware is missing.  If it answers nothing,
-the next measurement is the pad: `z2-boot -Q -S` masks the interrupt and
-watches the pin itself (`/dev/mem`, so `iomem=relaxed` and no
-`CONFIG_STRICT_DEVMEM` on that build).
+controller is a Z2.  If it answers nothing, the next measurement is the pad:
+`z2-boot -Q -S` masks the interrupt and watches the pin itself (`/dev/mem`,
+so `iomem=relaxed` and no `CONFIG_STRICT_DEVMEM` on that build).
 
 ### Measured on the board (2026-12-05)
 
@@ -242,11 +256,14 @@ chip does not need, and whatever does power it is up before Linux starts.
 with the driver closed and `0x11` with it open: bit 0 is this tree's
 `touch_32k`, bit 1 is what the ADT's value word (`0x0002`) names, and **iOS
 leaves bit 1 clear**.  Bit 4 is the only bit iOS has set.
-* **Reset and chip select are not inverted.**  With the fd held open, reset
+* **Reset and chip select looked dead.**  With the fd held open, reset
 (pad 60, `0x3fa000f0`) and CS (pad 75, `0x3fa0012c`) were driven in all four
 combinations -- reset low/high x CS asserted/deasserted -- and the HBPP
 check came back `00` x 16 in every one.  (Bit 0 of a pad is its level,
-`0x20` the peripheral function, `0x200` CFG_DONE.)
+`0x20` the peripheral function, `0x200` CFG_DONE.)  These were not the
+digitizer's pads at all: 60 and 75 are the ADT's `07 04` and `07 13` read the
+wrong way round, and the chip answered as soon as 39 and 159 were driven --
+see 2026-12-06 below.
 * **The controller really shifts.**  16 bytes take 35-83 us through
 `/dev/hx-touch`, i.e. 2-3.7 MHz of SCLK, and every transfer completes, so
 this is not the dead block the iPad mini's was.
@@ -259,10 +276,43 @@ a pad that was never muxed this way.
 (`peek` takes its word count in decimal only: `peek scan 3fa00000 224`,
 where `e0` parses as 0 and mmap answers `Invalid argument`.)
 
-What is left is what a clock output on the D1881 actually needs: register
-`0x61` bit 4 is the only bit iOS sets and nothing in this tree writes it, so
-whether the digitizer is clocked at all is the open question, and
-`AppleD1881PMU`'s GPIO function in the 12H321 kernelcache is what answers it.
+What was left was whether the digitizer is clocked at all, `0x61` bit 4 being
+the only bit iOS sets and nothing in this tree writing it.  It turned out not
+to matter: the chip was never asked, because its reset and chip select were
+on the wrong pads.  `touch_32k` (bit 1) stays as this tree has it, and the
+digitizer runs with iOS's own register values untouched.
+
+### Measured on the board (2026-12-06)
+
+The digitizer answers exactly as it does under iOS.  What settled it, and what
+the live bootload says:
+
+* **The pin encoding.**  An ADT `function-*` OIPG record carries a
+  little-endian u16, `(port << 8) | pin`, eight pins to a port.  The
+  digitizer's `function-reset` bytes are `07 04` -- 0x0407, port 4 pin 7,
+  **GPIO 39** -- and its `function-enable_cs` bytes are `07 13` -- 0x1307,
+  port 19 pin 7, **GPIO 159**.  Read the bytes as `port, pin` instead (the way
+  this tree first had it) they are GPIO 60 and 75, unrelated pads that left
+  the chip silent.  The same encoding holds on the boards whose touch already
+  works: the iPad 2's `0x0407`/`0x1105`/`0x1307` (39, 141, 159), the iPad 3's
+  `0x1407`/`0x0907` (167, 79) and the iPad mini's `0x0c07` for its CS (103).
+* **The bootload, with those pads.**  `/tmp/z2boot.log` from a real run
+  matches iOS's trace word for word: the firmware's `4bc1` acks (59,980
+  bytes), N1 version `0x10008FFC` = `0x6e3101a0`, the four writes
+  `0x1000300C <- 0x16e4`, `0x1000305C <- 0x20`, `0x10003058 <- 0x06`,
+  `0x10003000 <- 0x03`, `0x10003800` read back as 0, the calibration request
+  answered `48 79` with ATTN, calibration ack `4969`, `EXECUTE` at
+  `0x10001800` with ATTN, `e2 00 -> e2 56 01 94 02` (family 0x56, max packet
+  660), then `e4 bf` and `e4 af` twice.  Every write is acked `4ad1`.
+* **Touch reaches userspace.**  `event0` is `S5L8940X Capacitive TouchScreen`,
+  and taps in the terminal area above the keyboard drive fbkeyboard's 3x3
+  grid, so positions arrive as `ABS_X`/`ABS_Y`/`BTN_TOUCH` plus `ABS_MT_*`.
+* **Y was inverted twice.**  With no `touchscreen-inverted-y`, the keyboard
+  drawn at the bottom of the screen arrived as `ABS_Y` 415..1125 -- the top
+  quarter -- and the top and bottom of the terminal did each other's jobs
+  (900 captured reports in `/tmp/ev0.bin`).  This panel's y counts up from the
+  bottom, so the touch node now carries `touchscreen-inverted-y`, as
+  `p105ap.dts` does for the same reason.
 
 ## Charging
 
@@ -291,11 +341,11 @@ The combo is on EHCI/HSIC port 3 and enumerates as `05ac:12a0`, the same
 Broadcom part (BCM4330/2) the iPad 3 runs, so the tree has what the iPads
 have -- except the rail, and the ADT says where it is.
 
-Its `function-*` properties are `OIPG` records: a second word that selects
-the controller, then the pin.  The `0x0f` records are SoC GPIOs, read
-`(port, pin)` -- `07 04` is the digitizer's reset, port 7 pin 4, GPIO 60,
-and `07 13` (19) its CS, GPIO 75, both exactly as this tree has them.  The
-`0x24` records name pins in 0..10 only, which is the D1881's range
+Its `function-*` properties are `OIPG` records: a tag, then a little-endian
+u16 `(port << 8) | pin`.  The `0x0f` (OIPG) records are SoC GPIOs, so `07 04`
+is 0x0407 -- port 4 pin 7, GPIO 39, the digitizer's reset -- and `07 13` is
+0x1307, port 19 pin 7, GPIO 159, its CS.  The `0x24` (Lump) records name pins
+in 0..10 only, which is the D1881's range
 (`pmu_exton` 1, `bb_on` 2, `bb_usb_mux` 3, `battery_swi` 5), so they are
 **PMU** GPIOs.  The wlan's `function-device_reset` is one of those, pin 10:
 **PMU GPIO 10**, register `0x6b`, which the live chip reads as `0x09` --
