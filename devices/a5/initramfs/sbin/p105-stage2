@@ -81,16 +81,56 @@ fi
 # busybox.static in a tmpfs needs nothing from the root: the respawn loop, getty
 # and the shell all run from there, its applets first on PATH (anything else
 # still reachable by the root's own PATH while the root is well).
+#
+# And not on every root.  The console is a root shell with no login at all.
+# On a root from RAM or NFS -- a bench boot with the build machine on the
+# cable, or stage 1 falling back because no root was found -- it is the shell
+# of last resort and stays on.  On a root installed on the iPad's own NAND
+# (ext4, or UBI) the iPad is somebody's own and charges from whatever it is
+# plugged into: a charging kiosk or anybody's computer at the other end of the
+# cable would have root without a word.  There it is off unless asked for:
+#   p105.acm_console=on|off    on the kernel command line: this boot, and it
+#                              wins over the rest (dotted, so the kernel does
+#                              not hand it to init's environment)
+#   /etc/cascadia/acm-console  on that root: every boot of it
+# ssh is not affected (keys only), nor the shell on the glass.  usb-host
+# starts the console again only where /run/rescue/acm exists, so it is not
+# written when the console is off.
+p105_acm_console_wanted() {    # [cmdline file] [flag file] [root type]
+    for a in $(cat "${1:-/proc/cmdline}" 2>/dev/null); do
+        case "$a" in
+            p105.acm_console=on|p105.acm_console=1)  return 0 ;;
+            p105.acm_console=off|p105.acm_console=0) return 1 ;;
+        esac
+    done
+    [ -e "${2:-/etc/cascadia/acm-console}" ] && return 0
+    case "${3:-$ROOTTYPE}" in
+        ext4|ubifs) return 1 ;;
+    esac
+    return 0
+}
+ACM_ON=1
+p105_acm_console_wanted || ACM_ON=0
+acm_off_msg() {
+    msg "P105: ACM console off on this $ROOTTYPE root (p105.acm_console=on, or /etc/cascadia/acm-console, turns it on)"
+}
 RESCUE=/run/rescue
 if [ -x /bin/busybox.static ] && mkdir -p "$RESCUE" \
    && mount -t tmpfs -o size=4m,mode=755 rescue "$RESCUE" \
    && cp /bin/busybox.static "$RESCUE/busybox" && mkdir -p "$RESCUE/bin" \
    && "$RESCUE/busybox" --install -s "$RESCUE/bin"; then
-    # HOME, history and working directory in RAM as well: an interactive ash
-    # reads $HOME/.ash_history when it starts, and with HOME on the NFS root
-    # this console hung at its first prompt exactly when it was needed
-    # (2026-09-26: keystrokes echoed, nothing ran).  -i: no /etc/issue.
-    cat > "$RESCUE/acm" <<'ACM'
+    if [ "$ACM_ON" = 1 ]; then
+        # HOME, history and working directory in RAM as well: an interactive ash
+        # reads $HOME/.ash_history when it starts, and with HOME on the NFS root
+        # this console hung at its first prompt exactly when it was needed
+        # (2026-09-26: keystrokes echoed, nothing ran).  -i: no /etc/issue.
+        # -w: nothing is printed, and no shell started, until the computer
+        # sends Enter.  A computer's ttyACM has echo on when it is first opened
+        # after each enumeration, so opening it echoed a waiting prompt (and
+        # the shell's cursor query) back as typing, and two rounds of that ran
+        # "~ # ^[[6n" as a command: "/run/rescue: Permission denied"
+        # (2026-12-05).  With nothing waiting, there is nothing to echo.
+        cat > "$RESCUE/acm" <<'ACM'
 # PATH is RAM only: with the root's directories on it as well, a command
 # the shell looked up hung in NFS along with everything else (2026-09-26).
 # Anything on the root is still there by its full path while the root is well.
@@ -99,13 +139,16 @@ cd /run/rescue
 n=0
 while [ $n -lt 500 ]; do
     n=$((n+1))
-    [ -e /dev/ttyGS0 ] && getty -i -n -l /run/rescue/bin/sh 115200 ttyGS0 2>/dev/null
+    [ -e /dev/ttyGS0 ] && getty -i -n -w -l /run/rescue/bin/sh 115200 ttyGS0 2>/dev/null
     sleep 1
 done
 echo "P105: ACM respawn limit reached, giving up" > /dev/kmsg
 ACM
-    PATH="$RESCUE/bin" "$RESCUE/busybox" sh "$RESCUE/acm" &
-    msg "P105: ACM console started on ttyGS0, running from RAM ($RESCUE)"
+        PATH="$RESCUE/bin" "$RESCUE/busybox" sh "$RESCUE/acm" &
+        msg "P105: ACM console started on ttyGS0, running from RAM ($RESCUE)"
+    else
+        acm_off_msg
+    fi
     # NFS stall watchdog, also from RAM: every 20 s a child stats the root;
     # if it has not come back in 30 s the root is stalled, and a snapshot --
     # TCP sockets, the RPC trace, the end of dmesg -- goes to
@@ -135,7 +178,7 @@ while :; do
 done
 NFSW
     PATH="$RESCUE/bin" "$RESCUE/busybox" sh "$RESCUE/nfswatch" </dev/null >/dev/null 2>&1 &
-else
+elif [ "$ACM_ON" = 1 ]; then
     (
         n=0
         while [ $n -lt 500 ]; do
@@ -146,6 +189,8 @@ else
         msg "P105: ACM respawn limit reached, giving up"
     ) &
     msg "P105: ACM console started on ttyGS0 (no busybox.static: it hangs with an NFS root)"
+else
+    acm_off_msg
 fi
 
 # ----------------------------------------------------------- ssh (dropbear) --
