@@ -26,6 +26,21 @@
 #include <linux/uaccess.h>
 #include <linux/math64.h>
 
+/* A finger rolls while it presses.  Measured on the iPhone 4S (N94AP,
+ * 2026-12-06) from the driver's own trace: a tap moves 6..72 units from its
+ * touch-down point (median 23), a deliberate drag 500 and up (median 1573),
+ * on a 4096-unit surface that is 640 px across -- so 150 units is 23 px,
+ * three times the worst tap and a fifth of the shortest drag.
+ *
+ * This matters because the on-screen keyboards read motion during a press as
+ * a swipe: wvkbd types the key above, which showed up as every tap producing
+ * its letter and then that letter's shifted alternate (`dillo` -> `dDiIlLoO`,
+ * and before that a row of symbols).  Reporting the down position until the
+ * contact leaves this radius makes a tap motionless, while a real drag goes
+ * far outside it and is followed normally. */
+#define HXT_TAP_DEADZONE        150
+#define HXT_MAX_SLOTS           10
+
 struct hxt_metrics {
     int left, right;
     int top, bottom;
@@ -84,7 +99,24 @@ struct hx_touch_data {
     struct touchscreen_properties prop;
     unsigned read_tag;
     unsigned nirq, nxfer, nbytes, nframes, nretries;
+    /* where each contact went down, while it is still a tap and not a drag */
+    unsigned anchor_x[HXT_MAX_SLOTS], anchor_y[HXT_MAX_SLOTS];
+    bool anchored[HXT_MAX_SLOTS];
 };
+
+/* Has the contact left the tap radius around where it went down? */
+static bool hxt_left_deadzone(const struct hx_touch_data *hxt, int slot,
+                              long long posx, long long posy)
+{
+    long long dx = posx - (long long)hxt->anchor_x[slot];
+    long long dy = posy - (long long)hxt->anchor_y[slot];
+
+    if(dx < 0)
+        dx = -dx;
+    if(dy < 0)
+        dy = -dy;
+    return dx > HXT_TAP_DEADZONE || dy > HXT_TAP_DEADZONE;
+}
 
 #define miscdev_to_hxt(md) container_of(md, struct hx_touch_data, misc_dev)
 
@@ -155,16 +187,32 @@ static void hx_touch_process_report(struct hx_touch_data *hxt, u8 *data, unsigne
         angle = 0x4000 - angle;
 
         slot = input_mt_get_slot_by_key(hxt->input_dev, finger);
-        if(slot < 0)
+        if(slot < 0 || slot >= HXT_MAX_SLOTS)
             continue;
         input_mt_slot(hxt->input_dev, slot);
         input_mt_report_slot_state(hxt->input_dev, MT_TOOL_FINGER, down);
         if(down) {
+            if(state == 3) {
+                /* make-touch: this is where the contact went down */
+                hxt->anchor_x[slot] = posx;
+                hxt->anchor_y[slot] = posy;
+                hxt->anchored[slot] = true;
+            } else if(hxt->anchored[slot] &&
+                      hxt_left_deadzone(hxt, slot, posx, posy)) {
+                /* it is a drag, not a tap: follow the finger */
+                hxt->anchored[slot] = false;
+            }
+            if(hxt->anchored[slot]) {
+                posx = hxt->anchor_x[slot];
+                posy = hxt->anchor_y[slot];
+            }
             /* the panel's y grows bottom to top -- touchscreen-inverted-y */
             touchscreen_report_pos(hxt->input_dev, &hxt->prop, posx, posy, true);
             input_report_abs(hxt->input_dev, ABS_MT_WIDTH_MAJOR, widthm);
             input_report_abs(hxt->input_dev, ABS_MT_WIDTH_MINOR, widthu);
             input_report_abs(hxt->input_dev, ABS_MT_ORIENTATION, angle);
+        } else {
+            hxt->anchored[slot] = false;
         }
     }
 
