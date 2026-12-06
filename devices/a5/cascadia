@@ -742,12 +742,21 @@ make_overlay_common() {
             note "ok: ssh lets in $PUB"
         else
             mkdir -p "$(dirname "$AK")"
-            chmod 700 "$(dirname "$AK")"
             { [ -s "$AK" ] && echo; cat "$PUB"; } >> "$AK"
-            chmod 600 "$AK"
             note "ok: ssh lets in $PUB -- added to the image"
         fi
     done
+    # dropbear takes root's key only when /root and /root/.ssh are root's
+    # alone, and the layer's entries override the base's at boot.  The modes
+    # came from this machine's umask (mkdir -p above) or from build/keep
+    # (cp -a), and were set only when a key was added: with umask 002, the
+    # default on Ubuntu, an image that already had the key booted with a
+    # group-writable /root, and ssh asked for a password that does not exist
+    # (2026-12-05, #69).  Every build sets them.
+    for d in "$OVL/root" "$OVL/root/.ssh"; do
+        if [ -d "$d" ]; then chmod 700 "$d"; fi
+    done
+    if [ -f "$AK" ]; then chmod 600 "$AK"; fi
 }
 
 # The prebuilt kernel half (./cascadia a5 get), when there is one.
