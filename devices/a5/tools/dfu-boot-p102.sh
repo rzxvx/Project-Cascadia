@@ -7,9 +7,9 @@
 # Nothing here writes to the NAND.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LBIN="${LIK:-$HOME/Code/personal/legacy-ios-kit}/bin/linux/x86_64"; export LD_LIBRARY_PATH="$LBIN/lib"
+LBIN="${LIK:-$ROOT/../../assets/Legacy-iOS-Kit}/bin/linux/x86_64"; export LD_LIBRARY_PATH="$LBIN/lib"
 IR="$LBIN/irecovery"; GASTER="$LBIN/gaster"
-IBSS="${IBSS:-${LIK:-$HOME/Code/personal/legacy-ios-kit}/saved/iPad3,5/pwnediBSS.dfu}"
+IBSS="${IBSS:-${LIK:-$ROOT/../../assets/Legacy-iOS-Kit}/saved/iPad3,5/pwnediBSS.dfu}"
 IBEC="${IBEC:-$ROOT/build/firmware-p102/iBEC.nand.plain.dfu}"
 BUNDLE="${BUNDLE:-$ROOT/output/staging-bundle.bin}"
 WAIT="${WAIT:-600}"
@@ -21,7 +21,7 @@ echo "[dfu] waiting for DFU (up to ${WAIT}s)"
 waitmode DFU "$WAIT" || { echo "[dfu] FAIL: never saw DFU"; exit 2; }
 "$IR" -q 2>/dev/null | grep -E "CPID|PWND|MODE" 
 # A6 (what Legacy-iOS-Kit does for CPID 8950/8955): litera1n -p, gaster reset, then the iBSS.  gaster pwn alone is for A7+.
-LIT="${LIK:-$HOME/Code/personal/legacy-ios-kit}/saved/kuroutadori_linux-x86_64/bin/litera1n"
+LIT="${LIK:-$ROOT/../../assets/Legacy-iOS-Kit}/saved/kuroutadori_linux-x86_64/bin/litera1n"
 # One run, no short timeout: killing litera1n mid-exploit leaves the ROM in a state that needs a fresh DFU (or wedges USB).
 echo "[dfu] litera1n -p (log /tmp/litera1n.log)"
 RA1N_ABORT_TIMEOUT="${RA1N_ABORT_TIMEOUT:-1000000}" timeout 600 "$LIT" -p -v > /tmp/litera1n.log 2>&1 < /dev/null; rc=$?

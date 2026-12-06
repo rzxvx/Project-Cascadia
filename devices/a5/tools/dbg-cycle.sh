@@ -8,7 +8,7 @@
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; cd "$ROOT"
 export PATH="$HOME/.local/bin:$PATH"
-L=${LIK:-$HOME/Code/personal/legacy-ios-kit}/bin/linux/x86_64; export LD_LIBRARY_PATH=$L/lib
+L=${LIK:-$ROOT/../../assets/Legacy-iOS-Kit}/bin/linux/x86_64; export LD_LIBRARY_PATH=$L/lib
 IR=$L/irecovery
 SHOT="${SHOT:-/tmp/shot-$(date +%H%M%S).jpg}"
 export IBEC="${IBEC:-$ROOT/build/firmware-p102/iBEC.nand.plain.dfu}" BUNDLE="${BUNDLE:-$ROOT/output/staging-bundle.bin}"
