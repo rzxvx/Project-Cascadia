@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Read-only raw dump of the PPN NAND through apple_ppn, in the layout of the
- * earlier dumps (w0c): per bus, CAU and block range one file of 16448-byte
- * pages exactly as they cross the bus (per 4 KiB unit: 1024 data, 16 metadata,
- * 3072 data), block-major, MLC rows, and one status byte per page.
+ * earlier dumps (w0c): per bus, CAU and block range one file of raw pages as
+ * they cross the bus, block-major, MLC rows, and one status byte per page.
+ * 16 KiB pages: 16448 bytes, per 4 KiB unit 1024 data, 16 metadata, 3072
+ * data.  8 KiB pages: 8224 bytes, 1024 data, 16 metadata, 7168 data and 16
+ * spare bytes (apple_ppn returns them as the second metadata record).
  *
  *   echo "BUS CAU FIRST_BLOCK NBLOCKS" > /dev/ppndump   select a region
  *   cat /dev/ppndump    > busB-cauC.bS.bin             its raw pages
@@ -21,11 +23,12 @@
 
 #include "apple_ppn.h"
 
-#define RAW_PAGE	16448u
-#define DATA_PAGE	16384u
+#define RAW_PAGE_MAX	16448u
+#define DATA_PAGE	16384u	/* buffer sizes: the largest page */
 #define META_PAGE	64u
 /* the package's geometry, read from apple_ppn at load */
-static unsigned int PAGES = 256, SLC_PAGES = 128, BLOCKS = 1064;
+static unsigned int PAGES = 256, SLC_PAGES = 128, BLOCKS = 1064, CAUS = 2;
+static unsigned int RAW_PAGE = RAW_PAGE_MAX;
 static unsigned int r_pages = 256;	/* pages per block of the region: MLC, or SLC rows */
 static bool r_slc;
 #define ST_FAILED_READ	0xee	/* status byte written when the read itself failed */
@@ -38,9 +41,30 @@ static u8 *raw, *data, *meta;
 static long cached = -1;
 static unsigned long failed;
 
+/* data + meta -> raw, in the order the page crosses the bus */
+static void relayout(void)
+{
+	unsigned int u;
+
+	if (RAW_PAGE == 8224u) {
+		memcpy(raw, data, 1024);
+		memcpy(raw + 1024, meta, 16);
+		memcpy(raw + 1040, data + 1024, 7168);
+		memcpy(raw + 8208, meta + 16, 16);
+		return;
+	}
+	for (u = 0; u < 4; u++) {
+		u8 *r = raw + u * 4112;
+
+		memcpy(r, data + u * 4096, 1024);
+		memcpy(r + 1024, meta + u * 16, 16);
+		memcpy(r + 1040, data + u * 4096 + 1024, 3072);
+	}
+}
+
 static int load_page(unsigned long idx)
 {
-	unsigned int block = r_first + idx / r_pages, page = idx % r_pages, u;
+	unsigned int block = r_first + idx / r_pages, page = idx % r_pages;
 	u8 st = 0;
 	int ret;
 
@@ -55,13 +79,7 @@ static int load_page(unsigned long idx)
 		pr_warn("ppndump: bus %u cau %u block %u page %u: read %d\n",
 			r_bus, r_cau, block, page, ret);
 	}
-	for (u = 0; u < 4; u++) {
-		u8 *r = raw + u * 4112;
-
-		memcpy(r, data + u * 4096, 1024);
-		memcpy(r + 1024, meta + u * 16, 16);
-		memcpy(r + 1040, data + u * 4096 + 1024, 3072);
-	}
+	relayout();
 	statuses[idx] = st;
 	cached = idx;
 	return 0;
@@ -82,8 +100,9 @@ static ssize_t dump_read(struct file *f, char __user *buf, size_t len, loff_t *p
 	while (done < len && *pos < total) {
 		size_t n;
 
-		idx = *pos / RAW_PAGE;
-		off = *pos % RAW_PAGE;
+		/* *pos < total, which fits an unsigned long: no 64-bit division */
+		idx = (unsigned long)*pos / RAW_PAGE;
+		off = (unsigned long)*pos % RAW_PAGE;
 		load_page(idx);
 		n = min_t(size_t, len - done, RAW_PAGE - off);
 		if (copy_to_user(buf + done, raw + off, n)) {
@@ -111,7 +130,8 @@ static ssize_t dump_write(struct file *f, const char __user *buf, size_t len, lo
 	if (copy_from_user(tmp, buf, len))
 		return -EFAULT;
 	tmp[len] = 0;
-	if (sscanf(tmp, "%u %u %u %u %u", &b, &c, &first, &n, &slc) < 4 || slc > 1 || b > 1 || c > 1 ||
+	if (sscanf(tmp, "%u %u %u %u %u", &b, &c, &first, &n, &slc) < 4 || slc > 1 ||
+	    b > 1 || c >= CAUS ||
 	    !n || first >= BLOCKS || n > BLOCKS - first)
 		return -EINVAL;
 	mutex_lock(&dump_lock);
@@ -180,10 +200,12 @@ static int __init dump_init(void)
 		PAGES = geo.mlc_pages;
 		SLC_PAGES = geo.slc_pages;
 		BLOCKS = geo.blocks;
-		pr_info("ppndump: package %s, %u blocks x %u pages per CAU\n",
-			geo.firmware, BLOCKS, PAGES);
+		CAUS = geo.caus;
+		RAW_PAGE = geo.units == 2 ? 8224u : RAW_PAGE_MAX;
+		pr_info("ppndump: package %s, %u CAUs x %u blocks x %u pages of %u bytes\n",
+			geo.firmware, CAUS, BLOCKS, PAGES, RAW_PAGE);
 	}
-	raw = kmalloc(RAW_PAGE, GFP_KERNEL);
+	raw = kmalloc(RAW_PAGE_MAX, GFP_KERNEL);
 	data = kmalloc(DATA_PAGE, GFP_KERNEL);
 	meta = kmalloc(META_PAGE, GFP_KERNEL);
 	ret = (raw && data && meta) ? 0 : -ENOMEM;
