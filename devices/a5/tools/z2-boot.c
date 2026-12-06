@@ -86,7 +86,14 @@
  *
  * Kernel side: /dev/hx-touch from drivers/input/touchscreen/apple-z2.c.
  *
- *   z2-boot [-s ms] [-w secs] [-q] [-Z] [-E exec-addr] [-d] [-a attn-gpio] [-C cal-addr] [-f] [-b bf-hex] [-c cal] [-P proxcal] [-F fll-mval] [-G pmu-gpio0] [-R] [-o m,m..] [-B] [-n] [-A] [-W] [-X] [-p secs] [-t secs] [-S] [-D] [-M reg:mask:val].. [-N] [mtprops]
+ *   z2-boot [-s ms] [-w secs] [-q] [-Z] [-Y] [-E exec-addr] [-d] [-a attn-gpio] [-C cal-addr] [-f] [-b bf-hex] [-c cal] [-P proxcal] [-F fll-mval] [-G pmu-gpio0] [-R] [-o m,m..] [-B] [-n] [-A] [-W] [-X] [-p secs] [-t secs] [-S] [-D] [-M reg:mask:val].. [-N] [-Q] [mtprops]
+ *
+ *     -Q  probe only: no firmware and no mtprops -- open the driver, reset
+ *         the chip, and read its bootloader's status words (the HBPP check
+ *         just above).  That one exchange is what says the rails, the
+ *         32 kHz clock, ATTN and SPI1 all work, before Apple's firmware
+ *         for the board is available (the iPhone 4S: tools/n94-firmware.sh
+ *         does not fetch the IPSW's rootfs, so there is no mtprops yet)
  *
  *   The iPad 2 (K93) and iPad 3 (J1) digitizers are plain Z2 (iOS's
  *   AppleMultitouchZ2SPI, firmware Z2F13), not the mini's N1: no
@@ -98,6 +105,9 @@
  *     -C  where the calibration goes (default 0x10009000; Z2F13: 0x1000c000)
  *     -f  download the calibration before the firmware, not after
  *     -b  report bf's four bytes, in hex (default 9b0b0b02, the mini's)
+ *     -Y  the N94AP's N1 bootload: the N1 sequence with fll-mval going to
+ *         0x1000300c (default 0x16e4) and no clk32-clock-enable write, as
+ *         iOS's own trace on this phone shows
  *     -Z  the Z2 bootloader's own performCalibSeq instead of the N1's (the
  *         iPad 2 and 3): fll-mval (-F; K94: 0x18da) to 0x10001c04, three
  *         fixed register writes, then the calibration request
@@ -179,6 +189,7 @@
 
 #define HXT_IOC_SET_CS          _IOW('h', 1, uint32_t)
 #define HXT_IOC_RESET           _IO('h', 2)
+#define HXT_IOC_RESET_RELEASE   _IO('h', 8)
 #define HXT_IOC_READY           _IO('h', 3)
 #define HXT_IOC_SETUP_IRQ       _IO('h', 4)
 #define HXT_IOC_WAIT_IRQ        _IOW('h', 5, uint32_t)
@@ -898,7 +909,8 @@ int main(int argc, char **argv)
     const char *mtprops = "/lib/firmware/P105.mtprops", *calpath = NULL, *proxpath = NULL;
     char *modes = NULL;
     int opt, noscan = 0, nocal = 0, opmode = 0, nodef = 0, pmugpio = -1, listrep = 0, hold = -1, noready = 0, poll = 0, wake = 0;
-    int calfirst = 0, dl = 0, z2seq = 0, quiet = 0, drain = 0, settle_ms = 0;
+    int calfirst = 0, dl = 0, z2seq = 0, quiet = 0, drain = 0, settle_ms = 0, probe = 0;
+    int n94seq = 0, fllset = 0;
     uint32_t exeaddr = 0x10003400;
     uint32_t caladdr = 0x10009000;
     uint8_t bf[4] = { 0x9b, 0x0b, 0x0b, 0x02 };
@@ -909,12 +921,13 @@ int main(int argc, char **argv)
     struct hxt_metrics m = { 0, 0, 0, 0 };
     unsigned i;
 
-    while((opt = getopt(argc, argv, "s:w:qZE:da:b:C:fc:F:G:P:Ro:BnAWXNSDM:p:t:")) != -1) {
+    while((opt = getopt(argc, argv, "s:w:qZYE:da:b:C:fc:F:G:P:Ro:BnAWXNSDM:p:t:Q")) != -1) {
         switch(opt) {
         case 's': settle_ms = atoi(optarg); break;
         case 'w': drain = atoi(optarg); break;
         case 'q': quiet = 1; break;
         case 'Z': z2seq = 1; break;
+        case 'Y': n94seq = 1; if(!fllset) fll = 0x16e4; break;
         case 'E': exeaddr = strtoul(optarg, NULL, 0); break;
         case 'd': dl = 1; break;
         case 'a': attn_pin = strtoul(optarg, NULL, 0); break;
@@ -942,14 +955,15 @@ int main(int argc, char **argv)
             break;
         case 'W': wake = 1; break;
         case 'X': nodef = 1; break;
+        case 'Q': probe = 1; break;
         case 'p': poll = atoi(optarg); break;
         case 't': hold = atoi(optarg); break;
-        case 'F': fll = strtoul(optarg, NULL, 0); break;
+        case 'F': fll = strtoul(optarg, NULL, 0); fllset = 1; break;
         case 'G': pmugpio = strtoul(optarg, NULL, 0) & 0xff; break;
         case 'R': listrep = 1; break;
         case 'o': modes = optarg; break;
         default:
-            fprintf(stderr, "usage: %s [-s ms] [-w secs] [-q] [-Z] [-E exec-addr] [-d] [-a attn-gpio] [-C cal-addr] [-f] [-b bf-hex] [-c cal] [-P proxcal] [-F fll-mval] [-G pmu-gpio0] [-R] [-o m,m..] [-B] [-n] [-A] [-W] [-X] [-p secs] [-t secs] [-S] [-D] [-M reg:mask:val].. [-N] [mtprops]\n", argv[0]);
+            fprintf(stderr, "usage: %s [-s ms] [-w secs] [-q] [-Z] [-Y] [-E exec-addr] [-d] [-a attn-gpio] [-C cal-addr] [-f] [-b bf-hex] [-c cal] [-P proxcal] [-F fll-mval] [-G pmu-gpio0] [-R] [-o m,m..] [-B] [-n] [-A] [-W] [-X] [-p secs] [-t secs] [-S] [-D] [-M reg:mask:val].. [-N] [-Q] [mtprops]\n", argv[0]);
             return 2;
         }
     }
@@ -959,11 +973,20 @@ int main(int argc, char **argv)
     clock_gettime(CLOCK_MONOTONIC, &t_start);
 
     printf("== firmware\n");
-    fw = load_firmware(mtprops, &fwlen);
-    if(!fw)
-        return 1;
-    printf("  %zu bytes, starts", fwlen);
-    hex("", fw, 16);
+    if(probe) {
+        /* -Q: nothing is downloaded, so no mtprops is read.  What is under
+         * test is the chip's own bootloader, and the HBPP exchange below is
+         * what proves the bus and the power to it. */
+        fw = NULL;
+        fwlen = 0;
+        printf("  none (-Q, probe only)\n");
+    } else {
+        fw = load_firmware(mtprops, &fwlen);
+        if(!fw)
+            return 1;
+        printf("  %zu bytes, starts", fwlen);
+        hex("", fw, 16);
+    }
     if(calpath) {
         cal = load_file(calpath, &callen);
         if(!cal)
@@ -1028,19 +1051,34 @@ int main(int argc, char **argv)
     }
 
     printf("== reset\n");
-    /* hx-touchd's order, which the chip has answered: a reset, one transfer
-     * with chip select off so the controller has driven the clock to its idle
-     * level, then the reset that counts -- iOS's resetDevice likewise starts
-     * with "ensuring S_CLK is high". */
+    /* iOS's own order, recorded live on an N94AP (AppleMultitouchSPI,
+     * 2026-12-06): assert reset, send REQ_WAKEUP (19 c1), run one dummy
+     * transfer so the controller has driven SCLK to its idle level -- both
+     * while the chip is still held in reset -- and only then deassert it, as
+     * an input (the personality's reset-deassert-high-z), 15 ms before the
+     * HBPP check (reset-deassert-delay).  Releasing reset before that dummy
+     * transfer is why this phone answered every check with zeros. */
     if(ioctl(fd, HXT_IOC_RESET) < 0)
         perror("RESET");
-    memset(c, 0, 4);
-    if(write(fd, c, 4) == 4 && read(fd, res, 4) == 4)
-        hex("idle transfer ->", res, 4);
-    usleep(1000);
+    memset(c, 0, 16);
+    c[0] = 0x19; c[1] = 0xc1;
+    xfer(c, res, 2);
+    hex("REQ_WAKEUP ->", res, 2);
+    usleep(2000);
+    memset(c, 0x00, 16);
+    c[0] = 0x1a; c[1] = 0xa1;
+    for(i = 2; i < 16; i += 2) {
+        c[i] = 0x18;
+        c[i + 1] = 0xe1;
+    }
+    xfer(c, res, 16);
+    hex("dummy transfer (reset asserted) ->", res, 16);
+    if(ioctl(fd, HXT_IOC_RESET_RELEASE) < 0)
+        perror("RESET_RELEASE");
+    usleep(15000);
+    if(!hbpp_check())
+        printf("  not in HBPP -- carrying on to see what the chip does\n");
     arm_attn();
-    if(ioctl(fd, HXT_IOC_RESET) < 0)
-        perror("RESET");
     printf("  boot ATTN: %s\n", wait_attn(500) ? "yes" : "NO (500 ms)");
     if(wake) {
         c[0] = 0x19; c[1] = 0xc1;
@@ -1048,8 +1086,15 @@ int main(int argc, char **argv)
         hex("REQ_WAKEUP ->", res, 2);
         usleep(10000);
     }
-    if(!hbpp_check())
-        printf("  not in HBPP -- carrying on to see what the chip does\n");
+
+    if(probe) {
+        /* The status words above are the answer; the device stays open until
+         * now so the driver's rails and clock are on for the whole probe. */
+        printf("== probe done (-Q)\n");
+        stamp("probe done");
+        close(fd);
+        return 0;
+    }
 
     if(calfirst && cal) {
         printf("== calibration first (-f), to 0x%08x\n", caladdr);
@@ -1097,15 +1142,21 @@ int main(int argc, char **argv)
         if(atn_ack(&st) == 0)
             printf("  calibration ack %04x\n", st);
     } else if(!nocal) {
-        printf("== performCalibSeq (MTSPIBootloader_N1)\n");
+        /* -Y: the N94AP's N1 (version 0x6e3101a0) takes the N1 sequence with
+         * its fll at 0x1000300c and no clk32-clock-enable, which is what
+         * iOS's own bootload does on this phone: 0x1000300c <- 0x16e4,
+         * 0x1000305c <- 0x20, 0x10003058 <- 6, 0x10003000 <- 3, then read
+         * 0x10003800 before the 1f 01 calib request (docs/n94-bringup.md). */
+        printf("== performCalibSeq (MTSPIBootloader_N1%s)\n", n94seq ? ", n94" : "");
         reg_read(0x10008ffc, &ver);
-        reg_write(0x10003060, fll, 0xffffffff);             /* fll-mval */
+        reg_write(n94seq ? 0x1000300c : 0x10003060, fll, 0xffffffff); /* fll-mval */
         if(!nodef)
             reg_write(0x1000305c, 0x20, 0xffffffff);        /* ref-clk-div, N1 default */
         reg_write(0x10003058, 6, 0xffffffff);
         if(!nodef)
             reg_write(0x10003000, ver == 0x434d11a0 ? 2 : 3, 0xffffffff); /* const-cal, N1 default */
-        reg_write(0x10003518, 1, 0xffffffff);               /* clk32-clock-enable */
+        if(!n94seq)
+            reg_write(0x10003518, 1, 0xffffffff);           /* clk32-clock-enable */
         reg_read(0x10003800, &v);                           /* SPI_APU_EN */
         c[0] = 0x1f; c[1] = 0x01;
         arm_attn();

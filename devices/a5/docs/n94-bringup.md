@@ -122,11 +122,11 @@ Still waiting on this chip, with what each needs:
 | | needs |
 |---|---|
 | backlight control (`/sys/class/backlight`) | the D1881's WLED string enables: the panel is lit by iBoot's strings and the bit the kext calls the enable is clear in all three registers, so this is not the D1946's `0xd2` and is not reversed |
-| charging, `poweroff` | the D1881's charger encoding (`0x3d` reads `0x99`, not the D1946's input limit) and its shutdown sequence |
-| the digitizer's controller | its rails are wired; the 32 kHz clock (ADT `function-clock_enable` = PMU GPIO 0, `0x61` = `0x11`) and its ATTN line, which the ADT hangs off the PMU's interrupt controller, are not |
+| charging, `poweroff` | the D1881's charger encoding and its shutdown sequence.  The charger's registers are this chip's own: `0x3d` reads `0x99` (not the D1946's `0x02`-style input limit) and `0x0a` has bit 5 set where the D1946 puts VBUS at bit 6 -- so the first step is a plug/unplug trace, not a write |
+| the digitizer's firmware | everything electrical is wired (below); what is missing is Apple's firmware for the chip.  `tools/n94-firmware.sh` fetches only the boot chain, so there is no `mtprops` for the 4S to download or to calibrate with |
 | Bluetooth half of the combo | PMU GPIO 10 reset |
 | audio (CS42L63) | PMU GPIO 8/13, the codec's reset |
-| Wi-Fi | the combo's EHCI/HSIC rail (PMU GPIO 7), then brcmfmac |
+| Wi-Fi | the module's NVRAM -- three are on the phone and nothing in software says which one is soldered in (below) |
 | the mute switch's wake | PMU GPIO (ADT `function-wake_button_*`), which needs the PMU's interrupt controller |
 
 `poweroff` therefore will not cut power on the 4S yet: `reboot`/`halt` leave
@@ -134,10 +134,207 @@ the phone running at the bootloader prompt, and a held Power button is the
 way out.  This is the same place the iPad 2's bring-up started; its PMU was
 already a known chip.
 
-The digitizer's protocol is also unproven on this board: the ADT calls it
-`multi-touch,n94`, and the iPad 2's Z2 boot sequence is the closest thing
-this tree has, but whether the 4S's controller is a Z2 at all has not been
-checked on hardware.
+## The digitizer
+
+The ADT calls the 4S's touch controller `multi-touch,n94` on SPI1, and
+`dts/n94ap.dts` now describes everything it names:
+
+| | ADT | in the tree |
+|---|---|---|
+| SPI1 | `0x2100000` (`0x32100000` physical), IRQ 29, PMGR gate 68 | `spi1` enabled, clocked by `spi1_ps` at `0x3f1010e8` (PMGR + 0x10e8; the ADT's own SPI1 entry) |
+| reset | `function-reset` `0x0704` | SoC GPIO 60 |
+| chip select | `function-enable_cs` `0x0713` | SoC GPIO 75 |
+| attention | `interrupts` `0x15`, `interrupt-parent` the GPIO block | SoC GPIO 21, active low |
+| 5 V rails | `function-power_ldo` 19, `function-power_xxx` 12 | `touch_ana` (`0x22` bits `0x06`), `touch_ldo` (`0x23` bit `0x40`) |
+| 32 kHz clock | `function-clock_enable` = PMU GPIO 0 | `touch_32k` (`0x61` bit 0), rate from `touchclk` |
+
+`apple-z2.c` asks for those as `hv-supply`/`core-supply`/`pmuclk-supply`,
+`reset-gpios`/`cs-gpios`/`irq-gpios` and a clock, so the node is what brings
+the chip up: the rails and the clock in `open()`, then the reset, then the
+IRQ.  The ATTN line is on the GPIO block, not on the PMU as an earlier
+reading of the ADT had it -- the phandle there resolves to the
+`gpio,s5l8940x` node.
+
+The first boot with this tree failed at the bus, not at the chip:
+
+    spi1-ps: failed to enable PMGR clock
+    spi-s5l8940x 32100000.spi: probe with driver spi-s5l8940x failed with error -110
+
+The gate had been written `0xf1000e8` -- the mini's `0xf1010e8` with a digit
+missing -- so the write landed on PMGR + 0xe8, nothing acknowledged it, and
+the controller's clock never came up.  The 4S's own ADT names SPI1's gate
+`0x3f1010e8` (`adt-pmgr-map.py` prints it as gate 68), which is the same
+address the mini uses; the digitizer only binds once that is right.
+
+Apple's firmware for the chip is not in this tree -- it is inside the IPSW's
+rootfs, and `tools/n94-firmware.sh` fetches only the boot chain.  A jailbroken
+iOS has it, and the phone is in iOS for a flash anyway:
+
+    ./cascadia n94 mtprops      # or IOS_HOST=<the phone's IP> ... over Wi-Fi
+
+`tools/n94-mtprops.sh` reads `/usr/share/firmware/multitouch/N94.mtprops` out
+of the phone (84,448 bytes here, iOS 7.1.2), refuses anything without the two
+keys the boot needs, and puts it in `build/n94/keep/lib/firmware/`, which every
+build lays over the initramfs -- so the same command that brings the phone's
+file over also puts it in the next image.  Nothing Apple's is copied into the
+repository.  What the file says, and what it settles:
+
+| | |
+|---|---|
+| `N1F56,1` | the firmware personality, an N1 image |
+| `Constructed Firmware` | the image itself, one download packet (`18 e1 30 01 ...`) |
+| `PreconstructedBootloadPacketType` = `Z2` | the bootloader is `MTSPIBootloader_Z2`, so `z2-boot -Z` runs the right calibration sequence |
+
+Stage 2 boots the chip with `z2-boot -Z /lib/firmware/N94.mtprops` when that
+file is there.  There is no calibration to send with it: the ADT's
+`multi-touch-calibration` is all zeros, so this panel has none -- unlike the
+iPads', whose panels carry theirs.
+
+`--all` also takes what the rest of the bring-up will want, into
+`build/n94/firmware/` and not the image -- neither radio is powered yet, the
+combo's rail being PMU GPIO 7:
+
+| | |
+|---|---|
+| `wifi/uno3.trx`, `wifi/uno3-{m,s,u}.txt` | the BCM4330B2 firmware and the three NVRAM variants, one per module: Murata boardtype `0x0600`, SEMCO `0x05ff`, USI `0x05fe` |
+| `BlueTool`, `bluetooth/BCM4330B1-*.hcd` | iOS's Bluetooth tool, and every distinct UNO3 patchram cut out of it (`scripts/extract-bt-firmware.py`'s reader) |
+
+The module is not in the DeviceTree -- `wifi-chipset = 4330` is all it says,
+and unlike the iPads' there is no module name -- so all three are kept:
+brcmfmac prints the chip's board type when the radio comes up, and that picks
+between them.  `multiple patches per module` is why the patchrams are kept
+numbered rather than chosen.
+
+There is no audio file to take.  The codec is a CS42L63, and iOS drives it by
+writing registers from `AppleCS42L63Audio` inside the kernelcache: the rootfs
+carries no codec firmware, `/System/Library/Extensions` has no audio kext, and
+`/System/Library/Audio` holds only `UISounds` (69 `.caf` ringtones).  The
+register tables to reverse are in the 12H321 kernelcache this tree already
+has.
+
+Until the file is there, `z2-boot` gained **`-Q`**: open the driver, reset
+the chip, read the bootloader's HBPP status words, stop.  That one exchange
+is what proves the bus, the rails, the clock and ATTN, and it is what stage
+2 runs on this board:
+
+    cat /tmp/z2probe.log
+
+If it answers with HBPP status words (`18e1`, `1aa1`, `4bc1`, ...) the
+controller is a Z2 and only its firmware is missing.  If it answers nothing,
+the next measurement is the pad: `z2-boot -Q -S` masks the interrupt and
+watches the pin itself (`/dev/mem`, so `iomem=relaxed` and no
+`CONFIG_STRICT_DEVMEM` on that build).
+
+### Measured on the board (2026-12-05)
+
+Four things the tree assumed, checked against the chip itself.  The console
+served all of it -- the gadget's ACM port as a serial console, `/dev/hx-touch`
+held open by a shell fd, the pads poked through `/dev/mem` -- so none of it
+cost a flash cycle.
+
+* **The rails the ADT names are not the digitizer's power.**  Close the
+device and the D1881 reads `0x22` = `0x29`, `0x23` = `0xa0`: LDO 15, LDO 12
+and LDO 19 all *off*.  Those are iOS's own values, left by iBoot, and iOS
+drives the digitizer on them -- so `touch_ana`/`touch_ldo` switch rails this
+chip does not need, and whatever does power it is up before Linux starts.
+(An earlier note here read `0xa0` as "LDO 19 on"; bit `0x40` is clear.)
+* **The 32 kHz bit is not the one the tree drives.**  `0x61` reads `0x10`
+with the driver closed and `0x11` with it open: bit 0 is this tree's
+`touch_32k`, bit 1 is what the ADT's value word (`0x0002`) names, and **iOS
+leaves bit 1 clear**.  Bit 4 is the only bit iOS has set.
+* **Reset and chip select are not inverted.**  With the fd held open, reset
+(pad 60, `0x3fa000f0`) and CS (pad 75, `0x3fa0012c`) were driven in all four
+combinations -- reset low/high x CS asserted/deasserted -- and the HBPP
+check came back `00` x 16 in every one.  (Bit 0 of a pad is its level,
+`0x20` the peripheral function, `0x200` CFG_DONE.)
+* **The controller really shifts.**  16 bytes take 35-83 us through
+`/dev/hx-touch`, i.e. 2-3.7 MHz of SCLK, and every transfer completes, so
+this is not the dead block the iPad mini's was.
+* **The pads cannot say more.**  `peek scan` of all 224 pads during
+back-to-back 16 KB transfers reports nothing moving except pins 156 and 157
+-- and only when the data is `0xff`.  A peripheral-mode pad's data bit does
+not read back the line it owns, so MISO's silence cannot be told apart from
+a pad that was never muxed this way.
+
+(`peek` takes its word count in decimal only: `peek scan 3fa00000 224`,
+where `e0` parses as 0 and mmap answers `Invalid argument`.)
+
+What is left is what a clock output on the D1881 actually needs: register
+`0x61` bit 4 is the only bit iOS sets and nothing in this tree writes it, so
+whether the digitizer is clocked at all is the open question, and
+`AppleD1881PMU`'s GPIO function in the 12H321 kernelcache is what answers it.
+
+## Charging
+
+The battery gauge (bq27540 on UART5's HDQ line) already works: 50 % and
+-62 mA while the phone runs off a Mac's USB port, so the charger is putting
+nothing into the battery.  The D1881's own charger is a different map from
+the D1946's -- `0x3d` reads `0x99`, not the D1946's `0x02`-style input-limit
+code, and the status registers do not line up either:
+
+    00: d3 02 24 20 00 00 01 00 4b 05 30 49 00 00 88 ff
+    30: 0a 18 0a 10 0f 14 12 06 16 14 0a 0f 0e 99 03 1e
+
+`0x01` holds event bits (`0xd3` with the cable in), and `0x02..0x06` clear
+as they are read -- which is why the driver's boot dump starts at `0x10`.
+`0x0a` reads `0x30` in a block dump and `0x20` when read on its own, so one
+of those bits is a state the single read disturbs.  Nothing in this tree
+writes the charger yet: a plug/unplug trace of `0x00..0x0f` is what says
+which bit is VBUS and which is the charge state, and writing a current limit
+into a charger whose encoding is not known is how a PMU ends up in a state
+iBoot cannot leave.  The trace is running on the board (`/tmp/pmu.log`,
+`0x00..0x0f` and `0x30..0x3f` every 5 s).
+
+## Wi-Fi
+
+The combo is on EHCI/HSIC port 3 and enumerates as `05ac:12a0`, the same
+Broadcom part (BCM4330/2) the iPad 3 runs, so the tree has what the iPads
+have -- except the rail, and the ADT says where it is.
+
+Its `function-*` properties are `OIPG` records: a second word that selects
+the controller, then the pin.  The `0x0f` records are SoC GPIOs, read
+`(port, pin)` -- `07 04` is the digitizer's reset, port 7 pin 4, GPIO 60,
+and `07 13` (19) its CS, GPIO 75, both exactly as this tree has them.  The
+`0x24` records name pins in 0..10 only, which is the D1881's range
+(`pmu_exton` 1, `bb_on` 2, `bb_usb_mux` 3, `battery_swi` 5), so they are
+**PMU** GPIOs.  The wlan's `function-device_reset` is one of those, pin 10:
+**PMU GPIO 10**, register `0x6b`, which the live chip reads as `0x09` --
+the same value the mini's REG_ON pin (`0x64` + 3) holds before Linux raises
+it, bit 1 being the level.  So `wlan_reg_on` is an `apple,pmu-pwrsw` at
+`0x6b` with mask and enable `0x02`, exactly the mini's, and the host PHY
+takes it as `hsic-supply`.  (Reading those two bytes as `port, pin` gives
+SoC GPIO 80 instead; that pin is a peripheral on the live board and driving
+it left the chip off the bus, which is how the mistake showed up.)
+
+The firmware's handshake lines are SoC GPIOs: `device_ready` port 7 pin 3,
+GPIO 59, and `host_ready` port 7 pin 5, GPIO 61 -- either side of the
+digitizer's reset, 60.  They hang off a `wifi@3` child of the EHCI node,
+which is how the USB core hands a port its node (`usb_of_get_device_node`
+matches the child's `reg` against the port) and where brcmfmac finds
+`apple,host-ready-gpios`.  The EHCI node also carries `apple,hsic-ports =
+<0x4>`: bit 2 is port 3, an HSIC port, which needs 20 ms to end a reset
+rather than a wired port's 1 ms.  There is no `function-clock_enable` on
+this wlan node -- the combo has its own crystal -- so no LPO regulator is
+needed.
+
+`ehci` is therefore `okay`, which is also why `wifi` no longer reports
+`No such device`: its `chip_cycle()` unbinds and rebinds the host
+controller (it now finds `36400000.usb`, since the SoC node at `0x6400000`
+is `0x36400000` once the bus ranges are applied), and a board whose tree
+leaves the host controller off says so instead of showing the ENODEV from
+the rebind.
+
+The firmware is the iPad 3's `wifi/4330b2/uno3.trx` with the module's NVRAM
+baked in by `scripts/trx-add-nvram.py`, installed as
+`lib/firmware/brcm/brcmfmac4330.bin` -- the name `patches/tree/0001-cascadia.patch`
+gives chip 4330 in brcmfmac's USB table.  All three module files were baked
+(`build/n94/firmware/brcmfmac4330-{murata,semco,usi}.bin`); the one in the
+image is the **Murata** one, as a provisional pick.  If the combo is a
+Semco or USI part, brcmfmac will say so in `dmesg` (a board type/NVRAM
+mismatch) and the fix is to `cp` the right one over
+`build/n94/keep/lib/firmware/brcm/brcmfmac4330.bin` and rebuild.  The MAC is
+locally administered (`02:94:00:00:00:03`): Apple keeps the real one in the
+device's syscfg, not in the chip.
 
 ## The boot chain
 

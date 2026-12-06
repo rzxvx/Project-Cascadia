@@ -18,6 +18,7 @@
 #   ./cascadia a5 build       dtb + kernel + staging bundle, with the safety checks
 #   ./cascadia a5 firmware    patch iBSS/iBEC out of a stock IPSW
 #   ./cascadia a5 mtcal       this iPad's own touch calibration, from its iOS (optional)
+#   ./cascadia n94 mtprops    the 4S's digitizer firmware, from its iOS (--all: Wi-Fi, BT too)
 #   ./cascadia a5 flash       boot the device over USB (Pi Pico, or --kdfu from iOS)
 #   ./cascadia a5 link        give this host 10.55.0.1 on the device's link (flash does it)
 #   ./cascadia a5 net on|off  share this host's internet with it  (macOS or Linux)
@@ -1234,6 +1235,7 @@ case "${1:-}" in
     firmware) cmd_firmware ;;
     mtcal)  if [ "$BOARD" = k93 ] || [ "$BOARD" = n94 ]; then cmd_firmware  # it fetches the calibration with the rest
             else bash "$ROOT/tools/mtcal.sh"; fi ;;
+    mtprops) shift; bash "$ROOT/tools/n94-mtprops.sh" "$@" ;;
     flash)  shift; bash "$ROOT/tools/flash.sh" "$@" ;;
     link)   bash "$ROOT/tools/host-link.sh" ;;
     image)  ensure_image; say "$IMAGE is current" ;;

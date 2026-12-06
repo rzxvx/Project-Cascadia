@@ -44,8 +44,16 @@ need_tools() {
 # chip's REG_ON and its sleep clock (phy-apple-s5l-usb); binding it again
 # starts the whole bring-up over -- boot ROM, firmware download, the HSIC
 # reset, the firmware enumerating.  The same regulator writes as at boot.
-EHCI=36400000.usb
 EHCI_DRV=/sys/bus/platform/drivers/ehci-platform
+# A platform device is named for its node, which is its reg: the mini's tree
+# puts EHCI at 0x36400000 and the 4S's at 0x6400000.  Take whichever one this
+# board's tree actually has -- guessing cost a session of "No such device".
+ehci_dev() {
+    for d in 36400000.usb 64000000.usb; do
+        [ -e "$EHCI_DRV/$d" ] && { printf '%s' "$d"; return; }
+    done
+    printf '%s' 36400000.usb
+}
 # The iPad 2's chip is behind the SDIO host at 0x30000000: rebinding that
 # runs its power sequence (REG_ON, PMU GPIO 3) and the card's enumeration.
 SDIO_DEV=/sys/bus/platform/devices/30000000.sdio
@@ -59,7 +67,12 @@ chip_cycle() {
         echo 30000000.sdio > "$drv/bind"
         return
     fi
-    [ -e $EHCI_DRV/$EHCI ] && echo $EHCI > $EHCI_DRV/unbind
+    # A board whose tree does not enable the host controller has no such
+    # device, and the bare "echo > bind" fails with a puzzling EINVAL/ENODEV.
+    EHCI=$(ehci_dev)
+    [ -e $EHCI_DRV/$EHCI ] \
+        || die "no host controller under $EHCI_DRV: this board's tree does not enable the Wi-Fi combo (dts: ehci)"
+    echo $EHCI > $EHCI_DRV/unbind
     sleep 1
     echo $EHCI > $EHCI_DRV/bind
 }

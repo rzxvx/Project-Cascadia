@@ -237,6 +237,40 @@ if [ "$BOARD" = k93 ]; then
     else
         msg "K93: touch -- not started (no /dev/hx-touch, K93.mtprops or mtcal.bin)"
     fi
+elif [ "$BOARD" = n94 ]; then
+    # The iPhone 4S's digitizer, "multi-touch,n94" on SPI1, whose rails and
+    # 32 kHz clock are now on the D1881.  Its firmware is Apple's and is not
+    # in this tree: tools/n94-firmware.sh fetches only the boot chain, not
+    # the IPSW's rootfs.  The phone's own iOS install has it (a *.mtprops
+    # under /usr/share/firmware/multitouch/), so putting that file at
+    # /lib/firmware/N94.mtprops is what starts the real boot here -- easy
+    # over ssh while the phone is in iOS, which is where it has to be for a
+    # flash anyway.  Until then -Q still proves the electrical path: the
+    # reset, the boots ATTN and the chip's HBPP status words.
+    if [ -x /sbin/z2-boot ] && [ -c /dev/hx-touch ]; then
+        if [ -s /lib/firmware/N94.mtprops ]; then
+            # Every address and value here is out of iOS's own bootload
+            # trace on this phone (docs/n94-bringup.md): -E 0x10001800,
+            # because this N1 (version 0x6E3101A0) executes from there and
+            # not from the Z2F13's 0x10003400; -Y, the N1 calibration
+            # sequence with this chip's fll-mval at 0x1000300C (0x16E4) and
+            # no clk32-clock-enable write, instead of the Z2 bootloader's;
+            # -c, the panel calibration iOS downloads to it, saved from the
+            # live system by tools/mtdump (build/n94/keep/lib/firmware,
+            # not the repo -- the ADT's own blob is all zeros).  -b 9f0b0b02
+            # is the bf report iOS sends from userspace to start the scan.
+            # /tmp/z2boot.log says what the chip answered.
+            setsid /sbin/z2-boot -Y -E 0x10001800 -b 9f0b0b02 \
+                -c /lib/firmware/N94.cal.bin \
+                /lib/firmware/N94.mtprops >/tmp/z2boot.log 2>&1 </dev/null &
+            msg "N94: touch -- z2-boot started (N1, /tmp/z2boot.log)"
+        else
+            setsid /sbin/z2-boot -Q >/tmp/z2probe.log 2>&1 </dev/null &
+            msg "N94: touch -- probe only (-Q, /tmp/z2probe.log): no /lib/firmware/N94.mtprops yet"
+        fi
+    else
+        msg "N94: touch -- no /dev/hx-touch: spi1/touch did not bind (dmesg)"
+    fi
 elif [ -x /sbin/z2-boot ] && [ -s /lib/firmware/mtcal.bin ] && [ -s /lib/firmware/P105.mtprops ]; then
     setsid /sbin/z2-boot -c /lib/firmware/mtcal.bin >/tmp/z2boot.log 2>&1 </dev/null &
     msg "P105: touch -- z2-boot started (/tmp/z2boot.log)"

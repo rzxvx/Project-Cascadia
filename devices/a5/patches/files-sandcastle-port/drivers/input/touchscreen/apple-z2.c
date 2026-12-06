@@ -39,6 +39,7 @@ struct hxt_metrics {
 #define HXT_IOC_WAIT_IRQ        _IOW(HXT_IOC_MAGIC, 5, __u32)
 #define HXT_IOC_METRICS         _IOW(HXT_IOC_MAGIC, 6, struct hxt_metrics)
 #define HXT_IOC_SET_DL          _IOW(HXT_IOC_MAGIC, 7, __u32)
+#define HXT_IOC_RESET_RELEASE   _IO(HXT_IOC_MAGIC, 8)
 
 #define MAX_DATA_CHUNK          16384
 
@@ -506,13 +507,24 @@ static long hx_touch_misc_dev_ioctl(struct file *filp, unsigned int cmd, unsigne
         gpiod_direction_output(hxt->gpiod_dl, !!arg);
         return 0;
     case HXT_IOC_RESET:
+        /* Assert reset and leave it asserted.  The release is a separate
+         * ioctl because iOS does not release it here: AppleMultitouchSPI
+         * asserts reset, sends REQ_WAKEUP, runs one dummy transfer -- all
+         * with the chip still held in reset -- and only then deasserts
+         * (trace on an N94AP, 2026-12-06; docs/n94-bringup.md). */
         mutex_lock(&hxt->mutex);
         hxt->ready = 0;
         gpiod_direction_output(hxt->gpiod_cs, 1);
         usleep_range(1000, 1500);
         gpiod_direction_output(hxt->gpiod_reset, 0);
         usleep_range(2000, 2500);
-        gpiod_direction_output(hxt->gpiod_reset, 1);
+        mutex_unlock(&hxt->mutex);
+        return 0;
+    case HXT_IOC_RESET_RELEASE:
+        /* The 4S personality's "reset-deassert-high-z": the line is let go
+         * as an input, not driven high. */
+        mutex_lock(&hxt->mutex);
+        gpiod_direction_input(hxt->gpiod_reset);
         mutex_unlock(&hxt->mutex);
         return 0;
     case HXT_IOC_READY:
