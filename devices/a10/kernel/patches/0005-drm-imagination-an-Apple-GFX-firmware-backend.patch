@@ -1,0 +1,474 @@
+From: Project Cascadia <cascadia@invalid>
+Subject: [PATCH] drm/imagination: an Apple GFX firmware backend (T8010)
+
+The hooks for pvr_apple.c / pvr_apple_test.c (new files, from
+Cascadia's kernel/overlay): the compatible, probe / remove and runtime
+PM handed to the backend, the MMU flush (the contexts' MMU
+generations), the VM root table the backend mirrors, no
+firmware memory-context object for user VMs (the fence page instead),
+the firmware started on the first open, the job / context / free-list /
+HWRT ioctls handed to the backend (contexts, free lists, HWRT datasets,
+job submission), no Imagination debugfs, the page at GPU VA 0,
+the Kconfig option.
+---
+--- a/drivers/gpu/drm/imagination/Kconfig
++++ b/drivers/gpu/drm/imagination/Kconfig
+@@ -19,6 +19,18 @@
+ 
+ 	  If "M" is selected, the module will be called powervr.
+ 
++config DRM_POWERVR_APPLE
++	bool "Apple A10 (T8010) GPU with Apple's GFX firmware"
++	depends on DRM_POWERVR
++	depends on ARCH_APPLE || COMPILE_TEST
++	depends on APPLE_RTKIT
++	help
++	  The A10's GPU is a PowerVR Rogue core run by Apple's own GFX
++	  firmware (RTKit on the gfx-kf coprocessor) instead of Imagination's.
++	  This backend boots that firmware and talks to it. For now it offers
++	  self-tests in debugfs (pvr-apple/selftest); the powervr UAPI comes
++	  next.
++
+ config DRM_POWERVR_KUNIT_TEST
+ 	tristate "KUnit tests for the drm powervr driver" if !KUNIT_ALL_TESTS
+ 	depends on DRM_POWERVR && KUNIT
+--- a/drivers/gpu/drm/imagination/Makefile
++++ b/drivers/gpu/drm/imagination/Makefile
+@@ -29,6 +29,12 @@
+ 	pvr_vm.o \
+ 	pvr_vm_mips.o
+ 
++powervr-$(CONFIG_DRM_POWERVR_APPLE) += \
++	pvr_apple.o \
++	pvr_apple_job.o \
++	pvr_apple_uapi.o \
++	pvr_apple_test.o
++
+ powervr-$(CONFIG_DEBUG_FS) += \
+ 	pvr_debugfs.o
+ 
+--- a/drivers/gpu/drm/imagination/pvr_debugfs.c
++++ b/drivers/gpu/drm/imagination/pvr_debugfs.c
+@@ -27,6 +27,10 @@
+ 	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
+ 	struct dentry *root = minor->debugfs_root;
+ 
++	/* Apple backend: no Imagination firmware to trace (its own: pvr-apple/) */
++	if (pvr_dev->apple)
++		return;
++
+ 	for (size_t i = 0; i < ARRAY_SIZE(pvr_debugfs_entries); ++i) {
+ 		const struct pvr_debugfs_entry *entry = &pvr_debugfs_entries[i];
+ 		struct dentry *dir;
+--- a/drivers/gpu/drm/imagination/pvr_device.h
++++ b/drivers/gpu/drm/imagination/pvr_device.h
+@@ -114,6 +114,12 @@
+ 	/** @device_data: Pointer to platform-specific data. */
+ 	const struct pvr_device_data *device_data;
+ 
++	/**
++	 * @apple: Apple's GFX firmware backend (T8010), NULL on Imagination
++	 * firmware. See pvr_apple.h.
++	 */
++	struct pvr_apple *apple;
++
+ 	/** @regs_resource: Resource representing device control registers. */
+ 	struct resource *regs_resource;
+ 
+@@ -387,6 +393,9 @@
+ 	 * This array is used to allocate handles returned to userspace.
+ 	 */
+ 	struct xarray vm_ctx_handles;
++
++	/** @apple_ctx_handles: Apple backend: this file's contexts (pvr_apple_uapi.c). */
++	struct xarray apple_ctx_handles;
+ 
+ 	/** @contexts: PVR context list. */
+ 	struct list_head contexts;
+--- a/drivers/gpu/drm/imagination/pvr_drv.c
++++ b/drivers/gpu/drm/imagination/pvr_drv.c
+@@ -4,6 +4,7 @@
+ #include "pvr_context.h"
+ #include "pvr_debugfs.h"
+ #include "pvr_device.h"
++#include "pvr_apple.h"
+ #include "pvr_drv.h"
+ #include "pvr_free_list.h"
+ #include "pvr_gem.h"
+@@ -687,6 +688,11 @@
+ 	int idx;
+ 	int ret;
+ 
++	/* Apple backend: its own contexts (pvr_apple_uapi.c) */
++	if (to_pvr_device(drm_dev)->apple)
++		return pvr_apple_ioctl_create_context(to_pvr_device(drm_dev), file->driver_priv,
++						      raw_args);
++
+ 	if (!drm_dev_enter(drm_dev, &idx))
+ 		return -EIO;
+ 
+@@ -720,6 +726,9 @@
+ 	if (args->_padding_4)
+ 		return -EINVAL;
+ 
++	if (to_pvr_device(drm_dev)->apple)
++		return pvr_apple_ioctl_destroy_context(pvr_file, args->handle);
++
+ 	return pvr_context_destroy(pvr_file, args->handle);
+ }
+ 
+@@ -746,6 +755,11 @@
+ 	int idx;
+ 	int err;
+ 
++	/* Apple backend: free lists of its own (pvr_apple_uapi.c) */
++	if (to_pvr_device(drm_dev)->apple)
++		return pvr_apple_ioctl_create_free_list(to_pvr_device(drm_dev), file->driver_priv,
++							raw_args);
++
+ 	if (!drm_dev_enter(drm_dev, &idx))
+ 		return -EIO;
+ 
+@@ -798,6 +812,9 @@
+ 	struct pvr_file *pvr_file = to_pvr_file(file);
+ 	struct pvr_free_list *free_list;
+ 
++	if (to_pvr_device(drm_dev)->apple)
++		return pvr_apple_ioctl_destroy_free_list(file->driver_priv, args->handle);
++
+ 	if (args->_padding_4)
+ 		return -EINVAL;
+ 
+@@ -832,6 +849,11 @@
+ 	int idx;
+ 	int err;
+ 
++	/* Apple backend: HWRT datasets of its own (pvr_apple_uapi.c) */
++	if (to_pvr_device(drm_dev)->apple)
++		return pvr_apple_ioctl_create_hwrt_dataset(to_pvr_device(drm_dev), file->driver_priv,
++							   raw_args);
++
+ 	if (!drm_dev_enter(drm_dev, &idx))
+ 		return -EIO;
+ 
+@@ -883,6 +905,9 @@
+ 	struct drm_pvr_ioctl_destroy_hwrt_dataset_args *args = raw_args;
+ 	struct pvr_file *pvr_file = to_pvr_file(file);
+ 	struct pvr_hwrt_dataset *hwrt;
++
++	if (to_pvr_device(drm_dev)->apple)
++		return pvr_apple_ioctl_destroy_hwrt_dataset(file->driver_priv, args->handle);
+ 
+ 	if (args->_padding_4)
+ 		return -EINVAL;
+@@ -1025,6 +1050,11 @@
+ 	int idx;
+ 	int err;
+ 
++	/* Apple backend: the fence page at the general heap's end is the kernel's */
++	if (to_pvr_device(drm_dev)->apple &&
++	    pvr_apple_va_reserved(args->device_addr, args->size))
++		return -EINVAL;
++
+ 	if (!drm_dev_enter(drm_dev, &idx))
+ 		return -EIO;
+ 
+@@ -1113,6 +1143,11 @@
+ 	struct pvr_vm_context *vm_ctx;
+ 	int err;
+ 
++	/* Apple backend: the fence page at the general heap's end is the kernel's */
++	if (to_pvr_device(drm_dev)->apple &&
++	    pvr_apple_va_reserved(args->device_addr, args->size))
++		return -EINVAL;
++
+ 	/* Initial validation of args. */
+ 	if (args->_padding_4)
+ 		return -EINVAL;
+@@ -1151,6 +1186,10 @@
+ 	int idx;
+ 	int err;
+ 
++	/* Apple backend: jobs on Apple's firmware (pvr_apple_uapi.c) */
++	if (pvr_dev->apple)
++		return pvr_apple_ioctl_submit_jobs(pvr_dev, file, args);
++
+ 	trace_pvr_job_submit_ioctl(pvr_dev, args->jobs.count);
+ 
+ 	if (!drm_dev_enter(drm_dev, &idx))
+@@ -1314,7 +1353,15 @@
+ {
+ 	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
+ 	struct pvr_file *pvr_file;
++
++	/* Apple backend: the firmware comes up with the first open */
++	if (pvr_dev->apple) {
++		int err = pvr_apple_start(pvr_dev->apple);
+ 
++		if (err)
++			return err;
++	}
++
+ 	pvr_file = kzalloc_obj(*pvr_file);
+ 	if (!pvr_file)
+ 		return -ENOMEM;
+@@ -1337,6 +1384,7 @@
+ 	xa_init_flags(&pvr_file->free_list_handles, XA_FLAGS_ALLOC1);
+ 	xa_init_flags(&pvr_file->hwrt_handles, XA_FLAGS_ALLOC1);
+ 	xa_init_flags(&pvr_file->vm_ctx_handles, XA_FLAGS_ALLOC1);
++	xa_init_flags(&pvr_file->apple_ctx_handles, XA_FLAGS_ALLOC1);
+ 
+ 	/*
+ 	 * Store reference to powervr-specific file private data in DRM file
+@@ -1363,6 +1411,10 @@
+ {
+ 	struct pvr_file *pvr_file = to_pvr_file(file);
+ 
++	/* Apple backend: its contexts first (their jobs keep their VMs) */
++	if (to_pvr_device(drm_dev)->apple)
++		pvr_apple_file_close(pvr_file);
++
+ 	/* Kill remaining contexts. */
+ 	pvr_destroy_contexts_for_file(pvr_file);
+ 
+@@ -1415,6 +1467,10 @@
+ 
+ 	platform_set_drvdata(plat_dev, drm_dev);
+ 
++	/* Apple's firmware: a backend of its own (pvr_apple.c) */
++	if (pvr_apple_match(&plat_dev->dev))
++		return pvr_apple_probe(pvr_dev);
++
+ 	err = pvr_power_domains_init(pvr_dev);
+ 	if (err)
+ 		return err;
+@@ -1468,6 +1524,11 @@
+ 	struct drm_device *drm_dev = platform_get_drvdata(plat_dev);
+ 	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
+ 
++	if (pvr_dev->apple) {
++		pvr_apple_remove(pvr_dev);
++		return;
++	}
++
+ 	WARN_ON(!xa_empty(&pvr_dev->job_ids));
+ 	WARN_ON(!xa_empty(&pvr_dev->free_list_ids));
+ 
+@@ -1492,7 +1553,13 @@
+ };
+ 
+ static const struct of_device_id dt_match[] = {
++#if IS_ENABLED(CONFIG_DRM_POWERVR_APPLE)
+ 	{
++		/* no power sequence ops: pvr_apple.c powers the GPU itself */
++		.compatible = "apple,t8010-gpu",
++	},
++#endif
++	{
+ 		.compatible = "thead,th1520-gpu",
+ 		.data = &pvr_device_data_pwrseq,
+ 	},
+--- a/drivers/gpu/drm/imagination/pvr_mmu.c
++++ b/drivers/gpu/drm/imagination/pvr_mmu.c
+@@ -5,6 +5,7 @@
+ 
+ #include "pvr_ccb.h"
+ #include "pvr_device.h"
++#include "pvr_apple.h"
+ #include "pvr_fw.h"
+ #include "pvr_gem.h"
+ #include "pvr_power.h"
+@@ -129,6 +130,12 @@
+ 	int err = 0;
+ 	u32 slot;
+ 	int idx;
++
++	/* Apple's firmware: the backend moves the contexts' MMU generations */
++	if (pvr_dev->apple) {
++		atomic_xchg(&pvr_dev->mmu_flush_cache_flags, 0);
++		return pvr_apple_mmu_flush(pvr_dev->apple);
++	}
+ 
+ 	if (!drm_dev_enter(from_pvr_device(pvr_dev), &idx))
+ 		return -EIO;
+@@ -1864,6 +1871,16 @@
+ }
+ 
+ /**
++ * pvr_mmu_get_root_table_ptr() - Get the CPU mapping of the root of the page
++ * table structure behind a VM context (the Apple backend mirrors it).
++ * @ctx: Target MMU context.
++ */
++void *pvr_mmu_get_root_table_ptr(struct pvr_mmu_context *ctx)
++{
++	return ctx->page_table_l2.backing_page.host_ptr;
++}
++
++/**
+  * pvr_page_table_l1_alloc() - Allocate a l1 page_table object.
+  * @ctx: MMU context of owning VM context.
+  *
+--- a/drivers/gpu/drm/imagination/pvr_mmu.h
++++ b/drivers/gpu/drm/imagination/pvr_mmu.h
+@@ -95,6 +95,7 @@
+ void pvr_mmu_context_destroy(struct pvr_mmu_context *ctx);
+ 
+ dma_addr_t pvr_mmu_get_root_table_dma_addr(struct pvr_mmu_context *ctx);
++void *pvr_mmu_get_root_table_ptr(struct pvr_mmu_context *ctx);
+ 
+ void pvr_mmu_op_context_destroy(struct pvr_mmu_op_context *op_ctx);
+ struct pvr_mmu_op_context *
+--- a/drivers/gpu/drm/imagination/pvr_power.c
++++ b/drivers/gpu/drm/imagination/pvr_power.c
+@@ -374,6 +374,9 @@
+ 	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
+ 	int err = 0;
+ 	int idx;
++
++	if (pvr_dev->apple)
++		return 0;
+ 
+ 	if (!drm_dev_enter(drm_dev, &idx))
+ 		return -EIO;
+@@ -401,6 +404,9 @@
+ 	int idx;
+ 	int err;
+ 
++	if (pvr_dev->apple)
++		return 0;
++
+ 	if (!drm_dev_enter(drm_dev, &idx))
+ 		return -EIO;
+ 
+@@ -433,6 +439,9 @@
+ 	struct platform_device *plat_dev = to_platform_device(dev);
+ 	struct drm_device *drm_dev = platform_get_drvdata(plat_dev);
+ 	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
++
++	if (pvr_dev->apple)
++		return 0;
+ 
+ 	return pvr_power_is_idle(pvr_dev) ? 0 : -EBUSY;
+ }
+--- a/drivers/gpu/drm/imagination/pvr_vm.c
++++ b/drivers/gpu/drm/imagination/pvr_vm.c
+@@ -3,6 +3,8 @@
+ 
+ #include "pvr_vm.h"
+ 
++#include "pvr_apple.h"
++
+ #include "pvr_device.h"
+ #include "pvr_drv.h"
+ #include "pvr_gem.h"
+@@ -91,6 +93,26 @@
+ }
+ 
+ /**
++ * pvr_vm_get_page_table_root_ptr() - Get the CPU mapping of the root of the
++ * page table structure behind a VM context.
++ * @vm_ctx: Target VM context.
++ */
++void *pvr_vm_get_page_table_root_ptr(struct pvr_vm_context *vm_ctx)
++{
++	return pvr_mmu_get_root_table_ptr(vm_ctx->mmu_ctx);
++}
++
++/**
++ * pvr_vm_get_mmu_context() - The MMU context behind a VM context (the Apple
++ * backend maps the display into it directly).
++ * @vm_ctx: Target VM context.
++ */
++struct pvr_mmu_context *pvr_vm_get_mmu_context(struct pvr_vm_context *vm_ctx)
++{
++	return vm_ctx->mmu_ctx;
++}
++
++/**
+  * pvr_vm_get_dma_resv() - Expose the dma_resv owned by the VM context.
+  * @vm_ctx: Target VM context.
+  *
+@@ -576,7 +598,8 @@
+ 	if (err)
+ 		goto err_free;
+ 
+-	if (is_userspace_context) {
++	/* Apple's firmware has no memory-context object: pvr_apple.c maps contexts */
++	if (is_userspace_context && !pvr_dev->apple) {
+ 		err = pvr_fw_object_create(pvr_dev, sizeof(struct rogue_fwif_fwmemcontext),
+ 					   PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
+ 					   fw_mem_context_init, vm_ctx, &vm_ctx->fw_mem_ctx_obj);
+@@ -593,6 +616,15 @@
+ 
+ 	mutex_init(&vm_ctx->lock);
+ 	kref_init(&vm_ctx->ref_count);
++
++	/* Apple backend: every VM maps the page the firmware's flush writes to */
++	if (is_userspace_context && pvr_dev->apple) {
++		err = pvr_apple_vm_map_fence(pvr_dev->apple, vm_ctx);
++		if (err) {
++			pvr_vm_context_put(vm_ctx);
++			return ERR_PTR(err);
++		}
++	}
+ 
+ 	return vm_ctx;
+ 
+@@ -621,6 +653,9 @@
+ 	if (vm_ctx->fw_mem_ctx_obj)
+ 		pvr_fw_object_destroy(vm_ctx->fw_mem_ctx_obj);
+ 
++	if (vm_ctx->pvr_dev->apple)
++		pvr_apple_vm_release(vm_ctx->pvr_dev->apple, vm_ctx);
++
+ 	pvr_vm_unmap_all(vm_ctx);
+ 
+ 	pvr_mmu_context_destroy(vm_ctx->mmu_ctx);
+@@ -1057,6 +1092,10 @@
+ 		if (i == DRM_PVR_HEAP_RGNHDR && !PVR_HAS_QUIRK(pvr_dev, 63142))
+ 			heap.size = 0;
+ 
++		/* Apple backend: the general heap's last page is the fence page */
++		if (i == DRM_PVR_HEAP_GENERAL && pvr_dev->apple)
++			heap.size -= PVR_APPLE_HEAP_TAIL;
++
+ 		err = PVR_UOBJ_SET(dest, query.heaps.stride, heap);
+ 		if (err < 0)
+ 			return err;
+@@ -1110,6 +1149,15 @@
+ 	if (check_add_overflow(start, size - 1, &end))
+ 		return NULL;
+ 
++	/* Apple backend: its page at GPU VA 0 (pvr_apple.h), mapped by the kernel only */
++	if (pvr_dev->apple && end < PVR_APPLE_VA0_SIZE) {
++		static const struct drm_pvr_heap apple_va0 = {
++			.size = PVR_APPLE_VA0_SIZE, .page_size_log2 = PVR_DEVICE_PAGE_SHIFT,
++		};
++
++		return &apple_va0;
++	}
++
+ 	/*
+ 	 * There are no guarantees about the order of address ranges in
+ 	 * &pvr_heaps, so iterate over the entire array for a heap whose
+--- a/drivers/gpu/drm/imagination/pvr_vm.h
++++ b/drivers/gpu/drm/imagination/pvr_vm.h
+@@ -20,6 +20,9 @@
+ /* Forward declaration from "pvr_vm.c" */
+ struct pvr_vm_context;
+ 
++/* Forward declaration from "pvr_mmu.h" */
++struct pvr_mmu_context;
++
+ /* Forward declaration from <uapi/drm/pvr_drm.h> */
+ struct drm_pvr_ioctl_get_heap_info_args;
+ 
+@@ -45,6 +48,8 @@
+ void pvr_vm_unmap_all(struct pvr_vm_context *vm_ctx);
+ 
+ dma_addr_t pvr_vm_get_page_table_root_addr(struct pvr_vm_context *vm_ctx);
++void *pvr_vm_get_page_table_root_ptr(struct pvr_vm_context *vm_ctx);
++struct pvr_mmu_context *pvr_vm_get_mmu_context(struct pvr_vm_context *vm_ctx);
+ struct dma_resv *pvr_vm_get_dma_resv(struct pvr_vm_context *vm_ctx);
+ 
+ int pvr_static_data_areas_get(const struct pvr_device *pvr_dev,

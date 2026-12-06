@@ -1,0 +1,94 @@
+#!/bin/sh
+# The Lightning port: the gadget (console and network over the cable, the
+# default) or the host (a USB-serial adapter, a keyboard, a disk).
+#
+#   usb-host on       the port becomes the host
+#   usb-host off      back to the gadget (usb0 10.55.0.2, ttyGS0)
+#   usb-host status   which role, what is on the port, whether VBUS is up
+#
+# The host is not dwc2 (the gadget's controller cannot be one here) but EHCI
+# port 1, with OHCI0 for full- and low-speed devices: `on` unbinds dwc2 and
+# hands the OTG PHY over through the PHY driver's otg_role (usb-complex
+# USB_CTL bit 0, as iOS does for a host cable).  The cable's console and
+# network are gone until `off` -- use Wi-Fi or the glass.
+#
+# Power: the iPad puts no 5 V on the port.  Use a plain Lightning-USB-A cable
+# (an OTG adapter needs a Tristar driver Linux does not have) and put 5 V on
+# its VBUS from outside: that powers the device and charges the iPad.
+#
+# A boot that should start as the host: touch /etc/usb-host/auto (stage 2
+# runs `usb-host on`).  docs/research/p105-usb-host.md.
+DRV=/sys/bus/platform/drivers/dwc2
+DEV=36100000.usb
+
+die() { echo "usb-host: $*" >&2; exit 1; }
+
+phy_role() {
+    for r in /sys/bus/platform/devices/*.phy/otg_role; do
+        [ -e "$r" ] && { echo "$r"; return 0; }
+    done
+    return 1
+}
+
+role() { cat "$(phy_role)" 2>/dev/null || echo device; }
+
+# The ACM console's getty holds /dev/ttyGS0, and dwc2 cannot unbind until it
+# lets go (gserial_free_port waits).  Its respawn loop waits a second between
+# tries, which is time enough for the unbind.
+release_ttygs0() {
+    for p in /proc/[0-9]*; do
+        ls -l "$p/fd" 2>/dev/null | grep -q '/dev/ttyGS0' && kill "${p#/proc/}" 2>/dev/null
+    done
+}
+
+acm_console() {
+    # stage 2's respawn loop gives up after 500 tries: start it again if so
+    for p in /proc/[0-9]*; do
+        tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -q '/run/rescue/acm' && return 0
+    done
+    [ -x /run/rescue/busybox ] && [ -f /run/rescue/acm ] &&
+        PATH=/run/rescue/bin setsid /run/rescue/busybox sh /run/rescue/acm </dev/null >/dev/null 2>&1 &
+}
+
+status() {
+    echo "role: $(role)"
+    for s in /sys/bus/usb/devices/*; do
+        [ -f "$s/idVendor" ] || continue
+        case "$(basename "$s")" in usb*) continue ;; esac
+        # the Wi-Fi chip sits on EHCI port 3; the Lightning port is port 1
+        case "$(basename "$s")" in *-1|*-1.*) ;; *) continue ;; esac
+        p=$(cat "$s/product" 2>/dev/null)
+        echo "  $(basename "$s"): $(cat "$s/idVendor"):$(cat "$s/idProduct") $p ($(cat "$s/speed") Mb/s)"
+    done
+    ls /dev/ttyUSB* /dev/ttyACM* /dev/sd? 2>/dev/null | sed 's/^/  /'
+    v=$(i2cget -f -y 0 0x3c 0x0a 2>/dev/null)
+    [ -n "$v" ] && echo "VBUS at the PMU: $([ $((v & 0x40)) -ne 0 ] && echo yes || echo no)"
+    b=/sys/class/power_supply/battery
+    [ -r "$b/current_now" ] && echo "battery: $(cat "$b/capacity" 2>/dev/null)% $(( $(cat "$b/current_now") / 1000 )) mA"
+}
+
+R=$(phy_role) || die "this kernel's PHY driver has no otg_role (built before host mode)"
+
+case "${1:-status}" in
+    on)
+        if [ "$(role)" != host ]; then
+            if [ -e "$DRV/$DEV" ]; then
+                release_ttygs0
+                echo "$DEV" > "$DRV/unbind" || die "could not unbind the gadget"
+            fi
+            echo host > "$R" || die "could not hand the PHY to the host"
+        fi
+        sleep 3
+        status ;;
+    off)
+        echo device > "$R" || die "could not give the PHY back to the gadget"
+        [ -e "$DRV/$DEV" ] || echo "$DEV" > "$DRV/bind" || die "could not bind the gadget"
+        i=0
+        while [ ! -d /sys/class/net/usb0 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+        ip link set usb0 up 2>/dev/null
+        ip addr add 10.55.0.2/24 dev usb0 2>/dev/null
+        acm_console
+        echo "role: gadget (usb0 $(ip -o -4 addr show usb0 2>/dev/null | awk '{print $4}'))" ;;
+    status) status ;;
+    *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac
