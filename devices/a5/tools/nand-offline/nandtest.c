@@ -373,7 +373,7 @@ static u32 tree_flatten(const u8 *img, u32 *vba, u32 *span)
 {
 	u32 n = 0, t, r;
 
-	for (t = 0; t < SFTL_TREE_LBAS; t++) {
+	for (t = 0; t < SFTL_TREE_PAD; t++) {
 		const u8 *p = img + t * SFTL_LBA_SIZE;
 
 		if (sftl_get32(p + 4) != 0xfffffff0u)
@@ -429,7 +429,9 @@ static void golden_context(struct sftl *fs)
 	u32 sb = fs->ctx_sb;
 	u8 *ours = malloc(SFTL_CTX_MAX_PAGES * (SFTL_PAGE_SIZE + SFTL_META_PAGE));
 	u8 *ours_meta = ours + SFTL_CTX_MAX_PAGES * SFTL_PAGE_SIZE;
-	u8 *media = malloc(SFTL_CTX_PAGES * SFTL_PAGE_SIZE);
+	/* the length Linux writes: the fixed part and the padded tree */
+	const u32 want = SFTL_CTX_TREE_VBA + SFTL_TREE_PAD, pages = want / SFTL_LBAS_PER_PAGE;
+	u8 *media = malloc(pages * SFTL_PAGE_SIZE);
 	u32 nlbas = 0;
 	u8 meta[SFTL_META_PAGE];
 	u32 i, used_runs = 0, used_lbas = 0;
@@ -438,14 +440,14 @@ static void golden_context(struct sftl *fs)
 	int bad_meta = 0, bad_base = 0, bad_sbarr = 0, bad_useq = 0, bad_reads = 0, bad_tree = 0;
 
 	assert(!sftl_ctx_build(fs, sb, fs->ctx_weave, ours, ours_meta, &nlbas));
-	CHECK(nlbas == SFTL_CTX_LBAS, "context of a %u-LBA tree is %u LBAs (want %u)",
-	      fs->tree_used, nlbas, SFTL_CTX_LBAS);
+	CHECK(nlbas == want, "context of a %u-LBA tree is %u LBAs (want %u)",
+	      fs->tree_used, nlbas, want);
 	{
 		static u8 tree_tmp[SFTL_TREE_MAX_LBAS * SFTL_LBA_SIZE];
 
 		sftl_tree_serialize(fs, tree_tmp, SFTL_TREE_MAX_LBAS, &used_runs, &used_lbas);
 	}
-	for (i = 0; i < SFTL_CTX_PAGES; i++) {
+	for (i = 0; i < pages; i++) {
 		u8 st;
 		u32 bank = fs->shape[sb].bank[i % 4];
 
@@ -483,7 +485,7 @@ static void golden_context(struct sftl *fs)
 			     4 * SFTL_NUM_SB);
 	bad_tree = compare_trees(media + SFTL_CTX_TREE_VBA * SFTL_LBA_SIZE,
 				 ours + SFTL_CTX_TREE_VBA * SFTL_LBA_SIZE);
-	CHECK(!bad_meta, "golden context metadata identical (%u pages)", SFTL_CTX_PAGES);
+	CHECK(!bad_meta, "golden context metadata identical (%u pages)", pages);
 	CHECK(!bad_base, "golden context base section identical");
 	CHECK(!bad_sbarr, "golden SB array identical");
 	CHECK(!bad_useq, "golden user sequences identical");
@@ -784,6 +786,9 @@ static void vfl_count_tests(struct device *d)
 
 	printf("== superblock count from the VFL header\n");
 	assert(!sftl_geo_select(1064, 256, 128));
+	CHECK(SFTL_TREE_LBAS == 16 && SFTL_TREE_PAD == 32 && sftl_ctx_tree_lbas(7) == 32 &&
+	      sftl_ctx_tree_lbas(33) == 48,
+	      "040472P_HYNIX_B_: the reader takes a 16-LBA tree, the writer pads to 32");
 	CHECK(!sftl_geo_set_num_sb(1047) && SFTL_CTX_TREE_VBA == 24 &&
 	      sftl_geo.sec_lbas[2] == 4 && sftl_geo.sec_lbas[3] == 8,
 	      "1047 SBs: fixed context of 24 LBAs (%u)", SFTL_CTX_TREE_VBA);
@@ -1289,6 +1294,134 @@ static void writer_tests(struct device *d, const char *dir)
 	d->writes_enabled = false;
 }
 
+/*
+ * A context with a 16-LBA tree, as iOS writes on a freshly restored disk
+ * (#59), on an overlay of this dump: the writer's padding is forced to 16 for
+ * one commit, and the reader has to take that context back with the same map.
+ * A dump whose tree needs more than 16 LBAs gets the top of its LBA space
+ * unmapped in memory first (valid counts kept in step), so the test runs on
+ * any dump.  Then the same context with its tree cut short, which the reader
+ * must refuse (when this package pads past 16) in favour of an older one.
+ */
+static void short_context_tests(const char *dir)
+{
+	struct device *d = malloc(sizeof(*d));
+	struct sftl *fs = calloc(1, sizeof(*fs));
+	static u8 tree[SFTL_TREE_MAX_LBAS * SFTL_LBA_SIZE];
+	u32 used = 0, runs = 0, cut, i, ctx_sb, unmapped = 0, *snapshot;
+	u64 ctx_w;
+	int ret;
+
+	printf("== short context (16-LBA tree) through the reader\n");
+	assert(!dev_open(d, dir));
+	assert(!sftl_init(fs, &dev_ops, d));
+	assert(!sftl_mount(fs));
+	for (i = 0; i < SFTL_BANKS; i++)
+		d->usage[i] = fs->usage[i];
+	d->writes_enabled = true;
+	ret = sftl_writer_start(fs, 1);
+	CHECK(!ret, "writer start (%d)", ret);
+	if (ret)
+		goto out;
+
+	/* Fit the tree in 16 LBAs; the 16 hidden LBAs at the top stay. */
+	cut = fs->total_lbas - 16;
+	for (;;) {
+		u32 step = fs->total_lbas / 16;
+
+		assert(!sftl_tree_serialize(fs, tree, SFTL_TREE_MAX_LBAS, &runs, &used));
+		if (used <= 12 || !cut)
+			break;
+		cut = cut > step ? cut - step : 0;
+		for (i = cut; i < fs->total_lbas - 16; i++) {
+			u32 v = sftl_map_get(&fs->map, i);
+
+			if (v == SFTL_UNMAPPED)
+				continue;
+			fs->rec[sftl_sb_of(v)].valid--;
+			sftl_map_set(&fs->map, i, SFTL_UNMAPPED);
+			unmapped++;
+		}
+	}
+	printf("  tree: %u runs in %u LBAs (%u LBAs unmapped in memory to fit)\n", runs, used,
+	       unmapped);
+	CHECK(used <= 16, "the tree fits a 16-LBA section (%u)", used);
+	if (used > 16)
+		goto out;
+
+	{
+		u32 pad = sftl_geo.tree_pad;
+
+		sftl_geo.tree_pad = 16;
+		ret = sftl_checkpoint(fs);
+		sftl_geo.tree_pad = pad;
+	}
+	CHECK(!ret && fs->ctx_lbas == SFTL_CTX_TREE_VBA + 16,
+	      "commit with the padding at 16: a context of %u LBAs (%d)", fs->ctx_lbas, ret);
+	if (ret)
+		goto out;
+	ctx_sb = fs->ctx_sb;
+	ctx_w = fs->ctx_weave;
+	snapshot = malloc(fs->total_lbas * sizeof(u32));
+	for (i = 0; i < fs->total_lbas; i++)
+		snapshot[i] = sftl_map_get(&fs->map, i);
+
+	{
+		struct sftl *fs2 = calloc(1, sizeof(*fs2));
+		unsigned int diffs = 0;
+
+		assert(!sftl_init(fs2, &dev_ops, d));
+		ret = sftl_mount(fs2);
+		CHECK(!ret, "remount (%d)", ret);
+		if (!ret) {
+			CHECK(fs2->ctx_sb == ctx_sb && fs2->ctx_weave == ctx_w &&
+			      fs2->ctx_lbas == SFTL_CTX_TREE_VBA + 16,
+			      "the reader takes the short context: sb %u weave %llu, %u LBAs",
+			      fs2->ctx_sb, (unsigned long long)fs2->ctx_weave, fs2->ctx_lbas);
+			for (i = 0; i < fs->total_lbas; i++)
+				if (sftl_map_get(&fs2->map, i) != snapshot[i])
+					diffs++;
+			CHECK(!diffs, "map after remount equals the one written (%u differ)", diffs);
+		}
+		sftl_exit(fs2);
+		free(fs2);
+	}
+
+	/*
+	 * Cut the tree short: its last LBA made empty in the overlay, metadata
+	 * kept.  The section still reads, but no longer maps every LBA.
+	 */
+	if (SFTL_TREE_PAD > 16) {
+		u32 bank, page, slot;
+		u8 data[SFTL_PAGE_SIZE], meta[SFTL_META_PAGE], *raw;
+		struct sftl *fs3 = calloc(1, sizeof(*fs3));
+
+		assert(sftl_locate(fs, sftl_vba(ctx_sb, SFTL_CTX_TREE_VBA + used - 1), &bank, &page,
+				   &slot));
+		raw = d->ov[bank][ctx_sb]->pages[page];
+		assert(raw);
+		raw_to_data_meta(raw, data, meta);
+		memset(data + slot * SFTL_LBA_SIZE, 0xff, 8);
+		data_meta_to_raw(data, meta, raw);
+		assert(!sftl_init(fs3, &dev_ops, d));
+		ret = sftl_mount(fs3);
+		CHECK(!ret && fs3->ctx_sb != ctx_sb,
+		      "a short tree that stops before the last LBA is refused: context sb %u, not %u (%d)",
+		      fs3->ctx_sb, ctx_sb, ret);
+		sftl_exit(fs3);
+		free(fs3);
+	} else {
+		printf("  note: this package pads to %u, so a 16-LBA tree is its usual length\n",
+		       SFTL_TREE_PAD);
+	}
+	free(snapshot);
+out:
+	sftl_writer_stop(fs);
+	sftl_exit(fs);
+	free(fs);
+	d->writes_enabled = false;
+}
+
 int main(int argc, char **argv)
 {
 	struct device *d;
@@ -1316,8 +1449,9 @@ int main(int argc, char **argv)
 			return 2;
 		}
 		reference = gb == 1064;
-		printf("package profile %s: %u SBs of %u LBAs, context fixed %u LBAs, tree min %u\n",
-		       sftl_geo.name, SFTL_NUM_SB, SFTL_LBAS_PER_SB, SFTL_CTX_TREE_VBA, SFTL_TREE_LBAS);
+		printf("package profile %s: %u SBs of %u LBAs, context fixed %u LBAs, tree min %u, padded to %u\n",
+		       sftl_geo.name, SFTL_NUM_SB, SFTL_LBAS_PER_SB, SFTL_CTX_TREE_VBA, SFTL_TREE_LBAS,
+		       SFTL_TREE_PAD);
 	}
 	d = malloc(sizeof(*d));
 	if (dev_open(d, argv[1]))
@@ -1625,8 +1759,10 @@ int main(int argc, char **argv)
 	if (argc > 3)
 		header_check(argv[3]);
 
-	if (do_write)
+	if (do_write) {
+		short_context_tests(argv[1]);
 		writer_tests(d, argv[1]);
+	}
 
 done:
 	printf("\n%d checks passed, %d failed\n", checks_passed, checks_failed);

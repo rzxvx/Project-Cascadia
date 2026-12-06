@@ -104,7 +104,7 @@ int sftl_tree_serialize(struct sftl *fs, u8 *lbas, u32 max_lbas, u32 *runs_out,
 
 /*
  * Tree LBAs a context carries for a tree of 'used' LBAs: at least
- * SFTL_TREE_LBAS (32 on the reference package, 16 on 030800P), else used
+ * SFTL_TREE_PAD (32 on the reference package, 16 on 030800P), else used
  * rounded up to 16, with no empty LBA when used is already a multiple.  iOS
  * contexts seen: 26 used in 32; 172, 173, 174 and 176 used, all in 176; on
  * 030800P, 8 used in 16.
@@ -113,7 +113,7 @@ u32 sftl_ctx_tree_lbas(u32 used)
 {
 	u32 n = (used + 15) & ~15u;
 
-	return n < SFTL_TREE_LBAS ? SFTL_TREE_LBAS : n;
+	return n < SFTL_TREE_PAD ? SFTL_TREE_PAD : n;
 }
 
 static void put_ctx_meta(u8 *m, u8 section, u64 weave, u32 off, u32 len)
