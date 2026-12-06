@@ -488,6 +488,64 @@
 			};
 		};
 
+		/*
+		 * The GPU's two power states, straight out of the 4S's own device
+		 * tree: scripts/adt-pmgr-map.py on build/n94/firmware-12H321/
+		 * DeviceTree.n94ap.img3.dec names GFX_SYS-CLK at 0x3f101024 (clock
+		 * id 30) and GFX-CLK at 0x3f101028 (id 31), and gives the SGX's own
+		 * gate, id 92, no register at all -- these two are its parents, the
+		 * same pair the iPad 2 uses (p105ap.dts gfx_sys_ps/gfx_ps).
+		 * apple-sgx enables them in this order, as its power-on.
+		 *
+		 * They were missing, and the node below bound and then read
+		 * CORE_ID 0x00000000 ("is not an SGX543 -- powered?", on the 4S
+		 * 2026-12-06): the driver's power-on is exactly this clock enable,
+		 * so with no clocks it switched nothing on and saw a dead GPU.
+		 * With them the same boot prints "SGX543MP2 rev 1.2.2, 2 core(s)
+		 * up, clocks on", /dev/dri/card0 appears, the microkernel starts,
+		 * and a debugfs `fill` recolours the panel's framebuffer.
+		 */
+		gfx_sys_ps: gfx-sys-ps@f101024 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf101024 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "gfx_sys_ps";
+		};
+
+		gfx_ps: gfx-ps@f101028 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf101028 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "gfx_ps";
+		};
+
+		/* PowerVR SGX543MP2.  The 4S's own ADT (build/n94/firmware-12H321/
+		 * adt.txt, "compatible = gpu,s5l8940x") gives reg 0x05100000 size
+		 * 0x18000, IRQ 49, brn_31195 = 1 and power gate 92; its second
+		 * window, 0x0f10b000, reads all zero and is left out, as on the
+		 * iPad 2.  Six 16 KiB banks: 0 is broadcast and WRITE-ONLY (a read
+		 * hangs the bus), 1 is the master, 2 + n is core n.  Power is the
+		 * two PMGR states above, GFX_SYS then GFX, which the driver enables
+		 * in that order (drivers/gpu/drm/apple-sgx,
+		 * docs/research/p105-gpu.md).
+		 *
+		 * This node was missing, and that is why the display never came
+		 * up: the driver is in the kernel and registers itself, but it had
+		 * nothing to bind to, so no card was created -- no /dev/dri, and so
+		 * no KMS for labwc on top of it, while the console kept running on
+		 * the simple-framebuffer. */
+		sgx: gpu@5100000 {
+			compatible = "apple,s5l8940x-sgx";
+			reg = <0x5100000 0x18000>;
+			interrupts = <49>;
+			clocks = <&gfx_sys_ps>, <&gfx_ps>;
+			clock-names = "gfx_sys", "gfx";
+			apple,brn-31195;
+			status = "okay";
+		};
+
 		/* The display controller iBoot leaves scanning out the boot
 		 * framebuffer (ADT arm-io/clcd).  Nothing here programs it;
 		 * the simple-framebuffer above is what shows the console. */

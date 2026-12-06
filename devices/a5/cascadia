@@ -640,6 +640,11 @@ make_overlay_n94() {
         if [ -s "$BOARD_FW/$f" ]; then
             cp "$BOARD_FW/$f" "$OVL/lib/firmware/$f"
             note "ok: $f ($BOARD_FW)"
+        elif [ -s "$BOARD_KEEP/lib/firmware/$f" ]; then
+            # extracted from the 4S's own kernelcache (IMGSGX543), so it is
+            # kept rather than extracted again: build/keep is user data
+            cp "$BOARD_KEEP/lib/firmware/$f" "$OVL/lib/firmware/$f"
+            note "ok: $f ($BOARD_KEEP/lib/firmware)"
         else
             note "note: no $f yet -- ./cascadia n94 firmware"
         fi
