@@ -666,7 +666,7 @@ static int check_params(struct apple_ppn *p, const u8 *buf)
 	/*
 	 * Raw page: 16448 bytes (16 KiB of data) on the iPad mini's packages,
 	 * 8224 (8 KiB) on the iPad 2's 010900P and 020076P.  CAUs per package:
-	 * 2, or 4 on 020076P.
+	 * 2, or 4 on some 020076P (a 16 GB iPad2,1's 020076P has 2).
 	 */
 	if (memcmp(buf, "PPN Device Info", 15) || (caus != 2 && caus != 4) ||
 	    (raw_page != 4 * RAW_UNIT_BYTES && raw_page != 2 * RAW_UNIT_BYTES)) {
