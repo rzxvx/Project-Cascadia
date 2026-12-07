@@ -9,8 +9,9 @@
 #
 # Then, on the iPad's iOS as root (a terminal app, or ssh):
 #
-#   linux        the screen goes dark and Linux comes up from the NAND (press
-#                Home if it stays dark); its `reboot` comes back to iOS
+#   linux        the screen goes dark and Linux comes up from the NAND (RTC
+#                wakes start it; press Home if it stays dark); its `reboot`
+#                comes back to iOS
 #   linux -w     the same, iOS's System remounted read-only first, so that
 #                Linux may write it (`cascadia-system rw`)
 #
@@ -29,6 +30,8 @@
 #                                       pins by hash
 #   /usr/local/cascadia/iBEC.upgrade    Apple's code, patched: built here, never
 #                                       shipped
+#   /usr/local/cascadia/k93wake         schedules the wakes kloader hands over
+#                                       on (tools/mtdump/prebuilt/k93wake)
 #   /usr/bin/linux                      the command
 # iBEC does not replay HFS+'s journal, so the files are synced, and synced
 # again 40 s later, before they are trusted (as on the mini).  Run `install`
@@ -39,6 +42,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/build/k93/pcless"
 KLOADER="$ROOT/build/cache/kloader"
 KLOADER_SHA256=bec212b4d99a1e3b9fa4add663fa884a2435045d1e47051415f4e26e197f8132
+K93WAKE="$ROOT/tools/mtdump/prebuilt/k93wake"
 D=/usr/local/cascadia
 
 say()  { printf '==> %s\n' "$*"; }
@@ -69,7 +73,8 @@ linux_cmd() {
 # partition and starts the kernel: no computer needed.  `reboot` in Linux
 # comes back to iOS.  kloader hands over by putting iOS to sleep: iBEC runs
 # when the iPad wakes again, which it may not do by itself for many minutes
-# (2026-11-16: 13 min) -- a press of Home wakes it, and Linux follows.
+# (2026-11-16: 13 min).  k93wake schedules RTC wakes 12-140 s ahead first, so
+# that one of them starts Linux; a press of Home still does too.
 #
 #   linux        boot Linux; iOS's System stays as iOS has it (Linux reads it)
 #   linux -w     the same, with System remounted read-only first: iOS flushes
@@ -87,7 +92,11 @@ esac
 for f in /kernelcache /ramdisk /devicetree $D/kloader $D/iBEC.upgrade; do
     [ -s "$f" ] || { echo "linux: $f is missing -- tools/k93-pcless.sh install, from the computer" >&2; exit 1; }
 done
-echo "Booting Linux... (if the screen stays dark, press Home once)"
+if [ -x $D/k93wake ] && $D/k93wake; then
+    echo "Booting Linux... (the iPad wakes itself to start it; Home also works)"
+else
+    echo "Booting Linux... (if the screen stays dark, press Home once)"
+fi
 sync; sync
 if [ -n "$rw" ]; then
     mount -u -r / 2>/dev/null && echo "(System read-only now: Linux may write it)" ||
@@ -116,6 +125,7 @@ install() {
     if [ ! -s "$KLOADER" ] || [ "$(sha256sum "$KLOADER" | cut -d' ' -f1)" != "$KLOADER_SHA256" ]; then
         fail "no verified kloader in $KLOADER: run a kDFU flash once (./cascadia k93 flash --kdfu), which fetches it"
     fi
+    [ -s "$K93WAKE" ] || fail "no $K93WAKE: tools/mtdump/build.sh (macOS) makes it"
     . "$ROOT/tools/ios-ssh.sh"
     BOARD_MODEL=iPad2,1
     ios_setup k93pcless
@@ -123,7 +133,7 @@ install() {
 
     local need free
     need=$(( ($(stat -c%s "$OUT/kernelcache") + $(stat -c%s "$OUT/ramdisk") + $(stat -c%s "$OUT/devicetree") \
-             + $(stat -c%s "$OUT/iBEC.upgrade") + $(stat -c%s "$KLOADER")) / 1024 + 1024 ))
+             + $(stat -c%s "$OUT/iBEC.upgrade") + $(stat -c%s "$KLOADER") + $(stat -c%s "$K93WAKE")) / 1024 + 1024 ))
     # what is there already will be replaced: count it as free.  (iOS here has
     # no awk, wc, cut or sha1sum: it only answers, the host does the sums.)
     free=$(ios 'df -k /; for f in /kernelcache /ramdisk /devicetree; do [ -e $f ] && ls -l $f; done; true' \
@@ -143,6 +153,7 @@ install() {
     done
     ios "mkdir -p $D && cat > $D/kloader.new && chmod 755 $D/kloader.new" < "$KLOADER"
     ios "cat > $D/iBEC.upgrade.new" < "$OUT/iBEC.upgrade"
+    ios "cat > $D/k93wake.new && chmod 755 $D/k93wake.new" < "$K93WAKE"
     linux_cmd | ios "cat > /usr/bin/linux.new && chmod 755 /usr/bin/linux.new"
 
     say "checking what arrived"
@@ -153,8 +164,8 @@ install() {
               | awk 'NR == 1 {size = $5} /^SHA1/ {sub(/.*= /, ""); sum = $0} END {print size " " sum}')
         [ "$got" = "$want" ] || fail "/$f arrived as '$got', not '$want' -- nothing replaced"
     done
-    ios "for f in /kernelcache /ramdisk /devicetree $D/kloader $D/iBEC.upgrade /usr/bin/linux; do mv \$f.new \$f; done"
-    note "ok: /kernelcache /ramdisk /devicetree, $D/kloader, $D/iBEC.upgrade, /usr/bin/linux"
+    ios "for f in /kernelcache /ramdisk /devicetree $D/kloader $D/iBEC.upgrade $D/k93wake /usr/bin/linux; do mv \$f.new \$f; done"
+    note "ok: /kernelcache /ramdisk /devicetree, $D/kloader, $D/iBEC.upgrade, $D/k93wake, /usr/bin/linux"
 
     say "syncing (iBEC does not replay the HFS+ journal): sync, 40 s, sync"
     ios 'sync; sleep 40; sync'
