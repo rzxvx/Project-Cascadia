@@ -161,12 +161,20 @@ p105_refresh_root() {
     # `bluetooth`, with the patchram hci_bcm reloads whenever the chip
     # is reset.  And the speakers' ALSA setup (dmix as "default");
     # alsa-utils itself comes with the seed, or tools/audio/audio-setup.sh.
-    # The iPad 2's own (cascadia-board tells the boards apart): its
-    # digitizer's, Wi-Fi's and Bluetooth's firmware.
+    # The iPad 2's and the iPhone 4S's own (cascadia-board tells the
+    # boards apart): their digitizers', Wi-Fi's and Bluetooth's firmware.
+    # The 4S's two were missing from this list, and that is why a NAND root
+    # came up without touch -- and with a dark screen: the panel's light is
+    # the digitizer's hv rail (PMU 0x22 bit 0x02, LDO15), and stage 2's
+    # one-shot `z2-boot -Q` probe releases it when it exits, which fades the
+    # panel out over the next few seconds (measured 2026-12-06).  With the
+    # firmware here, stage 2 runs the real bring-up, holds the rail and the
+    # digitizer scans.
     for f in /sbin/z2-boot /sbin/p105-keys /lib/firmware/P105.mtprops /lib/firmware/mtcal.bin /bin/busybox.static /usr/bin/wifi \
              /usr/bin/bluetooth /usr/bin/cascadia-board /usr/bin/usb-host /lib/firmware/brcm/BCM4334B0.hcd \
              /lib/firmware/brcm/brcmfmac4334.bin /sbin/nandctl /sbin/iosnand /usr/bin/ios \
              /lib/firmware/K93.mtprops /lib/firmware/brcm/brcmfmac4329-sdio.bin \
+             /lib/firmware/N94.mtprops /lib/firmware/N94.cal.bin \
              /lib/firmware/brcm/brcmfmac4329-sdio.txt /lib/firmware/brcm/BCM4329C0.hcd \
              /lib/firmware/apple/sgx543.fw $p105_motd /etc/asound.conf \
              /lib/firmware/apple/h4isp-firmware.bin /lib/firmware/apple/h4isp-setfile-*.bin; do
