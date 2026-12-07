@@ -38,7 +38,7 @@ void sftl_btoc_append(struct sftl_btoc_entry *ent, u32 *n, u64 first_weave,
 u32 sftl_btoc_build(const struct sftl_btoc_entry *ent, u32 n, u8 *img, u32 *nb_out,
 		    u32 force_nb)
 {
-	u32 nb = force_nb ? force_nb : (n + 1 <= SFTL_PAGE_SIZE / 16 ? 4 : 8);
+	u32 nb = force_nb ? force_nb : (n + 1 <= SFTL_PAGE_DATA / 16 ? 4 : 8);
 	u32 i;
 
 	memset(img, 0, nb * SFTL_LBA_SIZE);
@@ -85,7 +85,9 @@ int sftl_tree_serialize(struct sftl *fs, u8 *lbas, u32 max_lbas, u32 *runs_out,
 				       sftl_map_get(&fs->map, lba + span) == start + span)
 					span++;
 			}
-			sftl_put32(img + 8 + 8 * r, start);
+			/* An unmapped run carries the package's sentinel, not 0x7fffff. */
+			sftl_put32(img + 8 + 8 * r, start == SFTL_UNMAPPED ?
+				   SFTL_VBA_SENTINEL : start);
 			sftl_put32(img + 12 + 8 * r, span);
 			lba += span;
 			r++;
@@ -153,18 +155,19 @@ int sftl_ctx_build(struct sftl *fs, u32 sb, u64 weave, u8 *pages, u8 *metas,
 	u8 *reads = useq + (size_t)sec[3] * SFTL_LBA_SIZE;
 	int ret;
 
-	memset(pages, 0, SFTL_CTX_MAX_PAGES * SFTL_PAGE_SIZE);
+	memset(pages, 0, SFTL_CTX_MAX_PAGES * SFTL_PAGE_DATA);
 	memset(metas, 0xff, SFTL_CTX_MAX_PAGES * SFTL_META_PAGE);
 	/* Base. */
 	sftl_put32(pages, 1);
 	sftl_put32(pages + 4, sb);
-	sftl_put32(pages + SFTL_PAGE_SIZE - 4, SFTL_NUM_SB);
-	for (i = 0; i < 4; i++, lba++)
+	sftl_put32(pages + SFTL_PAGE_DATA - 4, SFTL_NUM_SB);
+	/* A section is as many LBAs as the package fits in a page, not four. */
+	for (i = 0; i < sec[0]; i++, lba++)
 		put_ctx_meta(metas + lba * SFTL_META_LBA, 1, weave + lba, 0, 0);
 
 	/* Stats. */
-	memcpy(pages + SFTL_PAGE_SIZE, fs->stats, SFTL_PAGE_SIZE);
-	for (i = 0; i < 4; i++, lba++)
+	memcpy(pages + (size_t)sec[0] * SFTL_LBA_SIZE, fs->stats, SFTL_PAGE_DATA);
+	for (i = 0; i < sec[1]; i++, lba++)
 		put_ctx_meta(metas + lba * SFTL_META_LBA, 2, weave + lba, 0, 0);
 
 	/* SB array. */

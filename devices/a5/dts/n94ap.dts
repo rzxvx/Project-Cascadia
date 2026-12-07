@@ -274,6 +274,40 @@
 			status = "okay";
 		};
 
+		/*
+		 * The NAND: Apple's H2FMI driving the phone's PPN packages.  Six
+		 * windows in the ADT's own order -- FMI, FMC, ECC for bus 0, then
+		 * the same for bus 1 (ADT /arm-io/flash-controller0: reg
+		 * 0x1200000/0x1240000/0x1280000 and 0x1300000/0x1340000/0x1380000,
+		 * interrupts 33 and 34, one per bus).  The ADT's own child node
+		 * calls the part "nand"/"disk" and gives it ppn-ftl-ver 2,
+		 * ppn-device 0 and boot-from-nand 1, so this phone's flash is PPN,
+		 * not the iPad 2's raw NAND: the PPN controller is what drives it
+		 * (dts/n94ap-nand-rw.dts), and this node stays the read-only
+		 * H2FMI driver.
+		 *
+		 * The clock gates (ADT clock-gates 59, 61, 60, 62 -- PMGR
+		 * 0x3f1010c4..d0) are iBoot's: it booted iOS off this flash and
+		 * leaves the block clocked and the bus in DDR.  The driver does
+		 * not switch them, because the state it would have to restore
+		 * afterwards is not known -- a NAND reset drops the PPN to SDR and
+		 * only a reboot through iBEC gets DDR back.
+		 *
+		 * Read-only: mtd-apple-h2fmi.c has an opcode allowlist with no
+		 * program and no erase on it.  See docs/research/p105-nand.md.
+		 */
+		nand: flash-controller@1200000 {
+			compatible = "apple,s5l8940x-fmi";
+			reg = <0x1200000 0x1000>,	/* FMI0 */
+			      <0x1240000 0x1000>,	/* FMC0 */
+			      <0x1280000 0x1000>,	/* ECC0 */
+			      <0x1300000 0x1000>,	/* FMI1 */
+			      <0x1340000 0x1000>,	/* FMC1 */
+			      <0x1380000 0x1000>;	/* ECC1 */
+			interrupts = <33>, <34>;
+			status = "okay";
+		};
+
 		/* UART5 carries the bq27540's HDQ bus (ADT uart5/gas-gauge). */
 		battery: hdq@2a00000 {
 			compatible = "apple,s5l8940x-hdq-battery";

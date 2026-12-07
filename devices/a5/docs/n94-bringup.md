@@ -541,6 +541,164 @@ mismatch) and the fix is to `cp` the right one over
 locally administered (`02:94:00:00:00:03`): Apple keeps the real one in the
 device's syscfg, not in the chip.
 
+## The NAND: PPN 1.0.6, and why the driver stops at the ID (2026-12-06)
+
+The 4S's flash is a PPN part -- its own ADT says so (`ppn-ftl-ver 2`,
+`ppn-device 0`, `boot-from-nand 1`) -- but it is not the iPad mini's package,
+and the Linux driver accepts only that one.  The writable image
+(`dts/n94ap-nand-rw.dts` in `output/zImage-dtb`) boots, and the controller
+reads the package:
+
+    apple-ppn 31200000.ppn: bus 0: id 50 50 4e 01 00 06 00 00 (ret 0)
+
+That is **"PPN" 1.0.6**; the iPad mini's package is 1.5.5 (`50 50 4e 01 05 05`).
+`patches/files/drivers/mtd/nand/apple/apple_ppn.c:728` requires
+`id[3] == 1 && id[4] == 5 && id[5] == 5`, so bring-up stops at the tag, before
+`read_params()` and before `check_params()` ever see this package's geometry:
+
+    lwvmw: no PPN controller bound
+    lwvmw: done: -19
+
+`/sys/module/ppn_lwvmw/parameters/result` reads `-19` (`-ENODEV`), and there is
+no device under `/sys/bus/platform/drivers/apple-ppn/`: `ppn_singleton` is
+never set, so `insmod ppn_lwvmw.ko from=... to=... dry_run=1` cannot read a
+page, and the initramfs helper falls back as designed:
+
+    p105-nand-root: P105: NAND root unavailable
+
+Nothing was written -- no header commit, no erase, no program -- so iOS, its
+Data volume and the DRAv6 partition are untouched.  (The module returns 0 from
+`init` on purpose, so `insmod` succeeds; the code is in `result` and dmesg.)
+
+### What Apple's own firmware says about the ID and the geometry
+
+Not a guess: the 4S's DeviceTree, its 12H321 iBEC and its 7.1.2 kernelcache all
+say the same thing -- the ID and the geometry come from the package, not from
+Apple's configuration.
+
+**The ADT pins nothing.**  12H321's `flash-controller0` (read out as
+`build/n94/firmware-12H321/adt.txt`) carries `ppn-ftl-ver 2`, `ppn-device 0`
+and `boot-from-nand 1`, and everything that could name the part is zero:
+
+    device-readid = 0000000000000000      ppn-spec-version = 0
+    ce-bitmap = 0   #ce = 0   #ce-blocks = 0   caus-ce = 0
+    cau-bits = 0   page-bits = 0   block-bits = 0
+    mlc-pages = 0   slc-pages = 0   #page-bytes = 0   #spare-bytes = 0
+    dbg-chipids = 0 (0x100 bytes)
+
+So on this phone there is no expected ID to match and no geometry to read out
+of the tree; both have to be discovered from the package at run time.
+
+**iBEC re-derives the address widths from a version it read.**  12H321's iBEC
+is Thumb-2 loaded at `0x9ff00000`.  Its PPN init reads the ID the same way the
+spec describes (`0x9ff083c6`: command `0x90`, PIO `0x801`, control 3, 8 bytes),
+then the device parameters (`0x9ff0846c`: `0x92` / `0x97`), then at
+`0x9ff084be` loads the PPN version word (`[controller + 0x200]`, the value its
+log prints as `0x%06lx`) and compares it with `0x0104ff` (literal at
+`0x9ff08800`):
+
+```
+9ff084ba  ldr.w  r0, [r4, #0x1e0]     ; the controller info
+9ff084be  ldr    r1, [pc, #0x340]     ; 0x0104ff
+9ff084c0  ldr.w  r2, [r0, #0x200]     ; PPN version (its log prints 0x%06lx)
+9ff084c4  cmp    r2, r1
+9ff084c6  bhi    0x9ff08502           ; above 1.4.ff  -> 4/8
+9ff084c8  ...    fields at +0x14, +0x1c, +0x28, +0x2c summed
+9ff084d6  adds   r1, #7
+9ff084d8  lsrs   r1, r1, #3           ; ceil(bits / 8)
+9ff084da  strb.w r1, [r0, #0x260]     ; row-address bytes
+9ff084de  movs   r1, #7
+9ff0850e  strb.w r1, [r0, #0x261]     ; full address bytes
+9ff08502  movs   r1, #4                ; version > 1.4.ff:
+9ff08504  strb.w r1, [r0, #0x260]     ;   4-byte row
+9ff08508  movs   r1, #8
+9ff0850e  strb.w r1, [r0, #0x261]     ;   8-byte full address
+```
+
+That is the `4`/`8` our driver sends unconditionally (`ROW_ADDR_BYTES`,
+`FULL_ADDR_BYTES`), and it is the *1.5-and-later* shape.  A 1.0.6 part takes
+the other branch: its row width is computed from the package's own field widths
+(three bytes whenever they add up to 17..24 bits) and the full address is 7
+bytes.  The comparison is not a rejection: iBEC's only version strings are
+`PPN device reported unsupported PPN version 0x%06lx` and
+`PPN device reported an error PPN version 0x%06lx`, it identifies the part as
+PPN rather than by a version (`[FIL] PPN Device Detected`, and the `PPN` tag
+`0x004e5050` sits among its constants at `0x9ff41ba0`), and this very phone
+boots iOS with it.
+
+**The 7.1.2 kernelcache discovers rather than matches.**  11D257's
+kernelcache (decrypted in `build/n94/firmware-11D257/`, key in
+`docs/kernelcache-keys.txt`) carries `AppleIOPFMI` (AppleIOPFMI-93) and
+`IOFlashStorage` (716.10.5).  `AppleIOPFMI` logs the 6-byte ID
+(`Chip ID %02X %02X %02X %02X %02X %02X on FMI%lu:CE%lu`), the manufacturer ID
+and `PPN Controller Version: %16.16s`, and fills the device with what the
+controller reports: `cau-bits`, `blocks-per-cau`, `block-bits`,
+`pages-per-block-slc`, `pages-per-block-mlc`, `page-address-bits`, `page-size`,
+`#dies`.  Where no ID property exists it says `No NAND Chip ID reported.`; the
+only ID-shaped refusal, `NAND device ID 0x%016llX in map 0x%08lx %lu-bus not
+supported`, is against the tree's map (`ce-map` / `device-readid`), which is
+zero here.  Nothing in it pins PPN 1.5.5; the version and the geometry are
+taken from the package.
+
+### What that means for this tree
+
+* The accepted ID is the package's own tag plus its three version bytes.  The
+  `1.5.5` equality in `apple_ppn.c` is the mini's package written as if it were
+  the family rule; it is the only reason this phone cannot be read.
+* The geometry is likewise the package's: feature `0x92` and the version word,
+  not the ADT.  The version decides one thing only -- the address shape -- and
+  a 1.0.6 part wants the narrow one (row width from its field widths, 7-byte
+  full address), not the 4/8 the driver sends today.
+* So a **read-only** probe that accepts any `PPN` tag is not a loosened
+  hardware guess; it is what Apple's own driver does.  Writing stays gated
+  until this package's parameters have been read back and checked against the
+  profiles this tree already has (the reference package and 030800P), and its
+  own on-media layout has been read.
+
+### What changed in the driver (2026-12-07)
+
+`apple_ppn.c` now reads any package that answers with the `PPN` tag, as the
+firmware above does, and takes its address shape from the version word instead
+of assuming 1.5:
+
+* the ID gate is `memcmp(id, "PPN", 3)`; the version is logged as
+  `PPN %u.%u.%u` and its bytes are kept;
+* `set_addr_widths()` applies iBEC's rule -- above `0x0104ff` the 4/8 shape,
+  at or below it `ceil((page + block + cau + slc bits)/8)` row bytes and a
+  7-byte read address;
+* the 512 bytes of device parameters are logged (`device parameters: ...`)
+  before they are checked, so a package whose geometry is unexpected says what
+  it has instead of only failing;
+* an unlisted package is now a warning, not a probe failure.  Nothing became
+  writable: every program and erase path still checks `geo.supported`, and
+  `apple_ppn_write_allowed()` still reports false, so `allow_write=1` on the
+  command line reaches nothing until a profile for this part exists.
+
+This is compiled (`output/zImage-dtb`, built 2026-12-07) but **not yet booted
+on the phone**: the run that reads this package's parameters is the next boot,
+and `check_params()` (the `PPN Device Info` string, CAU count 2, and 16480-byte
+page) may yet refuse it, in which case the logged 64 bytes are the measurement
+to work from rather than a guess.
+
+### Reproducing it
+
+    # the probe, on the booted Linux
+    dmesg | grep -i apple-ppn
+    dmesg | grep lwvmw; cat /sys/module/ppn_lwvmw/parameters/result
+
+    # the ADT that says the ID and geometry are not in it
+    grep -A45 'name = flash-controller0' build/n94/firmware-12H321/adt.txt
+
+    # the version test in 12H321's iBEC
+    arm-none-eabi-objdump -D -b binary -m armv7 -M force-thumb \
+        --adjust-vma=0x9ff00000 --start-address=0x9ff084b0 \
+        --stop-address=0x9ff08510 \
+        build/n94/firmware-12H321/iBEC.n94.RELEASE.dfu.dec
+
+    # what the 7.1.2 kernel discovers (strings of AppleIOPFMI/IOFlashStorage)
+    strings -a build/n94/firmware-11D257/kernelcache.11D257.n94.macho |
+        grep -E 'PPN|Chip ID|device-readid'
+
 ## The boot chain
 
 12H321 is iOS 8.4.1 for the iPhone 4S (the same build number as the iPads',

@@ -31,7 +31,7 @@
 #define FTL_NAME		"ftl"
 #define FTL_MAX_DISKS		(SFTL_MAX_PARTS + 1)
 #define FTL_WHOLE_DISK		((u32)-1)
-#define MAX_REQ_LBAS		(SFTL_BATCH_PAGES * SFTL_LBAS_PER_PAGE)
+#define MAX_REQ_LBAS		(SFTL_BATCH_PAGES * SFTL_LBAS_PER_PAGE_MAX)
 #define EFFACEABLE_ATTRS	0x3000000000000ull
 
 static bool auto_mount = true;
@@ -378,14 +378,16 @@ static int ftl_do_mount(void)
 		struct apple_ppn_geo geo;
 
 		apple_ppn_geometry(ppn, &geo);
-		if (sftl_geo_select(geo.blocks, geo.mlc_pages, geo.slc_pages)) {
-			pr_err("apple_ftl: no FTL profile for a package of %u blocks x %u pages: not mounting\n",
-			       geo.blocks, geo.mlc_pages);
+		if (sftl_geo_select(geo.blocks, geo.mlc_pages, geo.slc_pages,
+				    geo.lbas_per_page)) {
+			pr_err("apple_ftl: no FTL profile for a package of %u blocks x %u pages, %u LBAs per page: not mounting\n",
+			       geo.blocks, geo.mlc_pages, geo.lbas_per_page);
 			apple_ppn_put(ppn);
 			return -ENODEV;
 		}
-		pr_info("apple_ftl: package profile %s, %u superblocks of %u LBAs\n",
-			sftl_geo.name, SFTL_NUM_SB, SFTL_LBAS_PER_SB);
+		pr_info("apple_ftl: package profile %s, %u superblocks of %u LBAs, %u LBAs per %u-byte page\n",
+			sftl_geo.name, SFTL_NUM_SB, SFTL_LBAS_PER_SB,
+			SFTL_LBAS_PER_PAGE, SFTL_PAGE_SIZE);
 	}
 	in = kvzalloc(sizeof(*in), GFP_KERNEL);
 	if (!in) {

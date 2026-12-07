@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-2.0 OR MIT
+// The iPhone 4S's writable NAND root (the ppn node of the iPad mini's
+// p105ap-nand-rw.dts, with the 4S's own ADT values).  The FMI/FMC/ECC windows
+// and the CDMA block are the same addresses as the mini's -- measured in
+// /device-tree/arm-io/flash-controller0 and /device-tree/arm-io/cdma of
+// 12H321's DeviceTree (tools/n94-extract-firmware.py writes it out as
+// build/n94/firmware-12H321/adt.txt):
+//
+//   flash-controller0  reg 0x1200000 0x1240000 0x1280000 0x1300000
+//                          0x1340000 0x1380000, each 0x1000
+//                      interrupts 33, 34     ppn-ftl-ver 2, ppn-device 0
+//   cdma               reg 0x7000000 0x2d000, and a second window
+//                          0x7800000 0x9000 that the driver does not map
+//
+// The clock is the ADT's clock-ids 303 (FMI) and iBoot leaves the block
+// clocked; the fixed clock is the same placeholder the mini's profile uses.
+/include/ "n94ap.dts"
+
+&nand {
+    status = "disabled";
+};
+
+/ {
+    nand_fmi_clk: nand-fmi-clock {
+        compatible = "fixed-clock";
+        #clock-cells = <0>;
+        clock-frequency = <300000000>;
+    };
+};
+
+&{/soc@30000000} {
+    ppn@1200000 {
+        compatible = "apple,s5l8940x-ppn";
+        reg = <0x1200000 0x100000>, <0x1300000 0x100000>, <0x7000000 0x2d000>;
+        reg-names = "fmi0", "fmi1", "cdma";
+        clocks = <&nand_fmi_clk>;
+        clock-names = "fmi";
+    };
+};

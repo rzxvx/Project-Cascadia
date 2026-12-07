@@ -88,7 +88,8 @@ static int __init w_init(void)
 		struct apple_ppn_geo geo;
 
 		apple_ppn_geometry(ppn, &geo);
-		result = sftl_geo_select(geo.blocks, geo.mlc_pages, geo.slc_pages);
+		result = sftl_geo_select(geo.blocks, geo.mlc_pages, geo.slc_pages,
+					 geo.lbas_per_page);
 		if (result)
 			pr_err("lwvmw: no FTL profile for %u x %u\n", geo.blocks, geo.mlc_pages);
 		else

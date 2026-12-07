@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # One-shot LwVM header writer: FTL core built in, links to apple_ppn at load.
 obj-m += ppn_lwvmw.o
+obj-m += ppn_dump.o
 ccflags-y += -I$(src)/../../patches/files/drivers/mtd/nand/apple -I$(src)
+obj-m += ppn_mount.o
+obj-m += ppn_wtest.o

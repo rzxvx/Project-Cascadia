@@ -503,7 +503,7 @@ static void golden_btoc_and_stats(struct sftl *fs, int *closed_out)
 	int btoc_ok = 0, btoc_bad = 0, useq_bad = 0, short_sb = 0, valid_bad = 0;
 	int user_diff_sbs = 0, user_diff_ents = 0, nb_choice_diff = 0, multi_pad = 0;
 	long deletes = 0, pads = 0;
-	static u8 img[2 * SFTL_PAGE_SIZE], rebuilt[2 * SFTL_PAGE_SIZE];
+	static u8 img[2 * SFTL_PAGE_SIZE_MAX], rebuilt[2 * SFTL_PAGE_SIZE_MAX];
 	static struct sftl_btoc_entry ent[2048];
 	u8 data[SFTL_PAGE_SIZE], meta[SFTL_META_PAGE];
 
@@ -776,6 +776,44 @@ static int vfl_with_count(struct device *d, int a, int b)
  * (sections 4, 4, 4, 8, 4, then a 16-LBA tree) and 030800P with 2079
  * (4, 4, 8, 12, 4).
  */
+/*
+ * The page shape is the package's (4 LBAs per 16448-byte page on the iPad
+ * mini 1, 2 per 8224-byte page on the iPhone 4S), so the numbers that used to
+ * be compile-time are checked here.  This mode needs no dump.
+ */
+static void geo_tests(void)
+{
+	printf("== package geometry\n");
+	CHECK(!sftl_geo_select(2048, 256, 128, 2), "iPhone 4S profile selected");
+	CHECK(SFTL_LBAS_PER_PAGE == 2 && SFTL_PAGE_SIZE == 8224 &&
+	      SFTL_META_PAGE == 32,
+	      "2 LBAs per 8224-byte page, %u metadata bytes", SFTL_META_PAGE);
+	CHECK(SFTL_PAGE_SIZE % (SFTL_LBA_SIZE + SFTL_META_LBA) == 0,
+	      "the page is whole 4112-byte units");
+	CHECK(SFTL_LBAS_PER_SB == 2048,
+	      "superblock = 4 banks x 256 pages x 2 LBAs = %u", SFTL_LBAS_PER_SB);
+	CHECK(SFTL_NUM_SB == 2040 && sftl_geo.vfl_a == 2040 &&
+	      sftl_geo.vfl_b == 2041,
+	      "%u superblocks below VFL blocks %u, %u (six retired blocks after them)",
+	      SFTL_NUM_SB, sftl_geo.vfl_a, sftl_geo.vfl_b);
+	CHECK(SFTL_CTX_LBAS == SFTL_CTX_PAGES * SFTL_LBAS_PER_PAGE &&
+	      SFTL_CTX_PAGES <= SFTL_CTX_MAX_PAGES,
+	      "context %u LBAs = %u pages of %u bytes", SFTL_CTX_LBAS,
+	      SFTL_CTX_PAGES, SFTL_PAGE_SIZE);
+	CHECK(sizeof(((struct sftl_writer *)0)->check_meta) == SFTL_META_PAGE_MAX,
+	      "the writer's build-time page arrays hold %u bytes",
+	      SFTL_META_PAGE_MAX);
+	CHECK(sftl_geo_select(2048, 256, 128, 4) == -ENODEV,
+	      "that geometry with 4 LBAs per page is not this package");
+	CHECK(sftl_geo_select(2048, 256, 128, 1) == -ENODEV,
+	      "nor with 1 LBA per page");
+	CHECK(sftl_geo_select(2048, 256, 128, 8) == -EINVAL,
+	      "8 LBAs per page is past the layout's bound");
+	CHECK(!sftl_geo_select(1064, 256, 128, 4) && SFTL_LBAS_PER_SB == 4096,
+	      "the reference package still selects with 4096 LBAs per superblock");
+	printf("%d checks, %d failed\n", checks_passed, checks_failed);
+}
+
 static void vfl_count_tests(struct device *d)
 {
 	struct sftl_geo saved = sftl_geo;
@@ -783,7 +821,7 @@ static void vfl_count_tests(struct device *d)
 	int ret;
 
 	printf("== superblock count from the VFL header\n");
-	assert(!sftl_geo_select(1064, 256, 128));
+	assert(!sftl_geo_select(1064, 256, 128, 4));
 	CHECK(!sftl_geo_set_num_sb(1047) && SFTL_CTX_TREE_VBA == 24 &&
 	      sftl_geo.sec_lbas[2] == 4 && sftl_geo.sec_lbas[3] == 8,
 	      "1047 SBs: fixed context of 24 LBAs (%u)", SFTL_CTX_TREE_VBA);
@@ -792,10 +830,10 @@ static void vfl_count_tests(struct device *d)
 	CHECK(sftl_geo_set_num_sb(1063) == -EINVAL && SFTL_NUM_SB == 500,
 	      "1063 SBs refused (the VFL blocks are 1062, 1063), count kept");
 	CHECK(sftl_geo_set_num_sb(0) == -EINVAL, "0 SBs refused");
-	assert(!sftl_geo_select(2088, 128, 64));
+	assert(!sftl_geo_select(2088, 128, 64, 4));
 	CHECK(SFTL_CTX_TREE_VBA == 32 && !sftl_geo_set_num_sb(2070) && SFTL_CTX_TREE_VBA == 32,
 	      "030800P: fixed context of 32 LBAs for 2079 and 2070 SBs");
-	assert(!sftl_geo_select(1056, 256, 128));
+	assert(!sftl_geo_select(1056, 256, 128, 4));
 	CHECK(SFTL_NUM_SB == 1047 && SFTL_CTX_TREE_VBA == 24 && SFTL_TREE_LBAS == 16 &&
 	      SFTL_CTX_LBAS == 40 && sftl_geo.vfl_a == 1054 && sftl_geo.vfl_b == 1055,
 	      "040471P: 1047 SBs, context of 24 + 16 LBAs, VFL blocks 1054/1055 (as on #58's media)");
@@ -1304,20 +1342,26 @@ int main(int argc, char **argv)
 	if (argc > 2 && !strcmp(argv[2], "--write"))
 		do_write = true;
 	{
-		unsigned int gb = 1064, gm = 256, gs = 128;
-		const char *g = getenv("NANDTEST_GEO");	/* blocks,mlc,slc */
+		unsigned int gb = 1064, gm = 256, gs = 128, gl = 4;
+		const char *g = getenv("NANDTEST_GEO");	/* blocks,mlc,slc[,lbas/page] */
 
-		if (g && sscanf(g, "%u,%u,%u", &gb, &gm, &gs) != 3) {
-			fprintf(stderr, "NANDTEST_GEO=blocks,mlc_pages,slc_pages\n");
+		if (g && sscanf(g, "%u,%u,%u,%u", &gb, &gm, &gs, &gl) != 4 &&
+		    sscanf(g, "%u,%u,%u", &gb, &gm, &gs) != 3) {
+			fprintf(stderr, "NANDTEST_GEO=blocks,mlc_pages,slc_pages[,lbas_per_page]\n");
 			return 2;
 		}
-		if (sftl_geo_select(gb, gm, gs)) {
-			fprintf(stderr, "no FTL profile for %u x %u (SLC %u)\n", gb, gm, gs);
+		if (sftl_geo_select(gb, gm, gs, gl)) {
+			fprintf(stderr, "no FTL profile for %u x %u (SLC %u), %u LBAs per page\n",
+				gb, gm, gs, gl);
 			return 2;
 		}
 		reference = gb == 1064;
 		printf("package profile %s: %u SBs of %u LBAs, context fixed %u LBAs, tree min %u\n",
 		       sftl_geo.name, SFTL_NUM_SB, SFTL_LBAS_PER_SB, SFTL_CTX_TREE_VBA, SFTL_TREE_LBAS);
+	}
+	if (argc > 2 && !strcmp(argv[2], "--geo")) {
+		geo_tests();
+		return checks_failed ? 1 : 0;
 	}
 	d = malloc(sizeof(*d));
 	if (dev_open(d, argv[1]))

@@ -1,6 +1,8 @@
 #!/bin/sh
 # Sourced by stage 1 after USB networking, when the command line says
-# root=/dev/ftl0p2.  The NAND root is the LwVM volume "Linux".
+# root=/dev/ftl0pN.  The NAND root is the LwVM volume "Linux" -- not always
+# p2: the iPhone 4S keeps Apple's 128-LBA HFS marker at p2 and Linux at p3,
+# so the device comes from the command line rather than from this script.
 #
 # Read-write when the kernel came up with the write gates open
 # (apple_ftl.enable_write=1 apple_ftl.write_volume=Linux, apple_ppn.allow_write=1,
@@ -9,10 +11,14 @@
 # to NFS / RAM.
 p105_try_nand_root() {
     nand_selected=0
+    nand_rootdev=
     for nand_arg in $(cat /proc/cmdline); do
-        case "$nand_arg" in root=/dev/ftl0p2) nand_selected=1 ;; esac
+        case "$nand_arg" in
+            root=/dev/ftl0p[0-9]*) nand_selected=1; nand_rootdev=${nand_arg#root=} ;;
+        esac
     done
     [ "$nand_selected" = 1 ] || return 0
+    nand_part=${nand_rootdev#/dev/}
     # The PPN probe sleeps, so it needs a working tick.  The AIC timer gives one
     # with nothing on the cable; the USB SOF fallback only with a host attached.
     if ! grep -qx apple-aic1-timer /sys/devices/system/clockevents/clockevent0/current_device 2>/dev/null; then
@@ -51,16 +57,16 @@ p105_try_nand_root() {
         return 1
     }
     # no Linux volume yet (before ./cascadia a5 nand-volume create)
-    [ -b /dev/ftl0p2 ] || { p105_nand_giveup "no Linux volume"; return 1; }
+    [ -b "$nand_rootdev" ] || { p105_nand_giveup "no Linux volume ($nand_rootdev)"; return 1; }
     mkdir -p /newroot
     if [ $nand_rw = 1 ]; then
-        [ "$(cat /sys/class/block/ftl0p2/ro)" = 0 ] || { p105_nand_giveup "ftl0p2 is read-only"; return 1; }
+        [ "$(cat /sys/class/block/$nand_part/ro)" = 0 ] || { p105_nand_giveup "$nand_part is read-only"; return 1; }
         # commit=30: a journal commit costs a dozen page programs here
         # (a 4 KiB write rewrites a 16 KiB page), so fewer of them.
-        mount -t ext4 -o rw,noatime,commit=30 /dev/ftl0p2 /newroot || { p105_nand_giveup "no ext4 on the Linux volume"; return 1; }
+        mount -t ext4 -o rw,noatime,commit=30 "$nand_rootdev" /newroot || { p105_nand_giveup "no ext4 on $nand_part"; return 1; }
     else
-        [ "$(cat /sys/class/block/ftl0p2/ro)" = 1 ] || { p105_nand_giveup "ftl0p2 is writable"; return 1; }
-        mount -t ext4 -o ro,noload /dev/ftl0p2 /newroot || { p105_nand_giveup "no ext4 on the Linux volume"; return 1; }
+        [ "$(cat /sys/class/block/$nand_part/ro)" = 1 ] || { p105_nand_giveup "$nand_part is writable"; return 1; }
+        mount -t ext4 -o ro,noload "$nand_rootdev" /newroot || { p105_nand_giveup "no ext4 on $nand_part"; return 1; }
     fi
     if [ ! -x /newroot/sbin/p105-nand-init ]; then
         p105_nand_giveup "no /sbin/p105-nand-init on the Linux volume"

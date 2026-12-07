@@ -5,7 +5,9 @@ LwVM headers of the iPad mini 1 NAND (spec section 6): read, plan a Linux
 volume, plan its removal, check with iOS's own validator.
 
   lwvm.py show HEADER
-  lwvm.py create HEADER OUT --size 8G [--uuid HEX32]   two volumes -> three
+  lwvm.py create HEADER OUT --size 8G [--uuid HEX32]   two volumes -> three;
+                                                       three whose last is a fixed
+                                                       payload (the 4S's DRAv6) -> four
   lwvm.py remove HEADER OUT [--saved TWO_VOLUME_HEADER] three -> two
   lwvm.py validate HEADER                            iOS's CRC + validator
   lwvm.py selftest FIXTURES_DIR                      spec 8.1 cases
@@ -170,15 +172,24 @@ def plan_create(h, size, new_uuid=None):
     check_shape(h)
     expect_stock_pair(h)
     data = h.parts[DATA]
+    old_linux = {}
+    li = None
     if len(h.parts) == 2:
         top = data.end
-        old_linux = {}
     elif len(h.parts) == 3 and h.parts[LINUX].name == 'Linux' \
             and h.parts[LINUX].start == data.end:
         top = h.parts[LINUX].end
         old_linux = h.chunks_of(LINUX)
+        li = LINUX
         if new_uuid is None:
             new_uuid = h.parts[LINUX].uuid
+    elif len(h.parts) == 3 and h.parts[LINUX].name != 'Linux' \
+            and h.parts[LINUX].start == data.end:
+        # A partition that must not move after Data -- the iPhone 4S's DRAv6
+        # payload, which sits at the top of the LwVM space.  Linux takes the
+        # tail of Data's extent and ends where that partition starts; its
+        # extent, identity and chunk stay as they are.
+        top = h.parts[LINUX].start
     else:
         raise LwvmError('unexpected partitions: %s' % ', '.join(p.name for p in h.parts))
     if top > BOUND or top % BLOCK:
@@ -200,11 +211,12 @@ def plan_create(h, size, new_uuid=None):
     need = n_l - len(old_linux)
     if need > len(pool):
         raise LwvmError('not enough chunks: need %d, have %d' % (need, len(pool)))
+    lid = LINUX if li is not None else len(h.parts)   # Linux's number in the map
     m = list(h.map)
     for c in released:
         m[c] = M_FREE
     for k in range(need):
-        m[pool[k]] = (LINUX << 12) | (len(old_linux) + k)
+        m[pool[k]] = (lid << 12) | (len(old_linux) + k)
 
     out = Header(h.raw)
     out.map = m
@@ -213,10 +225,10 @@ def plan_create(h, size, new_uuid=None):
     lin.type = LINUX_TYPE
     lin.uuid = new_uuid or uuid.uuid4().bytes
     lin.start, lin.end, lin.attr, lin.name = data_end, top, 0, 'Linux'
-    if len(out.parts) == 3:
-        out.parts[LINUX] = lin
+    if li is None:
+        out.parts.append(lin)      # fourth on a phone with a fixed tail partition
     else:
-        out.parts.append(lin)
+        out.parts[li] = lin
     raw = out.pack()
     out = Header(raw)
     check_shape(out)
@@ -224,14 +236,22 @@ def plan_create(h, size, new_uuid=None):
 
 
 def plan_remove(h, saved=None):
-    """Spec 6.5 step 2: back to System + Data, Data to the bound."""
+    """Spec 6.5 step 2: back to System + Data, Data to the bound.
+
+    On a disk whose third partition is not Linux but a fixed payload (the 4S's
+    DRAv6, at the top), Linux is the fourth: it is dropped, and that partition
+    is left exactly as it was, extent and chunk."""
     check_shape(h)
     expect_stock_pair(h)
-    if len(h.parts) != 3 or h.parts[LINUX].name != 'Linux':
+    last = len(h.parts) - 1
+    if len(h.parts) not in (3, 4) or h.parts[last].name != 'Linux':
         raise LwvmError('no Linux volume to remove')
     data = h.parts[DATA]
     keep = {p: h.chunks_of(p) for p in (SYSTEM, DATA)}
     if saved is not None:
+        if len(h.parts) != 3:
+            raise LwvmError('a two-volume saved header does not fit: this disk keeps %s '
+                            'after Data' % h.parts[LINUX].name)
         s = Header(saved)
         check_shape(s)
         expect_stock_pair(s)
@@ -250,12 +270,13 @@ def plan_remove(h, saved=None):
         if s.media_guid != h.media_guid:
             raise LwvmError('the saved header has another media GUID')
         return s, bytes(saved)
-    top = h.parts[LINUX].end                    # where Data ended before Linux
+    lin = h.chunks_of(last)
+    top = h.parts[last].end                     # where Data ended before Linux
     n_now = data.chunks()
     n_old = ceil_chunks(top - data.start)
-    pool = sorted(h.chunks_of(LINUX).values()) + h.free_chunks()
+    pool = sorted(lin.values()) + h.free_chunks()
     m = list(h.map)
-    for c in h.chunks_of(LINUX).values():
+    for c in lin.values():
         m[c] = M_FREE
     if n_old - n_now > len(pool):
         raise LwvmError('not enough chunks to give Data back')
@@ -263,7 +284,7 @@ def plan_remove(h, saved=None):
         m[pool[k]] = (DATA << 12) | i
     out = Header(h.raw)
     out.map = m
-    out.parts = out.parts[:2]
+    out.parts = out.parts[:last]
     out.parts[DATA].end = top
     raw = out.pack()
     out = Header(raw)
@@ -358,6 +379,33 @@ def selftest(d):
     _, sg, _ = plan_create(hs, 10 << 30)
     case('  ... grow to 10 GiB keeps the end, iOS accepts',
          Header(sg).parts[LINUX].end == BOUND - 17 * BLOCK and ios_check(sg)[:2] == (0, 0))
+    # a 4S-shaped disk: Data followed by a fixed payload partition (DRAv6), so
+    # Linux is the fourth volume, in the tail of Data's extent
+    fa = bytearray(now)
+    tail = Part(now[ENTRIES + 128 * 2:ENTRIES + 128 * 3])
+    tail.type, tail.name = HFS_TYPE, 'Apple HFS/HFS+'
+    fa[ENTRIES + 128 * 2:ENTRIES + 128 * 3] = tail.pack()
+    fixed = Header(bytes(fa)).pack()
+    hf = Header(fixed)
+    case('fixed tail partition: iOS accepts the three-volume header',
+         ios_check(fixed, fixcrc=False)[:2] == (0, 0))
+    _, fc, _ = plan_create(hf, 4 << 30)
+    hc = Header(fc)
+    case('  ... create 4 GiB: Linux is fourth, ending where the payload starts',
+         hc.parts[3].name == 'Linux' and hc.parts[3].end == hf.parts[2].start
+         and hc.parts[3].start == hc.parts[DATA].end
+         and hc.parts[3].chunks() == ceil_chunks(4 << 30)
+         and ios_check(fc, fixcrc=False)[:2] == (0, 0))
+    case('  ... the payload keeps its entry and its chunk',
+         hc.parts[2].pack() == hf.parts[2].pack() and hc.chunks_of(2) == hf.chunks_of(2))
+    _, fr = plan_remove(hc)
+    case('  ... remove by the inverse rule gives the three-part header back',
+         fr[ENTRIES:MAP] == fixed[ENTRIES:MAP] and ios_check(fr)[:2] == (0, 0))
+    try:
+        plan_remove(hc, two)
+        case('  ... a saved two-volume header is refused', False)
+    except LwvmError:
+        case('  ... a saved two-volume header is refused', True)
     for bad in (0, BLOCK - 1, BOUND - LOW - BLOCK * (MIN_HFS_BLOCKS - 1)):
         try:
             plan_create(Header(two), bad)

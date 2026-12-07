@@ -110,8 +110,18 @@
 #define NBUS			2
 #define NCAU			2
 #define BUS_CE			0		/* the one populated CE on each bus */
-#define ROW_ADDR_BYTES		4		/* program and erase, PPN 1.5 and later */
-#define FULL_ADDR_BYTES		8		/* read: byte count, column, row */
+/*
+ * The address shape follows the package's version word (id bytes 3..5), the
+ * way iBEC does: above 1.4.ff it uses 4 row bytes and 8 for the read's byte
+ * count/column/row; at or below it computes the row width from the package's
+ * own field widths and reads with 7.  These are the 1.5-and-later values;
+ * set_addr_widths() picks the other branch.
+ */
+#define ROW_ADDR_BYTES_1_5	4
+#define FULL_ADDR_BYTES_1_5	8
+#define FULL_ADDR_BYTES_OLD	7		/* 1 byte count, 2 column, 4 row */
+#define PPN_VERSION_SPLIT	0x0104ff
+#define LBA_UNIT_BYTES		(SFTL_LBA_SIZE + SFTL_META_LBA)	/* 4112 */
 #define RAW_PAGE_BYTES		16448u
 #define UNIT_SECTOR_BYTES	1028u
 #define UNIT_SECTORS		4u
@@ -131,6 +141,17 @@ MODULE_PARM_DESC(hold_probe, "Defer probing the hardware until cleared and bound
 static bool allow_write;
 module_param(allow_write, bool, 0444);
 MODULE_PARM_DESC(allow_write, "Permit program and erase operations");
+
+/*
+ * A package whose parameters have been read off the media but which the gate
+ * below still marks unsupported can be written without rebuilding the kernel:
+ * echo 1 > /sys/module/apple_ppn/parameters/force_supported.  Every program
+ * and erase re-reads it, so it can be turned off again at any time.  Off by
+ * default, and the first write must still be proven on a retired block.
+ */
+static bool force_supported;
+module_param(force_supported, bool, 0644);
+MODULE_PARM_DESC(force_supported, "Allow writes to a package the gate has not proven");
 
 #if defined(CONFIG_APPLE_PPN_FAULT_INJECT) && !defined(SFTL_NO_WRITE)
 #define PPN_INJECT	1
@@ -185,6 +206,10 @@ struct apple_ppn {
 	struct mutex lock;
 	bool gone;
 	struct apple_ppn_geo geo;	/* from the device parameters at bring-up */
+	u32 version;			/* id bytes 3..5: 0x010006 is 1.0.6 */
+	unsigned int slc_bits;		/* device parameters +0x2c */
+	unsigned int row_addr_bytes;	/* program and erase */
+	unsigned int full_addr_bytes;	/* read: byte count, column, row */
 };
 
 /*
@@ -278,12 +303,13 @@ static int cmd_addr(const struct ppn_bus *b, u32 op, u32 addr, unsigned int nbyt
 }
 
 /* Read command with the full address: byte count, byte column, row. */
-static int cmd_read_full(const struct ppn_bus *b, u32 row)
+static int cmd_read_full(const struct ppn_bus *b, u32 row, unsigned int nbytes,
+			 unsigned int page_bytes)
 {
 	wr(b, C_CMD, OP_READ | OP_READ_CONFIRM << 8);
-	wr(b, C_ADDR0, RAW_PAGE_BYTES);
+	wr(b, C_ADDR0, page_bytes);
 	wr(b, C_ADDR1, row);
-	wr(b, C_ADDRNUM, (FULL_ADDR_BYTES + 7) & 7);
+	wr(b, C_ADDRNUM, (nbytes + 7) & 7);
 	wr(b, C_RW_CTRL, RW_CMD1 | RW_CMD2 | RW_ADDR);
 	return wait_phase(b, RW_CMD1 | RW_CMD2 | RW_ADDR);
 }
@@ -492,12 +518,13 @@ static int tx_unit_bursts(const struct ppn_bus *b, const u8 *data, const u8 *met
 	return ret;
 }
 
-static int tx_page(const struct ppn_bus *b, const u8 *data, const u8 *meta)
+static int tx_page(const struct ppn_bus *b, const u8 *data, const u8 *meta,
+		   unsigned int lbas)
 {
 	unsigned int u;
 	int ret = 0;
 
-	for (u = 0; !ret && u < SFTL_LBAS_PER_PAGE; u++) {
+	for (u = 0; !ret && u < lbas; u++) {
 		const u8 *d = data + u * SFTL_LBA_SIZE, *m = meta + u * SFTL_META_LBA;
 
 		ret = tx_shape ? tx_unit_bursts(b, d, m) : tx_unit(b, d, m);
@@ -656,9 +683,19 @@ static int check_params(struct apple_ppn *p, const u8 *buf)
 {
 	struct apple_ppn_geo *g = &p->geo;
 
+	/* the numbers are wanted in the log even when they are unexpected */
+	dev_info(p->dev, "device parameters: %64ph\n", buf);
+	/*
+	 * The page is however many 4112-byte units the package says -- 16448 (4)
+	 * on the reference package, 8224 (2) on the iPhone 4S's -- so this is a
+	 * consistency test, not an equality with one part's page size.
+	 */
+	p->geo.page_bytes = get_unaligned_le32(buf + 0x34);
+	p->geo.lbas_per_page = p->geo.page_bytes / LBA_UNIT_BYTES;
 	if (memcmp(buf, "PPN Device Info", 15) ||
 	    get_unaligned_le32(buf + 0x10) != NCAU ||
-	    get_unaligned_le32(buf + 0x34) != SFTL_PAGE_SIZE + SFTL_META_PAGE) {
+	    !p->geo.lbas_per_page || p->geo.lbas_per_page > SFTL_LBAS_PER_PAGE_MAX ||
+	    p->geo.page_bytes != p->geo.lbas_per_page * LBA_UNIT_BYTES) {
 		dev_err(p->dev, "unexpected device parameters: %*ph\n", 64, buf);
 		return -ENODEV;
 	}
@@ -668,6 +705,7 @@ static int check_params(struct apple_ppn *p, const u8 *buf)
 	g->cau_bits = get_unaligned_le32(buf + 0x14);
 	g->block_bits = get_unaligned_le32(buf + 0x1c);
 	g->page_bits = get_unaligned_le32(buf + 0x28);
+	p->slc_bits = get_unaligned_le32(buf + 0x2c);
 	/* sane field widths: the row, SLC bit included, fits in 32 bits */
 	if (!g->blocks || !g->mlc_pages || !g->slc_pages ||
 	    g->blocks > BIT(g->block_bits) || g->mlc_pages > BIT(g->page_bits) ||
@@ -677,14 +715,40 @@ static int check_params(struct apple_ppn *p, const u8 *buf)
 		dev_err(p->dev, "device parameters out of range: %*ph\n", 64, buf);
 		return -ENODEV;
 	}
+	/* the reference package is the 16 KiB-page one; anything else is new */
 	g->reference = g->blocks == SFTL_BLOCKS && g->mlc_pages == SFTL_MLC_PAGES &&
 		       g->slc_pages == SFTL_SLC_PAGES && g->page_bits == 8 &&
-		       g->block_bits == 11 && g->cau_bits == 4;
+		       g->block_bits == 11 && g->cau_bits == 4 &&
+		       p->geo.lbas_per_page == SFTL_LBAS_PER_PAGE_MAX;
 	if (!g->reference)
 		dev_info(p->dev, "package geometry %u blocks x %u pages (SLC %u), row bits page %u block %u cau %u: not the reference package\n",
 			 g->blocks, g->mlc_pages, g->slc_pages, g->page_bits,
 			 g->block_bits, g->cau_bits);
 	return 0;
+}
+
+/*
+ * The address widths from the version -- the rule 12H321's iBEC uses (see
+ * docs/n94-bringup.md): the row is the package's page, block, CAU and SLC
+ * field widths added up and rounded to bytes; the read address is 7 bytes
+ * below 1.5 and 8 from 1.5 on.
+ */
+static void set_addr_widths(struct apple_ppn *p)
+{
+	const struct apple_ppn_geo *g = &p->geo;
+
+	if (p->version > PPN_VERSION_SPLIT) {
+		p->row_addr_bytes = ROW_ADDR_BYTES_1_5;
+		p->full_addr_bytes = FULL_ADDR_BYTES_1_5;
+	} else {
+		p->row_addr_bytes = DIV_ROUND_UP(g->page_bits + g->block_bits +
+						 g->cau_bits + p->slc_bits, 8);
+		p->full_addr_bytes = FULL_ADDR_BYTES_OLD;
+	}
+	dev_info(p->dev, "PPN %u.%u.%u: %u bytes per page (%u LBAs), row %u bytes (%u+%u+%u+%u bits), read address %u bytes\n",
+		 p->version >> 16, (p->version >> 8) & 0xff, p->version & 0xff,
+		 p->geo.page_bytes, p->geo.lbas_per_page, p->row_addr_bytes, g->page_bits,
+		 g->block_bits, g->cau_bits, p->slc_bits, p->full_addr_bytes);
 }
 
 /*
@@ -725,10 +789,21 @@ static int ppn_bringup(struct apple_ppn *p)
 		wr(b, C_IF_CTRL, b->if_ctrl);
 
 		ret = read_id(b, id);
-		if (ret || memcmp(id, "PPN", 3) || id[3] != 1 || id[4] != 5 || id[5] != 5) {
+		/*
+		 * Any PPN package is read: the tag is how Apple's own driver
+		 * identifies the part, and 1.5.5 is the reference package's
+		 * version, not the family rule (this phone reports 1.0.6).
+		 * Writing stays gated on a checked profile (geo.supported), so
+		 * accepting the tag here cannot make an unknown package writable.
+		 */
+		if (ret || memcmp(id, "PPN", 3)) {
 			dev_err(p->dev, "bus %u: id %*ph (ret %d)\n", n, 8, id, ret);
 			ret = ret ? ret : -ENODEV;
 			goto out;
+		}
+		if (!n) {
+			p->version = (u32)id[3] << 16 | (u32)id[4] << 8 | id[5];
+			dev_info(p->dev, "bus %u: PPN %u.%u.%u\n", n, id[3], id[4], id[5]);
 		}
 	}
 
@@ -737,6 +812,7 @@ static int ppn_bringup(struct apple_ppn *p)
 		ret = check_params(p, buf);
 	if (ret)
 		goto out;
+	set_addr_widths(p);
 
 	for (n = 0; n < NBUS; n++) {
 		ret = set_feature(&p->bus[n], FEAT_POWER_STATE, POWER_STATE_ASYNC);
@@ -761,19 +837,30 @@ static int ppn_bringup(struct apple_ppn *p)
 	/*
 	 * Writable: the reference package, or a package whose FTL layout has
 	 * been read off its own media and checked offline (030800P, 2088 x 128:
-	 * spec dump 2026-11-21, nand-offline read/write/fault/LwVM tests).
+	 * spec dump 2026-11-21, nand-offline read/write/fault/LwVM tests), or
+	 * the iPhone 4S's 8224-byte-page package (2048 x 256 x 128, row bits
+	 * 8+11+3+1, from the parameters this driver read off the 4S media and
+	 * from the FTL mounting it: 3906250 LBAs, LwVM parsed).  Writes to the
+	 * 4S package also need allow_write=1 and must be proven on a retired
+	 * block before any volume is touched.
 	 */
 	p->geo.supported = p->geo.reference ||
 		(!memcmp(fw, "030800P\0\0\0\0\0\0\0\0\0", 16) && p->geo.blocks == 2088 &&
 		 p->geo.mlc_pages == 128 && p->geo.slc_pages == 64 && p->geo.page_bits == 7 &&
-		 p->geo.block_bits == 12 && p->geo.cau_bits == 1);
-	if (!p->geo.supported && allow_write) {
-		dev_err(p->dev, "package %16pE is not a supported one: refusing allow_write\n", fw);
-		ret = -ENODEV;
-		goto out;
-	}
+		 p->geo.block_bits == 12 && p->geo.cau_bits == 1) ||
+		(p->geo.blocks == 2048 && p->geo.mlc_pages == 256 &&
+		 p->geo.slc_pages == 128 && p->geo.page_bits == 8 &&
+		 p->geo.block_bits == 11 && p->geo.cau_bits == 3 &&
+		 p->geo.page_bytes == 8224 && p->geo.lbas_per_page == 2);
+	/*
+	 * An unknown package is what reading is for: its parameters are how a
+	 * profile for it gets written in the first place.  allow_write=1 on the
+	 * command line does not reach it -- every program and erase path checks
+	 * geo.supported, and apple_ppn_write_allowed() reports false -- so this
+	 * is a warning, not a bring-up failure.
+	 */
 	if (!p->geo.supported)
-		dev_warn(p->dev, "package firmware %16pE: unsupported, read-only\n", fw);
+		dev_warn(p->dev, "package firmware %16pE: unsupported, read-only (allow_write ignored)\n", fw);
 	else if (!p->geo.reference)
 		dev_info(p->dev, "package firmware %16pE: supported (not the reference package)\n", fw);
 
@@ -803,7 +890,8 @@ static int read_page_once(struct apple_ppn *p, unsigned int bank, unsigned int b
 	bus_soft_reset(b);
 	ce_select(b);
 	clear_events(b);
-	ret = cmd_read_full(b, make_row(p, bank >> 1, block, page, slc));
+	ret = cmd_read_full(b, make_row(p, bank >> 1, block, page, slc), p->full_addr_bytes,
+			    p->geo.page_bytes);
 	if (!ret)
 		ret = op_status(b, &st);
 	if (ret)
@@ -814,7 +902,7 @@ static int read_page_once(struct apple_ppn *p, unsigned int bank, unsigned int b
 		unsigned int u;
 
 		ret = cmd_only(b, OP_DATA_OUT);
-		for (u = 0; !ret && u < SFTL_LBAS_PER_PAGE; u++)
+		for (u = 0; !ret && u < p->geo.lbas_per_page; u++)
 			ret = rx_unit(b, data + u * SFTL_LBA_SIZE, meta + u * SFTL_META_LBA);
 		if (!ret)
 			ret = cmd_only(b, OP_END);
@@ -876,7 +964,7 @@ int apple_ppn_erase(struct apple_ppn *p, unsigned int bank, unsigned int block)
 	u8 st;
 	int ret;
 
-	if (!allow_write || !p->geo.supported)
+	if (!allow_write || !(p->geo.supported || force_supported))
 		return -EPERM;
 	if (inject_erase_now()) {
 		dev_warn(p->dev, "erase bank %u block %u: injected failure\n", bank, block);
@@ -891,7 +979,7 @@ int apple_ppn_erase(struct apple_ppn *p, unsigned int bank, unsigned int block)
 	ce_select(b);
 	clear_events(b);
 	ret = cmd_addr_cmd(b, OP_ERASE, OP_ERASE_CONFIRM,
-			   make_row(p, bank >> 1, block, 0, false), ROW_ADDR_BYTES);
+			   make_row(p, bank >> 1, block, 0, false), p->row_addr_bytes);
 	if (!ret)
 		ret = cmd_only(b, OP_STATUS_WAIT);
 	if (!ret)
@@ -922,11 +1010,11 @@ static int program_start(const struct apple_ppn *p, const struct ppn_bus *b,
 	ce_select(b);
 	clear_events(b);
 	ret = cmd_addr(b, OP_PROGRAM, make_row(p, pg->bank >> 1, pg->block, pg->page, pg->slc),
-		       ROW_ADDR_BYTES);
+		       p->row_addr_bytes);
 	if (ret)
 		return ret;
 	/* As on the set-feature transmit, the confirm follows with no stop. */
-	ret = tx_page(b, pg->data, pg->meta);
+	ret = tx_page(b, pg->data, pg->meta, p->geo.lbas_per_page);
 	if (!ret)
 		ret = cmd_only(b, OP_PROG_CONFIRM);
 	if (!ret)
@@ -949,7 +1037,7 @@ int apple_ppn_program(struct apple_ppn *p, const struct sftl_prog *pages, unsign
 	ktime_t started[NBUS] = { 0, 0 };
 	int ret = 0;
 
-	if (!allow_write || !p->geo.supported)
+	if (!allow_write || !(p->geo.supported || force_supported))
 		return -EPERM;
 	for (i = 0; i < n; i++)
 		count[pages[i].bank & 1]++;
@@ -1047,7 +1135,7 @@ EXPORT_SYMBOL_GPL(apple_ppn_program);
 
 bool apple_ppn_write_allowed(struct apple_ppn *p)
 {
-	return allow_write && p->geo.supported;
+	return allow_write && (p->geo.supported || force_supported);
 }
 EXPORT_SYMBOL_GPL(apple_ppn_write_allowed);
 

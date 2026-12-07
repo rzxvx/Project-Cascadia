@@ -29,10 +29,17 @@ typedef uint64_t u64;
 
 #define SFTL_BANKS		4
 #define SFTL_LBA_SIZE		4096u
-#define SFTL_LBAS_PER_PAGE	4u
-#define SFTL_PAGE_SIZE		16384u
 #define SFTL_META_LBA		16u
-#define SFTL_META_PAGE		(SFTL_META_LBA * SFTL_LBAS_PER_PAGE)
+/*
+ * A page is a whole number of 4112-byte units, one 4096-byte LBA plus its 16
+ * metadata bytes each: 4 per 16448-byte page on the iPad mini 1, 2 per
+ * 8224-byte page on the iPhone 4S.  The count comes from the package, so the
+ * FTL geometry carries it; these are the layout's upper bounds, and the only
+ * page shape anything may be sized by at build time.
+ */
+#define SFTL_LBAS_PER_PAGE_MAX	4u
+#define SFTL_PAGE_SIZE_MAX	(SFTL_LBAS_PER_PAGE_MAX * (SFTL_LBA_SIZE + SFTL_META_LBA))
+#define SFTL_META_PAGE_MAX	(SFTL_META_LBA * SFTL_LBAS_PER_PAGE_MAX)
 
 /*
  * The package's geometry and the FTL layout iOS uses on it.  Three packages are
@@ -43,7 +50,8 @@ typedef uint64_t u64;
  *   040471P_SNDSK_19   1056 blocks x 256 pages, 1047 SBs of 4096 LBAs (read-only)
  *
  * Everything below follows from blocks, pages and the superblock count; the
- * tree minimum and one word of the signature block are as found on media.
+ * tree minimum and two words of the signature block (8 and 12, which differ
+ * per package) are as found on media.
  * sftl_geo_select() sets the profile before sftl_init(); the superblock count
  * differs between units of one package, and sftl_load_vfl() replaces the
  * profile's with the VFL header's (sftl_geo_set_num_sb()).
@@ -52,11 +60,16 @@ struct sftl_geo {
 	const char *name;
 	u32 blocks;		/* per bank */
 	u32 mlc_pages, slc_pages;
+	u32 lbas_per_page;	/* 4096-byte LBAs in one page, from the package */
+	u32 page_bytes;		/* lbas_per_page * (SFTL_LBA_SIZE + SFTL_META_LBA) */
+	u32 meta_page;		/* lbas_per_page * SFTL_META_LBA */
 	u32 lbas_per_sb;	/* banks x MLC pages x LBAs per page */
 	u32 num_sb;		/* superblocks 0 .. num_sb-1 (VFL header) */
 	u32 total_lbas;		/* reported + 16 hidden */
 	u32 vfl_a, vfl_b;	/* VFL context blocks of every bank */
 	u32 tree_min;		/* tree LBAs of the smallest context iOS writes */
+	u32 vba_sentinel;	/* tree's "no mapping" VBA, which is per package */
+	u32 sig_word8;		/* signature block, u32 at 128 + 4 * 8 */
 	u32 sig_word12;		/* signature block, u32 at 128 + 4 * 12 */
 	/* context layout, in LBAs: base, stats, SB array, user seqs, read counts */
 	u32 sec_lbas[5];
@@ -64,7 +77,7 @@ struct sftl_geo {
 };
 
 extern struct sftl_geo sftl_geo;
-int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages);
+int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages, u32 lbas_per_page);
 int sftl_geo_set_num_sb(u32 num_sb);
 
 /* Upper bounds over the known packages, for arrays sized at build time. */
@@ -74,6 +87,16 @@ int sftl_geo_set_num_sb(u32 num_sb);
 #define SFTL_MAX_SB		(SFTL_MAX_BLOCKS - 2)
 #define SFTL_MAX_CTX_TREE_VBA	32u
 
+#define SFTL_LBAS_PER_PAGE	(sftl_geo.lbas_per_page)
+#define SFTL_PAGE_SIZE		(sftl_geo.page_bytes)
+#define SFTL_META_PAGE		(sftl_geo.meta_page)
+/*
+ * The bytes of a page that carry LBAs.  A page buffer is never this big (it
+ * also holds the metadata), so anywhere LBAs of one page are addressed as one
+ * run this is the stride -- 16384 on the reference package, where it equals
+ * the page, and 8192 on the iPhone 4S's, where it does not.
+ */
+#define SFTL_PAGE_DATA		(SFTL_LBAS_PER_PAGE * SFTL_LBA_SIZE)
 #define SFTL_BLOCKS		(sftl_geo.blocks)
 #define SFTL_MLC_PAGES		(sftl_geo.mlc_pages)
 #define SFTL_SLC_PAGES		(sftl_geo.slc_pages)
@@ -81,6 +104,7 @@ int sftl_geo_set_num_sb(u32 num_sb);
 #define SFTL_NUM_SB		(sftl_geo.num_sb)
 #define SFTL_TOTAL_LBAS		(sftl_geo.total_lbas)
 #define SFTL_TREE_LBAS		(sftl_geo.tree_min)
+#define SFTL_VBA_SENTINEL	(sftl_geo.vba_sentinel)
 #define SFTL_CTX_TREE_VBA	(sftl_geo.ctx_tree_vba)
 #define SFTL_CTX_LBAS		(SFTL_CTX_TREE_VBA + SFTL_TREE_LBAS)	/* fixed part + smallest tree */
 #define SFTL_CTX_PAGES		(SFTL_CTX_LBAS / SFTL_LBAS_PER_PAGE)
@@ -230,7 +254,7 @@ struct sftl_writer {
 	struct sftl_frontier fr;
 
 	u8 *check_data;
-	u8 check_meta[SFTL_META_PAGE];
+	u8 check_meta[SFTL_META_PAGE_MAX];
 	u8 *btoc_img;
 	u8 *ctx_pages;			/* SFTL_CTX_MAX_PAGES of data, then meta */
 	struct sftl_prog *ctx_prog;
@@ -308,9 +332,9 @@ struct sftl {
 	u8 *io_data;
 	u8 *io_meta;
 	u8 *aux_data;
-	u8 aux_meta[SFTL_META_PAGE];
+	u8 aux_meta[SFTL_META_PAGE_MAX];
 	u8 *cache_data;
-	u8 cache_meta[SFTL_META_PAGE];
+	u8 cache_meta[SFTL_META_PAGE_MAX];
 	bool cache_valid;
 	u8 cache_bank;
 	u16 cache_block;

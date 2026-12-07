@@ -145,7 +145,7 @@ static int open_frontier(struct sftl *fs)
 
 static u32 nb_for_entries(u32 entries)
 {
-	return entries + 1 <= SFTL_PAGE_SIZE / 16 ? 4 : 8;
+	return entries + 1 <= SFTL_PAGE_DATA / 16 ? 4 : 8;
 }
 
 /* Would a page with up to 4 more entries still fit? */
@@ -153,7 +153,7 @@ static bool frontier_has_room(const struct sftl_frontier *fr)
 {
 	u32 ents = fr->nent + SFTL_LBAS_PER_PAGE;
 
-	if (ents + 1 > 2 * SFTL_PAGE_SIZE / 16)
+	if (ents + 1 > 2 * SFTL_PAGE_DATA / 16)
 		return false;
 	return fr->next + SFTL_LBAS_PER_PAGE <= fr->capacity - nb_for_entries(ents);
 }
@@ -193,7 +193,7 @@ static int batch_flush(struct sftl *fs)
 		if (ret)
 			return frontier_fail(fs, "verify read", ret);
 		if ((st != SFTL_ST_OK && st != SFTL_ST_REFRESH) ||
-		    memcmp(w->check_data, p->data, SFTL_PAGE_SIZE) ||
+		    memcmp(w->check_data, p->data, SFTL_PAGE_DATA) ||
 		    memcmp(w->check_meta, p->meta, SFTL_META_PAGE))
 			return frontier_fail(fs, "verify", -EIO);
 	}
@@ -273,7 +273,7 @@ static int frontier_close(struct sftl *fs)
 	struct sftl_writer *w = fs->wr;
 	struct sftl_frontier *fr = &w->fr;
 	struct sftl_prog prog[2];
-	u8 metas[2 * SFTL_META_PAGE];
+	u8 metas[2 * SFTL_META_PAGE_MAX];
 	u32 nb, i, np, sb = fr->sb;
 	int ret;
 
@@ -345,8 +345,8 @@ static int frontier_close(struct sftl *fs)
 
 		ret = fs->ops->read_page(fs->hw, prog[i].bank, sb, prog[i].page, false,
 					 w->check_data, w->check_meta, &st);
-		if (!ret && (st != SFTL_ST_OK || memcmp(w->check_data, prog[i].data,
-		    SFTL_PAGE_SIZE) || memcmp(w->check_meta, prog[i].meta, SFTL_META_PAGE)))
+		if (!ret && (st != SFTL_ST_OK || 		    memcmp(w->check_data, prog[i].data, SFTL_PAGE_DATA) ||
+		    memcmp(w->check_meta, prog[i].meta, SFTL_META_PAGE)))
 			ret = -EIO;
 	}
 	if (ret) {
@@ -486,7 +486,7 @@ int sftl_context_write(struct sftl *fs, u32 sb)
 {
 	struct sftl_writer *w = fs->wr;
 	struct sftl_prog *prog = w->ctx_prog;
-	u8 *metas = w->ctx_pages + SFTL_CTX_MAX_PAGES * SFTL_PAGE_SIZE;
+	u8 *metas = w->ctx_pages + SFTL_CTX_MAX_PAGES * SFTL_PAGE_DATA;
 	u64 weave = fs->next_weave;
 	u32 i, nlbas = 0, np;
 	int ret;
@@ -502,7 +502,7 @@ int sftl_context_write(struct sftl *fs, u32 sb)
 		prog[i].slc = false;
 		prog[i].block = (u16)sb;
 		prog[i].page = (u16)(i / SFTL_BANKS);
-		prog[i].data = w->ctx_pages + i * SFTL_PAGE_SIZE;
+		prog[i].data = w->ctx_pages + i * SFTL_PAGE_DATA;
 		prog[i].meta = metas + i * SFTL_META_PAGE;
 	}
 	fs->next_weave = weave + nlbas;
@@ -514,7 +514,7 @@ int sftl_context_write(struct sftl *fs, u32 sb)
 		ret = fs->ops->read_page(fs->hw, prog[i].bank, sb, prog[i].page,
 					 false, w->check_data, w->check_meta, &st);
 		if (!ret && (st != SFTL_ST_OK ||
-		    memcmp(w->check_data, prog[i].data, SFTL_PAGE_SIZE) ||
+		    memcmp(w->check_data, prog[i].data, SFTL_PAGE_DATA) ||
 		    memcmp(w->check_meta, prog[i].meta, SFTL_META_PAGE)))
 			ret = -EIO;
 	}
@@ -1056,7 +1056,8 @@ int sftl_writer_start(struct sftl *fs, unsigned int verify_every)
 		return -ENOMEM;
 	{
 		static const u32 expected[] = {
-			0x776d7278, 0, 6, 1, 1, 0, 2, 2, 0x20000, 0, 1, 0, 0 /* sig_word12 */, 2,
+			0x776d7278, 0, 6, 1, 1, 0, 2, 2, 0 /* sig_word8 */, 0, 1, 0,
+			0 /* sig_word12 */, 2,
 		};
 		u8 st;
 		unsigned int i;
@@ -1065,13 +1066,29 @@ int sftl_writer_start(struct sftl *fs, unsigned int verify_every)
 					 sig, fs->io_meta, &st);
 		if (!ret && st != SFTL_ST_OK)
 			ret = -EIO;
+		if (!ret) {
+			/* What this unit's own VFL signature block holds, before the
+			 * comparison: the profile's words came from other packages. */
+			sftl_info("signature block %u/%u: 32/36 %08x/%08x",
+				  fs->sig_bank, fs->sig_block,
+				  sftl_get32(sig + 32), sftl_get32(sig + 36));
+			for (i = 0; i < 14; i++)
+				sftl_info("signature word %u = 0x%08x", i,
+					  sftl_get32(sig + 128 + 4 * i));
+		}
 		if (!ret && (sftl_get32(sig + 32) != 1 ||
 			     sftl_get32(sig + 36) != 0x600))
 			ret = -EPERM;
-		for (i = 0; !ret && i < 14; i++)
-			if (sftl_get32(sig + 128 + 4 * i) !=
-			    (i == 12 ? sftl_geo.sig_word12 : expected[i]))
+		for (i = 0; !ret && i < 14; i++) {
+			u32 want = i == 8 ? sftl_geo.sig_word8 :
+				  i == 12 ? sftl_geo.sig_word12 : expected[i];
+
+			if (sftl_get32(sig + 128 + 4 * i) != want) {
+				sftl_err("signature word %u is 0x%08x, expected 0x%08x",
+					 i, sftl_get32(sig + 128 + 4 * i), want);
 				ret = -EPERM;
+			}
+		}
 	}
 	sftl_free(sig);
 	if (ret) {
@@ -1089,10 +1106,10 @@ int sftl_writer_start(struct sftl *fs, unsigned int verify_every)
 	w->meta_pool = sftl_alloc(SFTL_BATCH_PAGES * SFTL_META_PAGE);
 	w->pend_lba = sftl_alloc(SFTL_BATCH_PAGES * SFTL_LBAS_PER_PAGE * sizeof(u32));
 	w->pend_vba = sftl_alloc(SFTL_BATCH_PAGES * SFTL_LBAS_PER_PAGE * sizeof(u32));
-	w->entries = sftl_alloc(2 * SFTL_PAGE_SIZE / 16 * sizeof(*w->entries));
+	w->entries = sftl_alloc(2 * SFTL_PAGE_DATA / 16 * sizeof(*w->entries));
 	w->check_data = sftl_alloc(SFTL_PAGE_SIZE);
 	w->btoc_img = sftl_alloc(2 * SFTL_PAGE_SIZE);
-	w->ctx_pages = sftl_alloc(SFTL_CTX_MAX_PAGES * (SFTL_PAGE_SIZE + SFTL_META_PAGE));
+	w->ctx_pages = sftl_alloc(SFTL_CTX_MAX_PAGES * (SFTL_PAGE_DATA + SFTL_META_PAGE));
 	w->ctx_prog = sftl_alloc(SFTL_CTX_MAX_PAGES * sizeof(*w->ctx_prog));
 	w->gc_list = sftl_alloc(SFTL_MAX_VICTIMS * SFTL_LBAS_PER_SB * sizeof(u32));
 	w->victim_map = sftl_alloc((SFTL_NUM_SB + 7) / 8);

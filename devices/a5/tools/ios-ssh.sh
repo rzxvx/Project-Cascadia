@@ -39,8 +39,11 @@ usbmuxd); or: sudo systemctl start usbmuxd.  Or over Wi-Fi: IOS_HOST=<the iPad's
         [ -n "$(python3 "$IOS_REPO/lib/usbmux.py" list)" ] \
             || fail "no iOS device on USB: the iPad booted into iOS, unlocked, on the cable?
 (Or over Wi-Fi: IOS_HOST=<the iPad's IP>)"
-        IOS_SSH=(-o "ProxyCommand=python3 '$IOS_REPO/lib/usbmux.py' connect ${IOS_PORT:-22}" root@ios)
-        echo "==> iOS over USB (usbmuxd)"
+        # IOS_UDID picks one of several devices on the cable (lib/usbmux.py
+        # connect takes the UDID); without it, usbmuxd's first one
+        IOS_SSH=(-o "ProxyCommand=python3 '$IOS_REPO/lib/usbmux.py' connect ${IOS_PORT:-22}${IOS_UDID:+ $IOS_UDID}" root@ios)
+        if [ -n "${IOS_UDID:-}" ]; then echo "==> iOS over USB (usbmuxd, UDID $IOS_UDID)"
+        else echo "==> iOS over USB (usbmuxd)"; fi
     fi
 }
 

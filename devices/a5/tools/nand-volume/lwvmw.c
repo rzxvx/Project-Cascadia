@@ -134,8 +134,10 @@ int lwvmw_run(const struct lwvmw_args *a)
 	ret = sftl_read_lba(fs, LBA_PRIMARY, p, m16);
 	if (!ret)
 		ret = sftl_read_lba(fs, LBA_BACKUP, b, NULL);
-	if (ret)
+	if (ret) {
+		sftl_err("lwvmw: reading the header copies failed (%d)", ret);
 		goto out;
+	}
 	sftl_info("lwvmw: LBA 0 metadata type %02x user %08x", m16[0], sftl_get32(m16 + 12));
 	if (!memcmp(p, a->from, SFTL_LBA_SIZE) && !memcmp(b, a->from, SFTL_LBA_SIZE)) {
 		need_backup = need_primary = true;
@@ -151,8 +153,20 @@ int lwvmw_run(const struct lwvmw_args *a)
 		ret = -ESTALE;
 		goto out;
 	}
+	/*
+	 * The LBAs beside the header copies are watched so a write cannot move
+	 * them.  On media whose first partition starts past them (the iPhone 4S:
+	 * System at LBA 24576) they are not in the chunk map at all, so -EIO is
+	 * the expected answer; the same answer after the write keeps them
+	 * consistent, and near[i] == 0 records that nothing is there to watch.
+	 */
 	for (i = 0; i < 6; i++) {
 		ret = sftl_read_lba(fs, neighbours[i], p, NULL);
+		if (ret == -EIO) {
+			near[i] = 0;
+			ret = 0;
+			continue;
+		}
 		if (ret)
 			goto out;
 		near[i] = fnv(p, SFTL_LBA_SIZE);
@@ -178,8 +192,15 @@ int lwvmw_run(const struct lwvmw_args *a)
 	}
 	for (i = 0; i < 6; i++) {
 		ret = sftl_read_lba(fs, neighbours[i], p, NULL);
-		if (ret)
+		if (ret == -EIO && near[i] == 0) {
+			ret = 0;
+			continue;
+		}
+		if (ret) {
+			sftl_err("lwvmw: reading neighbour LBA %u failed (%d)",
+				 neighbours[i], ret);
 			goto out;
+		}
 		if (fnv(p, SFTL_LBA_SIZE) != near[i]) {
 			sftl_err("lwvmw: LBA %u changed", neighbours[i]);
 			ret = -EIO;

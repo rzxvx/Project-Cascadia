@@ -165,6 +165,30 @@ DOCKER_EXTRA=()
 IPSW_NAME="iPad2,5_8.4.1_12H321_Restore.ipsw"
 IPSW_URL="https://secure-appldnld.apple.com/ios8.4.1/031-31249-20150812-75235CC6-3C8F-11E5-848D-BE1A3A53DB92/$IPSW_NAME"
 
+# The Apple files the boot chain is derived from, where this board's fetch puts
+# them: the iPad mini's come out of its whole 8.4.1 IPSW (scripts/build-firmware.sh),
+# the iPhone 4S's out of its own by HTTP range, four members only
+# (tools/n94-firmware.sh, iPhone4,1_8.4.1_12H321 -- same build number).
+fw_dir() {
+    case "$BOARD" in
+        n94) echo "$ROOT/build/n94/firmware" ;;
+        *)   echo "$ROOT/build/firmware" ;;
+    esac
+}
+# True when this board's boot chain is already on disk (what step 4 checks).
+fw_done() {
+    local fw; fw=$(fw_dir)
+    case "$BOARD" in
+        n94)
+            [ -f "$fw/iBEC.patched.autogo.plain.dfu" ] && [ -f "$fw/iBSS.patched" ] &&
+            [ -f "$ROOT/build/n94/firmware-12H321/kernelcache.12H321.n94.macho" ] &&
+            [ -f "$ROOT/build/n94/firmware-12H321/DeviceTree.n94ap.img3.dec" ] ;;
+        *)
+            [ -f "$fw/iBEC.patched.autogo.plain.dfu" ] && [ -f "$fw/P105.mtprops" ] && [ -f "$fw/sgx543.fw" ] &&
+            { [ "$(install_disk)" != nand ] || { [ -f "$fw/iBEC.upgrade.stay" ] && [ -f "$fw/DeviceTree.dec" ] && [ -f "$fw/kernelcache.12H321.macho" ]; }; } ;;
+    esac
+}
+
 # IPSW= wins, and a wrong IPSW= is an error rather than a quiet fallback.
 # Otherwise devices/a5 and the repository's top are searched under both
 # names: the one Apple serves, so `curl -LO` followed by ./cascadia a5
@@ -261,7 +285,12 @@ cmd_doctor() {
         *)      note "note:    $(uname -s) -- untested; build may work, the rest will not" ;;
     esac
     say "boot chain (not needed to build a kernel)"
-    if p=$(find_ipsw); then note "ok:      IPSW ${p#$REPO/} (./cascadia a5 firmware)"
+    if [ "$BOARD" = n94 ]; then
+        # no whole IPSW: the four members it needs come by range request
+        if fw_done; then note "ok:      $(fw_dir) (./cascadia n94 firmware)"
+        else note "missing: the 4S's iBSS/iBEC/kernelcache/DeviceTree for ./cascadia n94 firmware"
+             note "         (about 40 MB out of iPhone4,1_8.4.1_12H321, no IPSW needed)"; fi
+    elif p=$(find_ipsw); then note "ok:      IPSW ${p#$REPO/} (./cascadia a5 firmware)"
     else note "missing: $IPSW_NAME for ./cascadia a5 firmware"
          note "         curl -LO '$IPSW_URL'"; fi
     # flash talks USB through lib/appleusb.py: pyusb (the system's or
@@ -356,9 +385,11 @@ install_disk() {
 # The NAND install boots the same kernel with the PPN node and root=/dev/ftl0p2:
 # swap the device tree in output/zImage-dtb (scripts/nand-dtb.sh).
 nand_dtb() {
-    # the iPad mini's NAND install alone: p105ap-nand-rw.dts is the mini's tree
-    [ "$BOARD" = p105 ] && [ "$(install_disk)" = nand ] || return 0
-    in_docker "bash scripts/nand-dtb.sh" | sed 's/^/    /' || fail "the NAND device tree did not build"
+    # both boards have their own NAND tree: scripts/nand-dtb.sh picks
+    # n94ap-nand-rw.dts for the 4S, p105ap-nand-rw.dts for the mini
+    case "$BOARD" in p105|n94) ;; *) return 0 ;; esac
+    [ "$(install_disk)" = nand ] || return 0
+    in_docker "BOARD=$BOARD bash scripts/nand-dtb.sh" | sed 's/^/    /' || fail "the NAND device tree did not build"
 }
 
 install_conf() {   # KEY QUESTION -> y|n, asked once
@@ -377,9 +408,9 @@ nfs_dst() { [ "$(uname -s)" = Darwin ] && echo "$HOME/cascadia-root" || echo /sr
 
 cmd_install() {
     . "$REPO/lib/host.sh"
-    local FW="$ROOT/build/firmware" desktop route disk
+    local desktop route disk
     . "$ROOT/tools/nand-volume/install-steps.sh"
-    echo "Linux on the iPad mini 1 (iPad2,5), from the start.  Each step says what it"
+    echo "Linux on $BOARD_DESC, from the start.  Each step says what it"
     echo "does; one that is done already is skipped, so this can be run again any time."
     disk=$(install_ask_disk)
     export DISK=$disk
@@ -396,7 +427,9 @@ cmd_install() {
     # or no terminal to ask on.
     local from=source m
     # NAND from a release needs one that carries the NAND pair and the tools
-    if [ "${INSTALL_FROM:-}" != source ] && m=$(a5_manifest) &&
+    # the releases are the iPad mini's: a 4S install builds its own kernel
+    # and root here rather than flashing an iPad's
+    if [ "$BOARD" = p105 ] && [ "${INSTALL_FROM:-}" != source ] && m=$(a5_manifest) &&
        { [ "$disk" != nand ] || grep -q '"name": "cascadia.deb"' "$m"; }; then
         from=prebuilt
         if [ -f "$ROOT/build/linux/Makefile" ] && [ "${INSTALL_FROM:-}" != prebuilt ] && [ -t 0 ]; then
@@ -431,16 +464,19 @@ cmd_install() {
         istep 2 "Linux's source, pinned to 6.12" "a few hundred MB"
         if [ -f "$ROOT/build/linux/Makefile" ]; then iskip "build/linux"; else isub kernel; fi
 
-        istep 3 "the Alpine system the iPad boots into" "a few minutes"
+        istep 3 "the Alpine system it boots into" "a few minutes"
         if [ -x "$ROOT/build/initramfs-root/sbin/p105-stage2" ] && [ -x "$ROOT/build/initramfs-root/usr/sbin/dropbear" ]; then
             iskip "build/initramfs-root"
         else isub rootfs; fi
     fi
 
-    istep 4 "Apple's files, from the iPad's own iOS 8.4.1 IPSW" "1.4 GB download the first time"
-    if [ -f "$FW/iBEC.patched.autogo.plain.dfu" ] && [ -f "$FW/P105.mtprops" ] && [ -f "$FW/sgx543.fw" ] &&
-       { [ "$disk" != nand ] || { [ -f "$FW/iBEC.upgrade.stay" ] && [ -f "$FW/DeviceTree.dec" ] && [ -f "$FW/kernelcache.12H321.macho" ]; }; }; then
-        iskip "build/firmware"
+    if [ "$BOARD" = n94 ]; then
+        # its own firmware, out of its own IPSW's four members
+        istep 4 "Apple's files, from the iPhone 4S's own iOS 8.4.1 IPSW" "~40 MB, four files by range request"
+    else
+        istep 4 "Apple's files, from the iPad's own iOS 8.4.1 IPSW" "1.4 GB download the first time"
+    fi
+    if fw_done; then iskip "$(fw_dir)"
     else isub firmware; fi
 
     if [ "$disk" = nand ]; then
@@ -475,6 +511,17 @@ cmd_install() {
     else isub desktop-root; fi
 
     if [ "$disk" = nand ]; then
+        if [ "$BOARD" = n94 ]; then
+            # The 4S has no Cascadia app and this tree has no prebuilt volume
+            # tooling for it: its LwVM volume is made from Linux itself
+            # (tools/nand-volume/lwvm.py, ppn_lwvmw.ko; docs/n94-bringup.md).
+            # The boot image from step 5 is the part install can make.
+            echo
+            say "done: the iPhone 4S's boot image is built"
+            echo "    boot it:    ./cascadia n94 flash --kdfu   (iOS, jailbroken, unlocked)"
+            echo "    its volume: tools/nand-volume (plan-create, then ppn_lwvmw.ko dry_run=1)"
+            return 0
+        fi
         local tar="$ROOT/build/desktop-root.tar" size
         [ $from = prebuilt ] && tar="$PREBUILT/desktop-root.tar.xz"
         [ -f "$tar" ] || tar="$PREBUILT/desktop-root.tar.xz"
@@ -1226,7 +1273,12 @@ host_tool() {
 # (docs/k93-bringup.md).
 if [ "$BOARD" = k93 ] || [ "$BOARD" = n94 ]; then
     case "${1:-}" in
-        get|install|uninstall|nand-volume)
+        install)
+            # the 4S builds its own: its firmware, its kernel, its tree, and
+            # stops before the mini's app and volume steps (cmd_install)
+            [ "$BOARD" = n94 ] ||
+            fail "./cascadia $BOARD $1 is the iPad mini's (its prebuilt releases, its NAND install) -- for $BOARD_DESC: ./cascadia $BOARD firmware, rootfs, build, flash (docs/n94-bringup.md)" ;;
+        get|uninstall|nand-volume)
             fail "./cascadia $BOARD $1 is the iPad mini's (its prebuilt releases, its NAND install) -- for $BOARD_DESC: ./cascadia $BOARD firmware, rootfs, build, flash (docs/n94-bringup.md)" ;;
         dev) case "${2:-}" in release|promote) fail "./cascadia $BOARD dev $2: the releases are the iPad mini's" ;; esac ;;
     esac
