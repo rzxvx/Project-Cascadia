@@ -57,9 +57,13 @@
 		 * both iPads keeps an interface name per iPad.  The charger armed
 		 * from boot: iBEC leaves the USB input limit at ~100 mA here too,
 		 * and the iPad drained at -750 mA on the cable until it was raised
-		 * (+470 mA after, 2026-11-09).
+		 * (+470 mA after, 2026-11-09).  brcmfmac's firmware supplicant
+		 * (feature bit 13) off: with iOS 9.3.5's firmware (4.221.139)
+		 * the firmware completes WPA2 but brcmfmac never reports it, and
+		 * wpa_supplicant times out after 10 s and rejoins, in a loop; off,
+		 * wpa_supplicant does the handshake itself.
 		 */
-		bootargs = "earlycon=s3c6400,0x32500000 keep_bootcon lpj=5000000 root=/dev/ram0 rw rootwait panic=10 loglevel=8 ignore_loglevel g_cdc.host_addr=02:93:00:00:00:01 g_cdc.dev_addr=02:93:00:00:00:02 apple_pmu_charger.armed=1 iomem=relaxed";
+		bootargs = "earlycon=s3c6400,0x32500000 keep_bootcon lpj=5000000 root=/dev/ram0 rw rootwait panic=10 loglevel=8 ignore_loglevel g_cdc.host_addr=02:93:00:00:00:01 g_cdc.dev_addr=02:93:00:00:00:02 apple_pmu_charger.armed=1 iomem=relaxed brcmfmac.feature_disable=0x2000";
 		/* the loader patches both (scripts/assemble.py) */
 		linux,initrd-start = <0x88000000>;
 		linux,initrd-end   = <0x88000000>;
