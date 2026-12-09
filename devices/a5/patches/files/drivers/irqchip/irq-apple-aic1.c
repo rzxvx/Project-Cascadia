@@ -22,6 +22,7 @@
 #include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/clockchips.h>
+#include <linux/clocksource.h>
 #include <linux/cpuhotplug.h>
 #include <linux/cpumask.h>
 #include <linux/delay.h>
@@ -524,6 +525,7 @@ static struct irq_chip aic1_chip = {
 	.irq_mask	= aic1_irq_mask,
 	.irq_unmask	= aic1_irq_unmask,
 	.irq_eoi	= aic1_irq_eoi,
+	.flags		= IRQCHIP_SKIP_SET_WAKE,
 };
 
 /* IRQ entries that found no event, and events handled in one entry beyond
@@ -873,6 +875,19 @@ static u64 aic1_time(struct apple_aic1 *aic)
 	return ((u64)hi << 32) | lo;
 }
 
+static u64 aic1_cs_read(struct clocksource *cs)
+{
+	return aic1_time(apple_aic1);
+}
+
+static struct clocksource aic1_cs = {
+	.name	= "apple-aic1-time",
+	.rating	= 360,
+	.read	= aic1_cs_read,
+	.mask	= CLOCKSOURCE_MASK(64),
+	.flags	= CLOCK_SOURCE_IS_CONTINUOUS | CLOCK_SOURCE_SUSPEND_NONSTOP,
+};
+
 static void aic1_tmr_disarm(struct apple_aic1 *aic)
 {
 	aic1_tmr_write(aic, AIC1_LOCAL_MASK_SET, AIC1_LOCAL_TIMER);
@@ -1073,6 +1088,15 @@ static int __init aic1_timer_init(void)
 	return apple_aic1_timer_start();
 }
 early_initcall(aic1_timer_init);
+
+static int __init aic1_clocksource_init(void)
+{
+	if (!apple_aic1 || !aic1_tmr_registered)
+		return 0;
+
+	return clocksource_register_hz(&aic1_cs, AIC1_TIMER_HZ);
+}
+device_initcall(aic1_clocksource_init);
 
 IRQCHIP_DECLARE(apple_aic1, "aic,1", aic1_of_init);
 IRQCHIP_DECLARE(apple_aic1_vendor, "apple,aic1", aic1_of_init);

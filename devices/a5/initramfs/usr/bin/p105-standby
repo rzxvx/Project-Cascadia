@@ -1,0 +1,190 @@
+#!/bin/sh
+# p105-standby -- screen-off power saving for iPad mini 1 (A5).
+#
+#   p105-standby enter   pause waybar, offline CPU1, power down unused Wi-Fi/EHCI
+#   p105-standby exit    online CPU1, resume waybar, rebind Wi-Fi in background
+#   p105-standby now     blank screen (bl_power=4) + enter standby (for ssh)
+#   p105-standby wake    exit standby + unblank screen (bl_power=0) (for ssh)
+#   p105-standby status  show power, CPU, Wi-Fi, waybar, and battery state
+#
+# Driven automatically by p105-keys on Hold or idle auto-blank.
+# Wi-Fi (BCM4334 on EHCI 36400000.usb) is only powered down if wlan0 is not
+# connected to an AP and Lightning is not in USB-host mode, so SSH over Wi-Fi
+# or attached USB host devices stay uninterrupted.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+STATE=/run/p105-standby
+LOCK=/run/p105-standby.lock
+BL=/sys/class/backlight/apple-pmu-wled
+EHCI=36400000.usb
+EHCI_DRV=/sys/bus/platform/drivers/ehci-platform
+
+lock_acquire() {
+    n=0
+    while ! mkdir "$LOCK" 2>/dev/null; do
+        n=$((n + 1))
+        [ $n -ge 40 ] && { rmdir "$LOCK" 2>/dev/null || true; break; }
+        sleep 0.05
+    done
+    trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT INT TERM
+}
+
+lock_release() {
+    rmdir "$LOCK" 2>/dev/null || true
+}
+
+otg_is_host() {
+    for r in /sys/bus/platform/devices/*.phy/otg_role; do
+        [ -r "$r" ] && [ "$(cat "$r" 2>/dev/null)" = host ] && return 0
+    done
+    return 1
+}
+
+wifi_in_use() {
+    pidof wpa_supplicant >/dev/null 2>&1 && return 0
+    [ -d /sys/class/net/wlan0 ] || return 1
+    iw dev wlan0 link 2>/dev/null | grep -q '^Connected to' && return 0
+    return 1
+}
+
+do_enter() {
+    lock_acquire
+    # Pause waybar so it stops waking labwc + SGX GPU every 30s/60s on a dark screen
+    pkill -STOP -x waybar 2>/dev/null || true
+    pkill -USR1 -x autorotate 2>/dev/null || true
+
+    # Offline CPU1 (eliminates ~26 wake-from-reset cycles/sec on idle IPIs)
+    cpu1_off=0
+    if [ -w /sys/devices/system/cpu/cpu1/online ] && [ "$(cat /sys/devices/system/cpu/cpu1/online 2>/dev/null)" = 1 ]; then
+        echo 0 > /sys/devices/system/cpu/cpu1/online 2>/dev/null && cpu1_off=1
+    fi
+
+    # Power down unused BCM4334 Wi-Fi + EHCI host PHY (cuts wlan_reg_on regulator)
+    wifi_unbound=0
+    if [ -e "$EHCI_DRV/$EHCI" ]; then
+        if ! otg_is_host && ! wifi_in_use; then
+            echo "$EHCI" > "$EHCI_DRV/unbind" 2>/dev/null && wifi_unbound=1
+        elif [ -d /sys/class/net/wlan0 ]; then
+            iw dev wlan0 set power_save on 2>/dev/null || true
+        fi
+    fi
+
+    cat > "$STATE" <<EOF
+entered=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0)
+cpu1_off=$cpu1_off
+wifi_unbound=$wifi_unbound
+EOF
+    lock_release
+}
+
+do_exit() {
+    lock_acquire
+    wifi_unbound=0
+    if [ -r "$STATE" ]; then
+        grep -q '^wifi_unbound=1' "$STATE" 2>/dev/null && wifi_unbound=1
+    fi
+
+    # Bring CPU1 back immediately (<5 ms)
+    if [ -w /sys/devices/system/cpu/cpu1/online ] && [ "$(cat /sys/devices/system/cpu/cpu1/online 2>/dev/null)" = 0 ]; then
+        echo 1 > /sys/devices/system/cpu/cpu1/online 2>/dev/null || true
+    fi
+
+    # Resume waybar + wake autorotate
+    pkill -CONT -x waybar 2>/dev/null || true
+    pkill -USR1 -x autorotate 2>/dev/null || true
+
+    # Rebind Wi-Fi EHCI asynchronously so screen wake is instant
+    if [ "$wifi_unbound" = 1 ] && [ ! -e "$EHCI_DRV/$EHCI" ] && [ -d "$EHCI_DRV" ]; then
+        ( echo "$EHCI" > "$EHCI_DRV/bind" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+    fi
+
+    rm -f "$STATE"
+    lock_release
+}
+
+do_status() {
+    st="awake"
+    [ -f "$STATE" ] && st="standby ($(tr '\n' ' ' < "$STATE"))"
+    wstat=$(ps -o pid,stat,comm 2>/dev/null | awk '$3 == "waybar" { print $2; exit }')
+    [ -n "$wstat" ] || wstat="not running"
+    wreg="unknown"
+    for r in /sys/class/regulator/regulator.*; do
+        if [ "$(cat "$r/name" 2>/dev/null)" = "wlan_reg_on" ]; then
+            wreg="$(cat "$r/state" 2>/dev/null)"
+            break
+        fi
+    done
+    bat_cap=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null || echo "?")
+    bat_st=$(cat /sys/class/power_supply/battery/status 2>/dev/null || echo "?")
+    bat_ma=$(awk '{ printf "%.0f", $1 / 1000 }' /sys/class/power_supply/battery/current_now 2>/dev/null || echo "?")
+    bat_mv=$(awk '{ printf "%.0f", $1 / 1000 }' /sys/class/power_supply/battery/voltage_now 2>/dev/null || echo "?")
+    echo "state:      $st"
+    echo "backlight:  bl_power=$(cat "$BL/bl_power" 2>/dev/null) brightness=$(cat "$BL/brightness" 2>/dev/null)/$(cat "$BL/max_brightness" 2>/dev/null)"
+    echo "cpus:       $(cat /sys/devices/system/cpu/online 2>/dev/null)"
+    echo "wifi:       ehci=$([ -e "$EHCI_DRV/$EHCI" ] && echo bound || echo unbound) wlan_reg_on=$wreg"
+    echo "waybar:     $wstat"
+    echo "battery:    ${bat_cap}% (${bat_st}) ${bat_mv} mV, ${bat_ma} mA"
+}
+
+usb_is_online() {
+    [ "$(cat /sys/class/power_supply/apple-pmu-usb/online 2>/dev/null)" = 1 ]
+}
+
+do_enter_auto() {
+    do_enter
+    # Stay in light standby while plugged into USB/charger so SSH never drops.
+    if usb_is_online || [ -e /etc/cascadia/no-auto-s2idle ] || ! grep -qw freeze /sys/power/state 2>/dev/null; then
+        return 0
+    fi
+    # Wait for Hold button release before freezing so releasing Hold does not wake immediately.
+    sleep 0.5
+    if usb_is_online || [ "$(cat "$BL/bl_power" 2>/dev/null)" = 0 ]; then
+        return 0
+    fi
+    echo none > /sys/power/pm_test 2>/dev/null || true
+    echo freeze > /sys/power/state 2>/dev/null || return 0
+    # Woke from s2idle: give p105-keys 0.4 s to handle the wake button event;
+    # if the screen is still blanked after a Home/Hold wake, nudge p105-keys via SIGUSR2.
+    sleep 0.4
+    if [ "$(cat "$BL/bl_power" 2>/dev/null)" != 0 ]; then
+        pkill -USR2 -x p105-keys 2>/dev/null || true
+    fi
+    do_exit
+}
+
+do_suspend() {
+    if ! grep -qw freeze /sys/power/state 2>/dev/null; then
+        echo "p105-standby: s2idle (freeze) not available in /sys/power/state" >&2
+        return 1
+    fi
+    do_enter
+    echo 0 > /sys/power/pm_test 2>/dev/null || echo none > /sys/power/pm_test 2>/dev/null || true
+    echo freeze > /sys/power/state
+    rc=$?
+    do_exit
+    return $rc
+}
+
+do_suspend_test() {
+    if [ ! -w /sys/power/pm_test ]; then
+        echo "p105-standby: /sys/power/pm_test unavailable (CONFIG_PM_DEBUG)" >&2
+        return 1
+    fi
+    echo devices > /sys/power/pm_test
+    echo freeze > /sys/power/state
+    rc=$?
+    echo none > /sys/power/pm_test
+    return $rc
+}
+
+case "${1:-status}" in
+    enter)        do_enter ;;
+    enter-auto)   do_enter_auto ;;
+    exit)         do_exit ;;
+    now)          echo 4 > "$BL/bl_power" 2>/dev/null || true; do_enter ;;
+    wake)         do_exit; echo 0 > "$BL/bl_power" 2>/dev/null || true ;;
+    suspend)      do_suspend ;;
+    suspend-test) do_suspend_test ;;
+    status)       do_status ;;
+    *)            echo "usage: p105-standby [enter|exit|now|wake|suspend|suspend-test|status]" >&2; exit 2 ;;
+esac

@@ -1,0 +1,26 @@
+cpuidle: apple-s5l: Add WFI and s2idle driver for 32-bit Apple S5L SoCs (OrchardLinux/linux#161).
+
+--- a/drivers/cpuidle/Kconfig.arm
++++ b/drivers/cpuidle/Kconfig.arm
+@@ -129,4 +129,11 @@ config ARM_QCOM_SPM_CPUIDLE
+ 	help
+ 	  The Subsystem Power Manager (SPM) controls low power modes for the
+ 	  CPU and L2 cores. It interface with various system drivers to put
+ 	  the cores in low power modes.
++
++config ARM_APPLE_S5L_CPUIDLE
++	bool "CPU Idle Driver for Apple 32-bit S5L SoCs"
++	depends on (ARCH_APPLE_S5L || COMPILE_TEST) && ARM && !ARM64
++	help
++	  Select this to enable WFI and suspend-to-idle (s2idle) CPU idle
++	  states on 32-bit Apple S5L894x/S5L895x SoCs.
+--- a/drivers/cpuidle/Makefile
++++ b/drivers/cpuidle/Makefile
+@@ -26,6 +26,7 @@ obj-$(CONFIG_ARM_PSCI_CPUIDLE)		+= cpuidle-psci.o
+ obj-$(CONFIG_ARM_PSCI_CPUIDLE_DOMAIN)	+= cpuidle-psci-domain.o
+ obj-$(CONFIG_ARM_TEGRA_CPUIDLE)		+= cpuidle-tegra.o
+ obj-$(CONFIG_ARM_QCOM_SPM_CPUIDLE)	+= cpuidle-qcom-spm.o
++obj-$(CONFIG_ARM_APPLE_S5L_CPUIDLE)	+= cpuidle-apple-s5l.o
+ 
+ ###############################################################################
+ # MIPS drivers
