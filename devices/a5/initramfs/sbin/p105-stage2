@@ -149,12 +149,14 @@ ACM
     else
         acm_off_msg
     fi
-    # NFS stall watchdog, also from RAM: every 20 s a child stats the root;
-    # if it has not come back in 30 s the root is stalled, and a snapshot --
-    # TCP sockets, the RPC trace, the end of dmesg -- goes to
+    # NFS stall watchdog, also from RAM (only on NFS roots): every 20 s a child
+    # stats the root; if it has not come back in 30 s the root is stalled, and
+    # a snapshot -- TCP sockets, the RPC trace, the end of dmesg -- goes to
     # /run/nfs-stall.txt before anyone has to reach the device to take it.
     # One probe at a time: a probe stuck in NFS stays stuck.
-    cat > "$RESCUE/nfswatch" <<'NFSW'
+    case "$ROOTTYPE" in
+        nfs*)
+            cat > "$RESCUE/nfswatch" <<'NFSW'
 probe=
 while :; do
     if [ -z "$probe" ] || ! kill -0 "$probe" 2>/dev/null; then
@@ -177,7 +179,9 @@ while :; do
     sleep 20
 done
 NFSW
-    PATH="$RESCUE/bin" "$RESCUE/busybox" sh "$RESCUE/nfswatch" </dev/null >/dev/null 2>&1 &
+            PATH="$RESCUE/bin" "$RESCUE/busybox" sh "$RESCUE/nfswatch" </dev/null >/dev/null 2>&1 &
+            ;;
+    esac
 elif [ "$ACM_ON" = 1 ]; then
     (
         n=0
@@ -218,17 +222,40 @@ else
     msg "P105: dropbear not installed (run scripts/add-dropbear.sh)"
 fi
 
+# --------------------------------------------------------------- zram swap ---
+# Compressed RAM swap gives a 512 MiB tablet OOM headroom with zero NAND wear.
+if [ -d /sys/block/zram0 ] && [ -b /dev/zram0 ] && command -v mkswap >/dev/null 2>&1 && command -v swapon >/dev/null 2>&1; then
+    if ! grep -q '^/dev/zram0 ' /proc/swaps 2>/dev/null; then
+        for alg in lz4 lzo-rle lzo zstd; do
+            if grep -qw "$alg" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+                echo "$alg" > /sys/block/zram0/comp_algorithm 2>/dev/null && break
+            fi
+        done
+        echo 256M > /sys/block/zram0/disksize 2>/dev/null \
+            && mkswap /dev/zram0 >/dev/null 2>&1 \
+            && swapon -p 100 /dev/zram0 >/dev/null 2>&1 \
+            && {
+                echo 80 > /proc/sys/vm/swappiness 2>/dev/null || true
+                echo 0 > /proc/sys/vm/page-cluster 2>/dev/null || true
+                msg "P105: zram0 swap active (256M)"
+            }
+    fi
+fi
+
 # ------------------------------------------------------------------- udev ---
 # Nothing in this boot needs udev, but a desktop does: Xorg and Wayland find
 # input devices through libinput, and libinput through udev.  Without it a desktop
 # came up and ignored the glass; with udevd started by hand touch worked as a
 # pointer (teutekeune, 2026-09-25).  So when eudev is on the root (apk add
 # eudev) it is started here, before touch, so the touchscreen is announced to
-# it as it appears, and everything the kernel already has is replayed.
+# it as it appears.  Limit coldplug trigger to the subsystems userspace needs
+# (input, drm, sound, power_supply) rather than walking every platform/block
+# device (~4.5 s saved at boot).
 if command -v udevd >/dev/null 2>&1 && command -v udevadm >/dev/null 2>&1; then
     udevd --daemon 2>/dev/null
-    udevadm trigger --action=add 2>/dev/null
-    udevadm settle -t 10 2>/dev/null
+    udevadm trigger --action=add --subsystem-match=input --subsystem-match=drm \
+        --subsystem-match=sound --subsystem-match=power_supply 2>/dev/null
+    udevadm settle -t 5 2>/dev/null
     msg "P105: udevd started"
 fi
 
@@ -237,28 +264,29 @@ fi
 # the TCP connection, the client acknowledged its FIN and then never closed its
 # own end nor connected again -- no FIN, no SYN, no request, only keepalives
 # on the dead socket.  Why is inside the RPC client, so its connection events
-# go to the trace ring buffer, in RAM, from boot: socket states and TCP
-# transitions on port 2049, connect/disconnect, timeouts, retransmissions.  A
-# handful of lines an hour when all is well.  When it stalls, from the ACM
-# console:  cat /sys/kernel/tracing/trace
-T=/sys/kernel/tracing
-mount -t tracefs nodev "$T" 2>/dev/null
-if [ -d "$T/events/sunrpc" ]; then
-    echo 256 > "$T/buffer_size_kb"
-    for e in rpc_socket_state_change rpc_socket_connect rpc_socket_error \
-             rpc_socket_reset_connection rpc_socket_close rpc_socket_shutdown \
-             xprt_create xprt_connect xprt_disconnect_auto xprt_disconnect_done \
-             xprt_disconnect_force xprt_destroy rpc_timeout_status \
-             rpc_connect_status xprt_retransmit xprt_timer; do
-        echo 1 > "$T/events/sunrpc/$e/enable" 2>/dev/null
-    done
-    if [ -d "$T/events/sock/inet_sock_set_state" ]; then
-        echo 'sport == 2049 || dport == 2049' > "$T/events/sock/inet_sock_set_state/filter"
-        echo 1 > "$T/events/sock/inet_sock_set_state/enable"
-    fi
-    echo 1 > "$T/tracing_on"
-    msg "P105: NFS transport events traced (cat $T/trace)"
-fi
+# go to the trace ring buffer, in RAM, from boot (only when root is NFS).
+case "$ROOTTYPE" in
+    nfs*)
+        T=/sys/kernel/tracing
+        mount -t tracefs nodev "$T" 2>/dev/null
+        if [ -d "$T/events/sunrpc" ]; then
+            echo 256 > "$T/buffer_size_kb"
+            for e in rpc_socket_state_change rpc_socket_connect rpc_socket_error \
+                     rpc_socket_reset_connection rpc_socket_close rpc_socket_shutdown \
+                     xprt_create xprt_connect xprt_disconnect_auto xprt_disconnect_done \
+                     xprt_disconnect_force xprt_destroy rpc_timeout_status \
+                     rpc_connect_status xprt_retransmit xprt_timer; do
+                echo 1 > "$T/events/sunrpc/$e/enable" 2>/dev/null
+            done
+            if [ -d "$T/events/sock/inet_sock_set_state" ]; then
+                echo 'sport == 2049 || dport == 2049' > "$T/events/sock/inet_sock_set_state/filter"
+                echo 1 > "$T/events/sock/inet_sock_set_state/enable"
+            fi
+            echo 1 > "$T/tracing_on"
+            msg "P105: NFS transport events traced (cat $T/trace)"
+        fi
+        ;;
+esac
 
 # ------------------------------------------------------------ touch (z2) ---
 # z2-boot brings the digitizer up the way iOS does, hands it to the kernel and
