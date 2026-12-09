@@ -273,7 +273,7 @@ out:
 	mutex_unlock(&c->lock);
 	if (changed)
 		power_supply_changed(c->psy);
-	schedule_delayed_work(&c->work, msecs_to_jiffies(POLL_MS));
+	queue_delayed_work(system_freezable_wq, &c->work, msecs_to_jiffies(POLL_MS));
 }
 
 static int pmu_chg_get(struct power_supply *psy, enum power_supply_property psp,
@@ -307,7 +307,7 @@ static int pmu_chg_set(struct power_supply *psy, enum power_supply_property psp,
 	c->req_ma = ma;
 	c->logged_code = 0;
 	mutex_unlock(&c->lock);
-	mod_delayed_work(system_wq, &c->work, 0);
+	mod_delayed_work(system_freezable_wq, &c->work, 0);
 	return 0;
 }
 
@@ -366,7 +366,7 @@ static int pmu_chg_probe(struct platform_device *pdev)
 	ret = devm_delayed_work_autocancel(&pdev->dev, &c->work, pmu_chg_work);
 	if (ret)
 		return ret;
-	schedule_delayed_work(&c->work, msecs_to_jiffies(POLL_MS));
+	queue_delayed_work(system_freezable_wq, &c->work, msecs_to_jiffies(POLL_MS));
 	dev_info(&pdev->dev, "0x3d = 0x%02x (%u mA) at probe, VBUS %s, %s\n",
 		 c->probe_code, pmu_chg_code_to_ma(c->probe_code),
 		 c->online ? "on" : "off", armed ? "armed" : "disarmed (log only)");
