@@ -277,6 +277,9 @@
 		arm,full-line-zero-disable;
 		arm,dynamic-clock-gating = <1>;
 		arm,standby-mode = <0>;
+		prefetch-data = <1>;
+		prefetch-instr = <1>;
+		arm,prefetch-offset = <5>;
 		status = "okay";
 	};
 
