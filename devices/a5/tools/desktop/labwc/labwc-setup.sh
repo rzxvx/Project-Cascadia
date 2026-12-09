@@ -73,6 +73,33 @@ cat > /etc/xdg/labwc/rc.xml <<'END'
     <font place="MenuItem"><name>DejaVu Sans</name><size>14</size></font>
     <font place="OnScreenDisplay"><name>DejaVu Sans</name><size>13</size></font>
   </theme>
+  <keyboard>
+    <default/>
+    <keybind key="XF86HomePage">
+      <action name="ForEach">
+        <then>
+          <action name="Iconify"/>
+        </then>
+      </action>
+    </keybind>
+  </keyboard>
+  <mouse>
+    <default/>
+    <context name="Root">
+      <mousebind button="Left" action="Press">
+        <action name="None"/>
+      </mousebind>
+      <mousebind button="Right" action="Press">
+        <action name="None"/>
+      </mousebind>
+      <mousebind button="Left" action="Click">
+        <action name="ShowMenu" menu="root-menu"/>
+      </mousebind>
+      <mousebind button="Right" action="Click">
+        <action name="ShowMenu" menu="root-menu"/>
+      </mousebind>
+    </context>
+  </mouse>
   <touch deviceName="S5L8940X Capacitive TouchScreen" mapToOutput="Unknown-1" mouseEmulation="no"/>
 </labwc_config>
 END
@@ -126,9 +153,10 @@ if [ -f /usr/share/backgrounds/cascadia/stars.png ]; then
 else
     swaybg -c '#0b0e13' >/dev/null 2>&1 &
 fi
-waybar -c /etc/xdg/waybar-cascadia/config.jsonc -s /etc/xdg/waybar-cascadia/style.css >/tmp/waybar.log 2>&1 &
+NO_AT_BRIDGE=1 waybar -c /etc/xdg/waybar-cascadia/config.jsonc -s /etc/xdg/waybar-cascadia/style.css >/tmp/waybar.log 2>&1 &
 wvkbd-mobintl --hidden -H 300 -L 220 >/tmp/wvkbd.log 2>&1 &
 [ -x /usr/local/bin/autorotate ] && autorotate >/tmp/autorotate.log 2>&1 &
+[ -x /usr/local/bin/osk-auto ] && osk-auto >/tmp/osk-auto.log 2>&1 &
 END
 
 # --- the panel -------------------------------------------------------------
@@ -159,7 +187,7 @@ cat > /etc/xdg/waybar-cascadia/config.jsonc <<'END'
     },
     "custom/rotate": {
         "exec": "if [ -e /run/rotation-lock ]; then echo \uf023; else echo \uf2f1; fi",
-        "interval": 2,
+        "signal": 8,
         "tooltip": false,
         "on-click": "rotation-lock toggle",
         "exec-on-event": true
