@@ -399,6 +399,11 @@
                 function = "periph";
             };
 
+            mic_i2s0_pins: i2s0-pins {
+                pins = "gpio76", "gpio77", "gpio78", "gpio79", "gpio80";
+                function = "periph";
+            };
+
             /* The cameras' clock pins, 69 rear and 71 front (the ADT's
              * isp function-sensor_extclk and _extclk2, GPIO 0x805 and
              * 0x807): the sensors' clocks while the ISP runs, plain
@@ -534,6 +539,25 @@
 				 * 15080 / 11130,315 / 420,425 -- logs/z2-corners.txt) */
 				touchscreen-inverted-y;
 				clocks = <&touchclk>;
+			};
+		};
+
+		spi2: spi@2200000 {
+			compatible = "apple,s5l8940x-spi";
+			reg = <0x2200000 0x1000>;
+			interrupts = <30>;
+			clocks = <&spi2_ps>;
+			apple,clkdiv = <256>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			mic_codec: codec@0 {
+				compatible = "cirrus,cs42l81";
+				reg = <0>;
+				spi-max-frequency = <1000000>;
+				select-gpios = <&gpio 107 1>;
+				clocks = <&mic_audio>;
+				clock-names = "mclk";
 			};
 		};
 
@@ -815,6 +839,14 @@
             clock-output-names = "spi1_ps";
         };
 
+        spi2_ps: spi2-ps@f1010ec {
+            compatible = "apple,s5l8940x-pmgr-clk-gate";
+            #clock-cells = <0>;
+            reg = <0xf1010ec 0x4>;
+            clocks = <&refclk24mhz>;
+            clock-output-names = "spi2_ps";
+        };
+
         /* The GPU's two power states: GFX_SYS-CLK and GFX-CLK, device-clocks
          * index 9 and 10.  The SGX's own gate (id 92) has no register; these
          * are its parents.  apple-sgx enables them in this order. */
@@ -855,6 +887,14 @@
             clock-output-names = "mca_ps";
         };
 
+        i2s0_ps: i2s0-ps@f1010a0 {
+            compatible = "apple,s5l8940x-pmgr-clk-gate";
+            #clock-cells = <0>;
+            reg = <0xf1010a0 0x4>;
+            clocks = <&refclk24mhz>;
+            clock-output-names = "i2s0_ps";
+        };
+
         i2s1_ps: i2s1-ps@f1010a4 {
             compatible = "apple,s5l8940x-pmgr-clk-gate";
             #clock-cells = <0>;
@@ -885,6 +925,23 @@
             apple,dma-channel = <0x17 0xb>;
             apple,nco-reference-hz = <342000000>;
             apple,speaker-amps = <&spk_left>, <&spk_right>;
+        };
+
+        /* I2S0 supplies the microphone codec's 12 MHz MCLK. The codec
+         * drives BCLK and LRCLK on pin group 0, independent of MCA0. */
+        mic_audio: audio-controller@4190000 {
+            compatible = "apple,p105-i2s0-capture";
+            reg = <0x4190000 0x1000>, <0x41a0000 0x1000>,
+                  <0xfa01000 0x1000>, <0x7000000 0x2d000>;
+            reg-names = "i2s", "acs", "switch", "cdma";
+            clocks = <&i2s0_ps>;
+            clock-names = "i2s";
+            #clock-cells = <0>;
+            #sound-dai-cells = <0>;
+            pinctrl-names = "default";
+            pinctrl-0 = <&mic_i2s0_pins>;
+            apple,capture-dma-channel = <0x1c 0>;
+            apple,audio-codec = <&mic_codec>;
         };
 
         /* PowerVR SGX543MP2 (ADT /arm-io/sgx, "gpu,s5l8940x", IRQ 49; the
