@@ -421,7 +421,8 @@ again from the current image).
 - **Touch.** The programs get touches as touches: GTK scrolls with a swipe and
   opens a menu on a long press. The title bars and the background take a tap
   as a click; a tap on the background opens the desktop's menu (Apps, Wi-Fi,
-  Bluetooth, Terminal, Files, Log out).
+  Bluetooth, Terminal, Files, Log out). To turn off the iPad, tap **Shut Down…**
+  in that menu, then **Shut Down** to confirm. **Cancel** keeps the desktop open.
 - **Keyboard.** The panel's keyboard button shows and hides wvkbd; it comes up
   by itself for a Wi-Fi password.
 - **Wi-Fi and Bluetooth.** Their panel icons open menus: the networks in range
