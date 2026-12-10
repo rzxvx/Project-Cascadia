@@ -74,6 +74,32 @@ over to the next source.
 
 After `poweroff` iOS came up charging normally on his mini: nothing sticks.
 
+## When a plugged-in mini keeps losing charge
+
+Copy [charge-report.sh](../../tools/charge-report.sh) to the running Linux
+iPad. Plug it into the wall adapter, leave the screen brightness and workload
+steady, and run the following from the directory containing the script. It
+reads the charger and battery gauge as an ordinary user.
+
+```sh
+sh charge-report.sh
+sleep 60
+sh charge-report.sh
+```
+
+- `apple-pmu-usb/online` is 1 when the PMU detects a source. The sign of
+  `battery/current_now` shows whether the battery is gaining (+) or losing
+  (−) charge in microamps. Watch `battery/capacity` over several minutes
+  for the longer trend.
+- `charger/armed` says whether the driver may adjust the input limit.
+  `apple-pmu-usb/input_current_limit` is the **requested** limit in
+  microamps. The battery voltage is in microvolts and its temperature is
+  in tenths of a degree Celsius.
+- If a field is missing or invalid, the report prints a dash and returns
+  status 2. Include partial reports too. When comparing with iOS, keep the
+  same adapter and cable and record the start and end percentages and elapsed
+  time in each OS. Include the Linux release and screen state with the samples.
+
 ## Not done yet
 
 - **Telling a charger from a host.** The status registers are the same for
