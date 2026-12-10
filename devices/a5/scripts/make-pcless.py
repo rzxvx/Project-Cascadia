@@ -138,7 +138,7 @@ def ipsw_img3(z: zipfile.ZipFile, want: bytes, names: list[str]) -> bytes:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--board", choices=("p105", "k93"), default="p105",
+    ap.add_argument("--board", choices=("p105", "k93", "n94"), default="p105",
                     help="whose IPSW: the containers' tags come from its images")
     ap.add_argument("--ipsw", type=Path, required=True)
     ap.add_argument("--bundle", type=Path, required=True)
