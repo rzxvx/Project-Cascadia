@@ -16,6 +16,94 @@ nv_header_done() { [ -n "$(nv_plan_sha)" ] && [ "$(nv_st header_written)" = "$(n
 nv_filled() { [ "$(nv_st flow)" = done-create ] && [ -n "$(nv_st filled)" ] && [ "$(nv_st filled)" = "$(nv_plan_sha)" ]; }
 lx_up() { ssh -o ConnectTimeout=4 -o BatchMode=yes root@10.55.0.2 true </dev/null >/dev/null 2>&1; }
 
+# The 32 GB SanDisk profile uses different boot parameters for the header,
+# fill, and daily root stages. Keep each assembled bundle as a pair so a
+# resumed install boots the right one after a restart.
+nand_prepare_32g_bundles() {
+    local stage dst
+    [ -s "$ROOT/build/linux/arch/arm/boot/zImage" ] || fail "32 GB NAND install needs a locally built kernel"
+    for stage in header fill daily; do
+        in_docker "bash scripts/nand-dtb-32g-$stage.sh" \
+            || fail "could not assemble the 32 GB $stage boot image"
+        dst="$NVS/boot/$stage"
+        mkdir -p "$dst"
+        cp "$ROOT/output/staging-loader.bin" "$ROOT/output/staging-bundle.bin" "$dst/"
+        echo p105 > "$dst/board"
+    done
+    note "prepared 32 GB header, fill and daily boot images from this kernel"
+}
+
+nand_verify_ios9_deck() {   # refuse the unmodified 12H321 release package
+    local tmp
+    mkdir -p "$ROOT/build/app"
+    tmp=$(mktemp -d "$ROOT/build/app/verify.XXXXXX") || fail "package check workdir"
+    dpkg-deb -x "$1" "$tmp" || fail "could not unpack the iOS 9 app package"
+    [ -s "$tmp/usr/libexec/cascadia-helper" ] &&
+        LC_ALL=C grep -aqF '13G36' "$tmp/usr/libexec/cascadia-helper" &&
+        LC_ALL=C grep -aqF "TARGET_BUILD = '13G36'" "$tmp/Applications/Cascadia.app/www/index.html" \
+        || fail "the app package is not the iPad2,5 13G36 port"
+    rm -rf "$tmp"
+}
+
+# On Linux the release app is rebuilt for 13G36 using its exact pinned bytes;
+# the installed iPad's ldid signs both patched executables in /tmp. A Mac may
+# instead pass a source-built DECK. This happens before Data is resized.
+nand_prepare_ios9_deck() {
+    local source work out signed_helper signed_app
+    mkdir -p "$ROOT/build/app"
+    if [ -n "${DECK:-}" ]; then
+        [ -s "$DECK" ] || fail "DECK=$DECK is missing"
+        nand_verify_ios9_deck "$DECK"
+        return
+    fi
+    out="$ROOT/build/app/cascadia-ios9.deb"
+    if [ -s "$out" ]; then
+        nand_verify_ios9_deck "$out"
+        DECK="$out"; export DECK
+        return
+    fi
+    if NV ios-buildable; then
+        IOS_BUILD=13G36 sh "$ROOT/app/build.sh" || fail "building the iOS 9 app from source"
+        out="$ROOT/build/app/cascadia.deb"
+        nand_verify_ios9_deck "$out"
+        DECK="$out"; export DECK
+        return
+    fi
+    source="$ROOT/build/app/cascadia-12H321.deb"
+    NV release-file cascadia.deb "$source" || fail "the pinned source app is unavailable"
+    work="$ROOT/build/app/ios9-port-$(date +%s)"
+    python3 "$ROOT/tools/port-ios9-app.py" prepare "$source" "$work" || fail "preparing the iOS 9 app"
+    . "$ROOT/tools/ios-ssh.sh"
+    ios_setup ios9sign
+    ios_check_model
+    [ "$(ios 'sysctl -n kern.osversion' </dev/null)" = 13G36 ] || fail "the iPad is not running iOS build 13G36"
+    ios 'command -v ldid >/dev/null' </dev/null || fail "ldid is needed on the jailbroken iPad to sign the iOS 9 app"
+    ios 'cat > /tmp/cascadia-port-helper && ldid -S /tmp/cascadia-port-helper' \
+        < "$work/pkg/usr/libexec/cascadia-helper" || fail "signing the iOS 9 helper"
+    ios 'cat > /tmp/cascadia-port-app && ldid -S /tmp/cascadia-port-app' \
+        < "$work/pkg/Applications/Cascadia.app/Cascadia" || fail "signing the iOS 9 app"
+    signed_helper="$work/helper.signed"; signed_app="$work/app.signed"
+    ios 'cat /tmp/cascadia-port-helper' </dev/null > "$signed_helper" || fail "reading the signed helper"
+    ios 'cat /tmp/cascadia-port-app' </dev/null > "$signed_app" || fail "reading the signed app"
+    ios 'rm -f /tmp/cascadia-port-helper /tmp/cascadia-port-app' </dev/null || fail "cleaning iOS signing files"
+    python3 "$ROOT/tools/port-ios9-app.py" package "$work" "$signed_helper" "$signed_app" "$out" \
+        || fail "packaging the iOS 9 app"
+    nand_verify_ios9_deck "$out"
+    DECK="$out"; export DECK
+}
+
+nand_ram_image() {
+    if [ "${NAND_PROFILE:-}" = 32g ]; then
+        if [ "$(nv_st flow)" = done-create ]; then
+            echo "$NVS/boot/fill"
+        else
+            echo "$NVS/boot/header"
+        fi
+    else
+        NV ram-image
+    fi
+}
+
 # NAND or NFS, asked once.  Only "NAND1" / "NFS1" are taken: the 1 says the
 # warning was read.
 install_ask_disk() {
@@ -132,6 +220,14 @@ ios_restart_cleanly() {
 # the iPad and the state and does one step.
 nand_install_volume() {   # SIZE_GIB ROOT_TAR
     local size="$1" tar="$2" n
+    if [ "${NAND_PROFILE:-}" = 32g ] && [ "$(nv_st flow)" != create ] &&
+       [ "$(nv_st flow)" != done-create ]; then
+        if ! lx_up; then
+            nand_boot_linux "$NVS/boot/header"
+        fi
+        NV preflight32 || fail "the exact 32 GB NAND profile did not pass its read-only preflight"
+        nand_back_to_ios
+    fi
     for n in $(seq 1 16); do
         nv_filled && return 0
         if lx_up; then
@@ -146,12 +242,12 @@ nand_install_volume() {   # SIZE_GIB ROOT_TAR
             continue
         fi
         if [ "$(nv_st flow)" = done-create ]; then
-            nand_boot_linux "$(NV ram-image)"; continue
+            nand_boot_linux "$(nand_ram_image)"; continue
         fi
         NV create "${size}G" || fail "stopped (above); run ./cascadia a5 install again to carry on"
         if [ "$(nv_st flow)" = done-create ] ||
            { [ "$(nv_st shrunk_restarted)" = 1 ] && ! nv_header_done; }; then
-            nand_boot_linux "$(NV ram-image)"
+            nand_boot_linux "$(nand_ram_image)"
         else
             ios_restart_cleanly
         fi
@@ -215,6 +311,6 @@ nand_uninstall() {
     say "the app and the boot files"
     ios "dpkg -r org.cascadia.boot 2>&1 | tail -2; rm -f /kernelcache /ramdisk /devicetree /var/root/go; rm -rf /var/root/cascadia; su mobile -c uicache; sync; sleep 20; sync" </dev/null \
         | sed 's/^/    /' || fail "removing the app stopped (above)"
-    grep -v -e '^disk=' -e '^nand_size=' "$INSTALL_CONF" > "$INSTALL_CONF.new" 2>/dev/null; mv "$INSTALL_CONF.new" "$INSTALL_CONF"
+    grep -v -e '^disk=' -e '^nand_size=' -e '^nand_profile=' "$INSTALL_CONF" > "$INSTALL_CONF.new" 2>/dev/null; mv "$INSTALL_CONF.new" "$INSTALL_CONF"
     say "done: the iPad is back to iOS alone"
 }

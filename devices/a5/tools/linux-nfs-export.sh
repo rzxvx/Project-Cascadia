@@ -55,9 +55,13 @@ firewall_note() {
 
 case "${1:-}" in
 on)
-    [ -d "$SRC" ] || fail "no rootfs at $SRC -- run ./cascadia a5 rootfs first (or set SRC=)"
-    [ -x "$SRC/sbin/p105-stage2" ] || fail "$SRC has no /sbin/p105-stage2 -- stage 1 would refuse it"
-    [ -x "$SRC/sbin/mount.nfs" ] || echo "warning: no mount.nfs in the initramfs yet -- run: bash $ROOT/scripts/add-apk-packages.sh nfs-utils" >&2
+    # A prebuilt desktop root is complete on its own.  The source initramfs
+    # tree exists only when the user built the rootfs locally.
+    if [ ! -f "$DESKTOP_TAR" ] || [ "${DESKTOP:-1}" = 0 ]; then
+        [ -d "$SRC" ] || fail "no rootfs at $SRC -- run ./cascadia a5 rootfs first (or set SRC=)"
+        [ -x "$SRC/sbin/p105-stage2" ] || fail "$SRC has no /sbin/p105-stage2 -- stage 1 would refuse it"
+        [ -x "$SRC/sbin/mount.nfs" ] || echo "warning: no mount.nfs in the initramfs yet -- run: bash $ROOT/scripts/add-apk-packages.sh nfs-utils" >&2
+    fi
     have exportfs || fail "no exportfs -- install nfs-utils (Arch: sudo pacman -S nfs-utils)"
     have rsync || fail "no rsync"
 
@@ -100,6 +104,9 @@ on)
         sudo chown -R root:root "$DST"
         sudo mkdir -p "$DST/dev" "$DST/proc" "$DST/sys"
     fi
+
+    [ -x "$DST/sbin/p105-stage2" ] || fail "$DST has no /sbin/p105-stage2 -- stage 1 would refuse it"
+    [ -x "$DST/sbin/mount.nfs" ] || fail "$DST has no /sbin/mount.nfs -- stage 1 cannot mount its NFS root"
 
     echo "==> exporting $DST to $LAN"
     # sync: the device has no way to learn that the host lost writes it was

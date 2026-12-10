@@ -1,24 +1,31 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# iOS's own LwVM header checks (12H321 kernelcache), run under Unicorn, as spec
-# section 6.6 describes.  Written by the spec session for the spec; copied here.
-# The kernelcache comes from the user's IPSW (build/firmware); override with
-# CASCADIA_KC=/path/to/kernelcache.12H321.macho.
+# iOS's own LwVM header checks, run under Unicorn. Only the exact 12H321 and
+# 13G36 P105 kernelcaches below have known entry points. Set CASCADIA_KC to
+# the decrypted and decompressed kernelcache from the installed build.
 import os,struct,zlib,hashlib
 from unicorn import Uc,UC_ARCH_ARM,UC_MODE_THUMB,UC_HOOK_CODE
 from unicorn.arm_const import *
 KC=os.environ.get('CASCADIA_KC') or os.path.join(os.path.dirname(os.path.abspath(__file__)),'../../build/firmware/kernelcache.12H321.macho')
 b=open(KC,'rb').read()
-assert hashlib.sha256(b).hexdigest().startswith('db1ddc83')
-INIT,CRC,VAL=0x80a9eb60,0x80a9eebc,0x80a9ef80
-UUIDCMP,CRC32,LOG=0x80aa7b4c,0x80aa7aac,0x80aa7abc
+PROFILES={
+    'db1ddc8343aa9debc00e0a083fba59d9f555722db60957dc333b854fac21dd2c':
+        ('12H321', (0x80a9eb60,0x80a9eebc,0x80a9ef80,0x80aa7b4c,0x80aa7aac,0x80aa7abc)),
+    '8eae16f060a71d4f3790385951588f8198d0f21cdb74146f9750941a3d764125':
+        ('13G36', (0x80c46608,0x80c46954,0x80c46a18,0x80c4fb4c,0x80c4faac,0x80c4fabc)),
+}
+digest=hashlib.sha256(b).hexdigest()
+if digest not in PROFILES:
+    raise ValueError('unsupported kernelcache SHA-256 %s' % digest)
+BUILD,addresses=PROFILES[digest]
+INIT,CRC,VAL,UUIDCMP,CRC32,LOG=addresses
 u=Uc(UC_ARCH_ARM,UC_MODE_THUMB)
-u.mem_map(0x80000000,0x1000000)
+u.mem_map(0x80000000,0x2000000)
 n=struct.unpack_from('<I',b,16)[0];o=28
 for _ in range(n):
     cmd,sz=struct.unpack_from('<II',b,o)
     if cmd==1:
         va,vs,fo,fs=struct.unpack_from('<4I',b,o+24)
-        if fs and va>=0x80000000 and va+fs<=0x81000000: u.mem_write(va,b[fo:fo+fs])
+        if fs and va>=0x80000000 and va+fs<=0x82000000: u.mem_write(va,b[fo:fo+fs])
     o+=sz
 HEAP,STACK,STOP=0x70000000,0x71000000,0x72000000
 for a in (HEAP,STACK,STOP): u.mem_map(a,0x100000)
@@ -53,7 +60,9 @@ def check(hdr,media_size=16000000000,fixcrc=True):
     h=bytearray(hdr)
     if fixcrc:
         struct.pack_into('<I',h,0x2c,0); struct.pack_into('<I',h,0x2c,zlib.crc32(h)&0xffffffff)
-    props(media_size)
+    init_result,_=props(media_size)
+    if init_result:
+        raise ValueError('%s media initializer refused %d bytes (%d)' % (BUILD,media_size,init_result))
     u.mem_write(HDR,bytes(h)); msgs.clear()
     c=call(CRC,HDR); v=call(VAL,PROP,HDR)
     return c,(v if v<0x80000000 else v-(1<<32)),list(msgs)

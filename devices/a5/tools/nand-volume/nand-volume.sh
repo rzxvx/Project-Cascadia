@@ -2,6 +2,9 @@
 # ./cascadia a5 nand-volume -- the Linux volume on the iPad's NAND (spec 6.4, 6.5).
 #
 #   nand-volume status                 the LwVM layout and Data's HFS (iOS)
+#   nand-volume probe                  iOS build and NAND media size (read-only)
+#   nand-volume ios9-validator         copy and verify iOS 9's own kernelcache
+#   nand-volume preflight32            check exact package and read-only FTL
 #   nand-volume create [SIZE]          make the Linux volume (default 8G)
 #   nand-volume remove [--saved FILE]  give the space back to iOS's Data
 #   nand-volume backup                 copy the Linux root to this computer (Linux)
@@ -35,7 +38,6 @@ KERNEL="${KERNEL:-$ROOT/build/linux}"
 IMAGE="${IMAGE:-cascadia-build}"
 PY="${PYTHON_UNICORN:-python3}"
 LINUX_HOST="${LINUX_HOST:-root@10.55.0.2}"
-BOUND=15854493696
 HFS_MARGIN=262144        # blocks free after a shrink (1 GiB), spec 6.4 step 1
 mkdir -p "$S"
 REPO="$(cd "$ROOT/../.." && pwd)"
@@ -74,8 +76,16 @@ ask()  {
     case "$a" in y|Y|yes|да|Да|д) return 0 ;; *) return 1 ;; esac
 }
 lwvm() {
-    if "$PY" -c 'import unicorn' 2>/dev/null; then "$PY" "$T/lwvm.py" "$@"
-    else docker run --rm -i ${DUSER[@]+"${DUSER[@]}"} -v "$ROOT":"$ROOT" -w "$ROOT" "$IMAGE" python3 "$T/lwvm.py" "$@"; fi
+    local args=("$@") docker_env=()
+    if [ "${IOS_BUILD:-}" = 13G36 ]; then
+        CASCADIA_KC="$ROOT/build/firmware/kernelcache.13G36.macho"
+        [ -r "$CASCADIA_KC" ] || fail "missing 13G36 kernelcache: $CASCADIA_KC"
+        export CASCADIA_KC
+        docker_env=(-e "CASCADIA_KC=$CASCADIA_KC")
+        case "$1" in validate|create|remove) args+=(--ios-build 13G36) ;; esac
+    fi
+    if "$PY" -c 'import unicorn' 2>/dev/null; then "$PY" "$T/lwvm.py" "${args[@]}"
+    else docker run --rm -i ${DUSER[@]+"${DUSER[@]}"} "${docker_env[@]}" -v "$ROOT":"$ROOT" -w "$ROOT" "$IMAGE" python3 "$T/lwvm.py" "${args[@]}"; fi
 }
 st_get() { sed -n "s/^$1=//p" "$S/state" 2>/dev/null | tail -1; }
 st_set() { grep -v "^$1=" "$S/state" 2>/dev/null > "$S/state.new"; echo "$1=$2" >> "$S/state.new"; mv "$S/state.new" "$S/state"; }
@@ -88,14 +98,17 @@ ios_up() {
     ios_setup nandvol
     ios_check_model
     local b; b=$(ios "sysctl -n kern.osversion" </dev/null) || fail "no iOS build"
-    [ "$b" = 12H321 ] || fail "iOS $b; this is for 12H321 (8.4.1)"
+    case "$b" in 12H321|13G36) IOS_BUILD="$b" ;; *) fail "unsupported iOS build $b" ;; esac
 }
 
 # Both header copies from iOS's whole-media device into $1; equal or stop.
 ios_read_header() {
+    local backup_lba
     ios "dd if=/dev/rdisk0 bs=4096 count=1 2>/dev/null" </dev/null > "$1" || fail "reading LBA 0"
-    ios "dd if=/dev/rdisk0 bs=4096 skip=4095 count=1 2>/dev/null" </dev/null > "$1.backup" || fail "reading LBA 4095"
     [ "$(wc -c < "$1" | tr -d " ")" = 4096 ] || fail "LBA 0: $(wc -c < "$1" | tr -d " ") bytes"
+    backup_lba=$(python3 "$T/lwvm.py" backup-lba "$1") || fail "invalid LwVM geometry in LBA 0"
+    ios "dd if=/dev/rdisk0 bs=4096 skip=$backup_lba count=1 2>/dev/null" </dev/null > "$1.backup" || fail "reading LBA $backup_lba"
+    [ "$(wc -c < "$1.backup" | tr -d " ")" = 4096 ] || fail "LBA $backup_lba: incomplete read"
     cmp -s "$1" "$1.backup" || fail "the two LwVM header copies differ: a header write was interrupted.
     Boot the Linux image and run this again: it finishes or reports what is on the media."
     rm -f "$1.backup"
@@ -137,11 +150,49 @@ s,en=struct.unpack_from('<QQ',e,32); print((en-s)//4096)
 PY
 }
 nparts() { python3 -c "import struct,sys;print(struct.unpack_from('<I',open(sys.argv[1],'rb').read(),0x28)[0])" "$1"; }
+media_size_of() { python3 -c "import struct,sys;print(struct.unpack_from('<Q',open(sys.argv[1],'rb').read(),0x20)[0])" "$1"; }
+
+cmd_probe() {
+    local header build
+    if in_linux; then
+        header="$S/from.bin"; build=$(st_get source_build)
+        [ -s "$header" ] && [ -n "$build" ] || fail "boot iOS to identify the NAND before installing"
+    else
+        ios_up
+        ios_read_header "$S/now.bin"
+        header="$S/now.bin"; build="$IOS_BUILD"
+    fi
+    echo "ios_build=$build"
+    echo "media_size=$(media_size_of "$header")"
+}
+
+cmd_ios9_validator() {
+    local src="$S/kernelcache.13G36.img3" out="$ROOT/build/firmware/kernelcache.13G36.macho"
+    if [ -s "$out" ] && python3 - "$out" <<'PY'
+import hashlib, sys
+assert hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest() == '8eae16f060a71d4f3790385951588f8198d0f21cdb74146f9750941a3d764125'
+PY
+    then
+        note "the exact 13G36 validator kernelcache is already present"
+        return
+    fi
+    in_linux && fail "boot the iPad into iOS 9 to copy its validator kernelcache"
+    ios_up
+    [ "$IOS_BUILD" = 13G36 ] || fail "the connected iPad is not on iOS build 13G36"
+    ios 'cat /System/Library/Caches/com.apple.kernelcaches/kernelcache' </dev/null > "$src" \
+        || fail "copying the installed 13G36 kernelcache"
+    mkdir -p "$(dirname "$out")"
+    docker run --rm ${DUSER[@]+"${DUSER[@]}"} -v "$ROOT":"$ROOT" -w "$ROOT" "$IMAGE" \
+        python3 "$ROOT/tools/ios9-kernelcache.py" "$src" "$out" \
+        || fail "the installed kernelcache is not the exact verified 13G36 image"
+}
 
 hfs_checks() {   # target blocks -> stop unless Data's HFS looks as spec 6.4 says
     [ "$(hfs_field signature)" = HX ] || fail "Data is not HFSX: $(hfs_field signature)"
     [ "$(hfs_field blocksize)" = 4096 ] || fail "Data's block size is $(hfs_field blocksize)"
     [ $(( $(hfs_field attributes) & 0x2000 )) != 0 ] || fail "Data is not journaled"
+    [ "$(hfs_field alt_signature)" = HX ] || fail "Data's alternate header is not HFSX"
+    [ "$(hfs_field alt_total)" = "$(hfs_field total)" ] || fail "Data's primary and alternate HFS sizes differ"
 }
 
 # ------------------------------------------------------------------ status --
@@ -167,8 +218,22 @@ lx_nand_ready() {
         if grep -q "^/dev/ftl" /proc/mounts; then echo "a NAND volume is mounted:"; grep "^/dev/ftl" /proc/mounts; exit 1; fi
         if [ "$(cat $p/hold_probe)" = Y ]; then echo 0 > $p/hold_probe || exit 1; fi
         [ -L /sys/bus/platform/devices/31200000.ppn/driver ] || echo 31200000.ppn > /sys/bus/platform/drivers/apple-ppn/bind || exit 1
-        [ "$(cat $f/mount)" = 0 ] || echo 0 > $f/mount' </dev/null | sed 's/^/    /'
+        echo 0 > $f/mount' </dev/null | sed 's/^/    /'
     [ "${PIPESTATUS[0]}" = 0 ] || fail "Linux is not ready for the NAND step (above)"
+}
+
+cmd_preflight32() {
+    in_linux || fail "boot the 32 GB header image into Linux first"
+    lx '[ "$(cat /sys/module/apple_ppn/parameters/allow_32g_full_write)" = Y ] &&
+        [ "$(cat /sys/module/apple_ftl/parameters/enable_write)" = N ]' </dev/null \
+        || fail "this is not the 32 GB read-only header boot image"
+    lx_nand_ready                 # the exact package must bind with allow_write=1
+    lx 'f=/sys/module/apple_ftl/parameters/mount
+        echo 1 > "$f" || exit 1
+        [ -b /dev/ftl0p0 ] && [ -b /dev/ftl0p1 ]; r=$?
+        echo 0 > "$f" || exit 1
+        exit "$r"' </dev/null || fail "the 32 GB FTL did not mount its iOS partitions read-only"
+    say "the exact 32 GB package and both iOS partitions passed the Linux read-only preflight"
 }
 
 # ------------------------------------------------------------- header write --
@@ -198,6 +263,17 @@ REMOTE
 linux_write_header() {   # from plan -> writes plan, or stops
     say "writing the LwVM header from Linux"
     [ -f "$S/from.bin" ] && [ -f "$S/plan.bin" ] || fail "no planned header: run this from iOS first"
+    local media_size
+    media_size=$(media_size_of "$S/from.bin")
+    case "$media_size" in
+        16000000000) ;;
+        32000000000)
+            [ "$(st_get source_build)" = 13G36 ] || fail "32 GB write requires a plan made on iOS 13G36"
+            lx '[ "$(cat /sys/module/apple_ppn/parameters/allow_32g_full_write)" = Y ]' </dev/null \
+                || fail "the exact-package 32 GB full-write gate is closed"
+            ;;
+        *) fail "the $media_size-byte NAND header is not cleared for a physical write" ;;
+    esac
     lwvm show "$S/plan.bin" | sed 's/^/    /'
     lx_nand_ready
     [ -f "$S/mods/ppn_lwvmw.ko" ] || fail "no ppn_lwvmw.ko: run 'nand-volume build' first"
@@ -226,6 +302,12 @@ cmd_create() {
     fi
     ios_up
     ios_read_header "$S/now.bin"
+    local media_size
+    media_size=$(media_size_of "$S/now.bin")
+    case "$IOS_BUILD:$media_size" in
+        12H321:16000000000|13G36:32000000000) ;;
+        *) fail "create is not cleared for iOS $IOS_BUILD with $media_size-byte NAND" ;;
+    esac
     ios_helper; hfs_info
     if [ "$(nparts "$S/now.bin")" = 3 ]; then
         if [ -f "$S/plan.bin" ] && cmp -s "$S/now.bin" "$S/plan.bin"; then
@@ -251,7 +333,7 @@ cmd_create() {
         || { cat "$S/plan.txt"; fail "no valid plan for $size"; }
     sed 's/^/    /' "$S/plan.txt"
     local n; n=$(sed -n 's/^Data HFS target: \([0-9]*\) blocks.*/\1/p' "$S/plan.txt")
-    st_set flow create; st_set target "$n"; st_set filled ""
+    st_set flow create; st_set target "$n"; st_set filled ""; st_set source_build "$IOS_BUILD"
     hfs_checks
     local total; total=$(hfs_field total)
     if [ "$total" = "$n" ]; then
@@ -273,9 +355,11 @@ cmd_create() {
     ios_fsck 2 || fail "fsck_hfs -n -l of Data is not clean ($S/fsck-s2.txt): restart iOS cleanly and try again"
     note "Data: $total -> $n blocks ($(( (total - n) / 256 )) MiB to Linux); $free free"
     ask "shrink Data's HFS now (iOS keeps running; takes about a minute)?" || fail "stopped: nothing changed"
-    local out; out=$(ios "/tmp/cascadia-hfs resize $n; sync; sleep 2; sync; /tmp/cascadia-hfs info" </dev/null)
+    local out; out=$(ios "r=0; /tmp/cascadia-hfs resize $n || r=\$?; sync; sleep 2; sync; /tmp/cascadia-hfs info || r=\$?; exit \$r" </dev/null | tr -d '\000')
+    local resize_rc=$?
     echo "$out" | sed 's/^/    /'
     HFS="$out"
+    [ "$resize_rc" = 0 ] || fail "HFS resize returned $resize_rc; inspect Data before proceeding"
     [ "$(hfs_field total)" = "$n" ] || fail "the shrink did not take (above); the LwVM header is untouched"
     st_set shrunk_at "$(date +%s)"
     say "Data shrunk.  Restart iOS cleanly (slider, then on), then run 'nand-volume create' again"
@@ -292,6 +376,7 @@ cmd_remove() {
         return
     fi
     ios_up
+    [ "$IOS_BUILD" = 12H321 ] || fail "iOS 9.3.5 remove remains gated until the 32 GB PPN write path is verified"
     ios_read_header "$S/now.bin"
     ios_helper; hfs_info
     if [ "$(nparts "$S/now.bin")" = 3 ]; then
@@ -385,6 +470,13 @@ cmd_fill() {
 cmd_space() {   # prints max_gib=N: Data's free space less the 1 GiB a shrink keeps
     in_linux && fail "the iPad is in Linux: boot iOS"
     ios_up >/dev/null
+    ios_read_header "$S/now.bin"
+    local media_size
+    media_size=$(media_size_of "$S/now.bin")
+    case "$IOS_BUILD:$media_size" in
+        12H321:16000000000|13G36:32000000000) ;;
+        *) fail "NAND install is not cleared for iOS $IOS_BUILD with $media_size-byte media" ;;
+    esac
     ios_helper; hfs_info
     hfs_checks
     echo "max_gib=$(( ($(hfs_field free) - HFS_MARGIN) / 262144 ))"
@@ -440,6 +532,9 @@ cmd_build() {
 
 case "${1:-}" in
     status) cmd_status ;;
+    probe) cmd_probe ;;
+    ios9-validator) cmd_ios9_validator ;;
+    preflight32) cmd_preflight32 ;;
     create) shift; cmd_create "$@" ;;
     remove) shift; cmd_remove "$@" ;;
     backup) cmd_backup ;;
