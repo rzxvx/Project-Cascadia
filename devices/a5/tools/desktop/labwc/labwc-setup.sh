@@ -127,7 +127,7 @@ else
     swaybg -c '#0b0e13' >/dev/null 2>&1 &
 fi
 waybar -c /etc/xdg/waybar-cascadia/config.jsonc -s /etc/xdg/waybar-cascadia/style.css >/tmp/waybar.log 2>&1 &
-wvkbd-mobintl --hidden -H 300 -L 220 >/tmp/wvkbd.log 2>&1 &
+kbd-toggle --hidden &
 [ -x /usr/local/bin/autorotate ] && autorotate >/tmp/autorotate.log 2>&1 &
 END
 
@@ -311,10 +311,44 @@ fi
 # The on-screen keyboard shown or hidden: wvkbd's own signal for it
 cat > /usr/local/bin/kbd-toggle <<'END'
 #!/bin/sh
-# kbd-toggle -- the on-screen keyboard shown or hidden: wvkbd (its signal
-# for a turn), started if it is not running.
-pkill -RTMIN -x wvkbd-mobintl && exit 0
-exec wvkbd-mobintl -H 300 -L 220 >/tmp/wvkbd.log 2>&1
+socket=${WAYLAND_DISPLAY:-wayland-0}
+case "$socket" in /*) ;; *) socket="${XDG_RUNTIME_DIR:?}/$socket" ;; esac
+uid=$(id -u)
+keyboard_pid() {
+    for pid in $(pgrep -u "$uid" -x wvkbd-mobintl); do
+        # The desktop may already have started its hidden keyboard.
+        if tr '\0' '\n' <"/proc/$pid/environ" | awk -v target="$socket" '
+            /^XDG_RUNTIME_DIR=/ { sub(/^XDG_RUNTIME_DIR=/, ""); dir = $0 }
+            /^WAYLAND_DISPLAY=/ { sub(/^WAYLAND_DISPLAY=/, ""); name = $0 }
+            END {
+                if (name == "") name = "wayland-0"
+                if (name !~ /^\//) name = dir "/" name
+                exit (name != target)
+            }
+        '; then
+            echo "$pid"
+            return 0
+        fi
+    done
+    return 1
+}
+# Keep the launch lock through exec, so simultaneous requests share one keyboard.
+exec 9>"$socket.kbd-toggle.lock"
+if flock -n 9 && ! keyboard_pid >/dev/null; then
+    exec wvkbd-mobintl "$@" -H 300 -L 220 >/tmp/wvkbd.log 2>&1
+fi
+# Desktop autostart only ensures a keyboard exists. A panel tap toggles it.
+[ "${1-}" = --hidden ] && exit 0
+# An early SIGRTMIN terminates wvkbd before it opens its signal descriptor.
+for attempt in $(seq 1 100); do
+    if pid=$(keyboard_pid) && grep -qs '^sigmask:' /proc/"$pid"/fdinfo/*; then
+        kill -RTMIN "$pid"
+        exit $?
+    fi
+    sleep 0.05
+done
+echo "kbd-toggle: keyboard did not become ready" >&2
+exit 1
 END
 chmod 755 /usr/local/bin/kbd-toggle
 
