@@ -71,28 +71,75 @@ while off < len(data):
 ./cascadia n94 ssh 'cat > /usr/bin/wvkbd-mobintl && chmod +x /usr/bin/wvkbd-mobintl' < /tmp/wvkbd-mobintl
 ```
 
-## 5. Configure Pixman Renderer & Boot Autostart
+## 5. Configure Pixman Renderer, Persistence & Boot Autostart
 
 Because Mesa's DRI2/EGL driver is not loaded for `apple-sgx` in this Alpine rootfs, `labwc` requires `WLR_RENDERER=pixman` (with atomic KMS enabled; do **not** set `WLR_DRM_NO_ATOMIC=1`).
 
-Apply on-device changes so `labwc`, `waybar`, `swaybg`, and `wvkbd-mobintl` start automatically on boot:
+`Project-Cascadia`'s BusyBox `init` (no OpenRC) starts `/usr/local/bin/desktop` automatically on boot during stage 2. Apply these on-device customizations to `/dev/ftl0p3`:
 
 ```sh
 ./cascadia n94 ssh '
+  # 1. Force pixman renderer and ensure seatd is running in desktop-labwc
   grep -q "WLR_RENDERER=pixman" /usr/local/bin/desktop-labwc || \
     sed -i "s|^export XDG_RUNTIME_DIR=|export WLR_RENDERER=pixman\nexport XDG_RUNTIME_DIR=|" /usr/local/bin/desktop-labwc
+  grep -q "pidof seatd" /usr/local/bin/desktop-labwc || \
+    sed -i "s|^export LIBSEAT_BACKEND=seatd|export LIBSEAT_BACKEND=seatd\npidof seatd >/dev/null || (nohup seatd -u root -g video >/tmp/seatd.log 2>&1 \& sleep 1)|" /usr/local/bin/desktop-labwc
+
+  # 2. Symlink /usr/local/bin/desktop -> desktop-labwc so stage 2 boots straight into GUI
+  ln -sf /usr/local/bin/desktop-labwc /usr/local/bin/desktop
+
+  # 3. Autostart on-screen keyboard inside labwc
   grep -q "wvkbd-mobintl" /etc/xdg/labwc/autostart || \
     echo "wvkbd-mobintl -L 220 &" >> /etc/xdg/labwc/autostart
-  mkdir -p /etc/local.d
-  printf "#!/bin/sh\n/usr/local/bin/desktop-labwc &\n" > /etc/local.d/desktop.start
-  chmod +x /etc/local.d/desktop.start
+
+  # 4. Keep raw Wayland touch (required by wvkbd-mobintl)
+  sed -i "s/mouseEmulation=\"yes\"/mouseEmulation=\"no\"/" /etc/xdg/labwc/rc.xml
+
   sync
 '
 ```
 
-To launch immediately in the current session:
+## 6. Power Button Display Toggle
+
+Map the Hold/Power button (`XF86PowerOff`, GPIO 1) to toggle the Wayland/DRM output:
 
 ```sh
-./cascadia n94 ssh 'WLR_RENDERER=pixman /usr/local/bin/desktop-labwc'
-./cascadia n94 ssh 'XDG_RUNTIME_DIR=/tmp/xdg-0 WAYLAND_DISPLAY=wayland-0 nohup wvkbd-mobintl -L 220 >/tmp/wvkbd.log 2>&1 </dev/null &'
+./cascadia n94 ssh '
+  cat > /usr/local/bin/display-toggle <<"EOF"
+#!/bin/sh
+export XDG_RUNTIME_DIR=/tmp/xdg-0
+export WAYLAND_DISPLAY=wayland-0
+if wlr-randr 2>/dev/null | grep -q "Enabled: yes"; then
+    wlr-randr --output Unknown-1 --off
+else
+    wlr-randr --output Unknown-1 --on
+fi
+EOF
+  chmod +x /usr/local/bin/display-toggle
+  grep -q "display-toggle" /etc/xdg/labwc/rc.xml || \
+    sed -i "s|</labwc_config>|  <keyboard>\n    <keybind key=\"XF86PowerOff\"><action name=\"Execute\" command=\"/usr/local/bin/display-toggle\"/></keybind>\n  </keyboard>\n</labwc_config>|" /etc/xdg/labwc/rc.xml
+  kill -HUP $(pidof labwc)
+  sync
+'
+```
+
+## 7. Restarting GUI Without Breaking Touch
+
+Never kill `z2-boot` mid-session (it cannot re-cycle the D1881 PMU rails once running). Restart `labwc` gracefully so `seatd` hands `/dev/input/event0` cleanly to the new instance:
+
+```sh
+./cascadia n94 ssh 'killall labwc waybar swaybg wvkbd-mobintl foot 2>/dev/null || true; sleep 0.5; /usr/local/bin/desktop'
+```
+
+## 8. PC-less iOS Launcher App (`cascadia.deb` & `iBEC.upgrade`)
+
+Build the iOS 8.4.1 launcher `.deb` and N94 `iBEC.upgrade` on macOS:
+
+```sh
+# Build devices/a5/build/app/cascadia.deb (armv7, BearSSL 0.6, ldid fake-signed)
+(cd devices/a5/app && sh build.sh)
+
+# Patch 12H321 iBEC for PC-less NAND boot
+(cd devices/a5 && python3 scripts/patch-ibec-upgrade.py \
+  build/n94/bootchain/iBEC.sigpatched build/n94/bootchain/iBEC.upgrade)
 ```
