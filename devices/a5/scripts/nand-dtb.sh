@@ -35,8 +35,8 @@ w = [x for x in w if x != 'iomem=relaxed']
 # with enable_write asks the controller to open its write gate, and while the
 # iPhone 4S's profile is unconfirmed on media that gate stays shut, which
 # would otherwise fail the whole mount.  N94_WRITE=1 opens it.
-tail = 'apple_ppn.hold_probe=1 apple_ppn.allow_write=1 apple_ftl.auto_mount=0'
-if write:
+tail = 'apple_ppn.hold_probe=1 apple_ppn.allow_write=1 apple_ftl.auto_mount=0 apple_ftl.enable_write=1 apple_ftl.write_volume=Linux apple_pmu_charger.armed=1 net.ifnames=0'
+if False:
     tail += ' apple_ftl.enable_write=1 apple_ftl.write_volume=Linux'
 print(' '.join(rootdev if x == 'root=/dev/ram0' else x for x in w),
       tail)

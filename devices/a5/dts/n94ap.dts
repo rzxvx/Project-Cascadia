@@ -631,6 +631,10 @@
 				#address-cells = <1>;
 				#size-cells = <0>;
 
+				charger {
+					compatible = "apple,pmu-d1881-charger";
+				};
+
 				/*
 				 * The digitizer's rails, by the ADT's own indices:
 				 * function-power_ldo is 0x13 (flags 0x02 plus LDO 19) and

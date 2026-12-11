@@ -76,6 +76,23 @@ p105_try_nand_root() {
     # root's own copies may be older -- an old `ios` once ran raw iosnand
     # under apple_ppn
     p105_refresh_root nand
+    if [ -x /newroot/omarchy/sbin/init ]; then
+        if [ $nand_rw = 1 ]; then
+            mkdir -p /newroot/omarchy/etc/systemd/system/multi-user.target.wants /newroot/omarchy/etc/systemd/network /newroot/omarchy/etc/ssh/sshd_config.d
+            ln -sf /usr/lib/systemd/system/sshd.service /newroot/omarchy/etc/systemd/system/multi-user.target.wants/sshd.service
+            ln -sf /usr/lib/systemd/system/systemd-networkd.service /newroot/omarchy/etc/systemd/system/multi-user.target.wants/systemd-networkd.service
+            printf 'PermitRootLogin yes\n' > /newroot/omarchy/etc/ssh/sshd_config.d/99-root.conf
+            printf '[Match]\nName=usb0\n\n[Network]\nAddress=10.55.0.2/24\n' > /newroot/omarchy/etc/systemd/network/10-usb0.network
+        fi
+        mkdir -p /omroot
+        if mount --bind /newroot/omarchy /omroot; then
+            for nand_tree in proc sys dev; do
+                mkdir -p "/omroot/$nand_tree"
+                mount --move "/$nand_tree" "/omroot/$nand_tree" 2>/dev/null || true
+            done
+            exec switch_root /omroot /sbin/init
+        fi
+    fi
     nand_moved=''
     for nand_tree in proc sys dev; do
         if ! mount --move "/$nand_tree" "/newroot/$nand_tree"; then

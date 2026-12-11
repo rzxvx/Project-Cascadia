@@ -54,14 +54,19 @@
 #include <linux/workqueue.h>
 #include <linux/apple-pmu-i2c.h>
 
-#define PMU_STATUS0		0x0a	/* bit 6: VBUS there */
-#define PMU_STATUS0_VBUS	BIT(6)
-#define PMU_ILIM		0x3d	/* the only register written */
+#define PMU_STATUS0		0x0a	/* D1946: bit 6, D1881: bit 5 */
+#define PMU_STATUS0_VBUS_D1946	BIT(6)
+#define PMU_STATUS0_VBUS_D1881	BIT(5)
+#define PMU_ILIM_D1946		0x3d
+#define PMU_ILIM_D1881		0x3e
 
-#define ILIM_MIN_CODE		0x02	/* < 100 mA; also the PMU's own sag value */
-#define ILIM_STEP		8	/* codes per ramp step, 100 mA */
+#define ILIM_MIN_CODE_D1946	0x02	/* < 100 mA; also the PMU's own sag value */
+#define ILIM_MIN_CODE_D1881	0x03
+#define ILIM_STEP_D1946		8	/* codes per ramp step, 100 mA */
+#define ILIM_STEP_D1881		10
 #define ILIM_STEP_MS		10
-#define ILIM_HARD_MAX_MA	2100
+#define ILIM_HARD_MAX_D1946	2100
+#define ILIM_HARD_MAX_D1881	1000
 #define ILIM_DEFAULT_MA		1000
 
 #define POLL_MS			1000
@@ -83,7 +88,13 @@ struct pmu_chg {
 	struct delayed_work work;
 	struct mutex lock;		/* everything below */
 	unsigned int req_ma;		/* asked for: default or input_current_limit */
-	u8 probe_code;			/* 0x3d as iBEC left it */
+	unsigned int ilim_reg;
+	unsigned int hard_max_ma;
+	u8 min_code;
+	u8 step;
+	u8 vbus_mask;
+	bool is_d1881;
+	u8 probe_code;			/* ilim_reg as iBEC left it */
 	u8 last_written;		/* 0 = nothing written while online */
 	u8 ceiling;			/* after a sag, until unplugged; 0xff = none */
 	bool online;
@@ -92,14 +103,16 @@ struct pmu_chg {
 	u8 logged_code;			/* last "would set" logged, to say it once */
 };
 
-/* iBEC's encoding, 0x9ff0c618..0x9ff0c662 */
-static u8 pmu_chg_ma_to_code(unsigned int ma)
+/* iBEC's encoding: D1946 (0x9ff0c618) and D1881 (0x9ff0c8f8, 70 + 10*code mA) */
+static u8 pmu_chg_ma_to_code(struct pmu_chg *c, unsigned int ma)
 {
 	unsigned int code;
 
-	ma = min_t(unsigned int, ma, ILIM_HARD_MAX_MA);
+	ma = min_t(unsigned int, ma, c->hard_max_ma);
 	if (ma < 100)
-		return ILIM_MIN_CODE;
+		return c->min_code;
+	if (c->is_d1881)
+		return (ma - 70) / 10;
 	code = (8 * ma - 600) / 100;
 	if (code >= 0x73)
 		return code - 4;
@@ -113,18 +126,22 @@ static u8 pmu_chg_ma_to_code(unsigned int ma)
 }
 
 /* The nominal current of a code, for the log only. */
-static unsigned int pmu_chg_code_to_ma(u8 code)
+static unsigned int pmu_chg_code_to_ma(struct pmu_chg *c, u8 code)
 {
-	return code <= ILIM_MIN_CODE ? 100 : (code * 100 + 600) / 8;
+	if (code <= c->min_code)
+		return 100;
+	if (c->is_d1881)
+		return 70 + code * 10;
+	return (code * 100 + 600) / 8;
 }
 
 static int pmu_chg_write(struct pmu_chg *c, unsigned int reg, u8 val)
 {
 	int ret;
 
-	if (reg != PMU_ILIM) {
+	if (reg != c->ilim_reg) {
 		dev_err(c->dev, "refusing PMU write 0x%02x = 0x%02x: only 0x%02x is ours\n",
-			reg, val, PMU_ILIM);
+			reg, val, c->ilim_reg);
 		return -EPERM;
 	}
 	ret = regmap_write(c->map, reg, val);
@@ -145,31 +162,31 @@ static int pmu_chg_read(struct pmu_chg *c, unsigned int reg, u8 *val)
 
 static void pmu_chg_sagged(struct pmu_chg *c, u8 at)
 {
-	c->ceiling = max_t(int, ILIM_MIN_CODE, at - ILIM_STEP);
+	c->ceiling = max_t(int, c->min_code, at - c->step);
 	dev_warn(c->dev, "VBUS sagged at 0x%02x: limiting USB input current to %u mA until unplugged\n",
-		 at, pmu_chg_code_to_ma(c->ceiling));
+		 at, pmu_chg_code_to_ma(c, c->ceiling));
 }
 
-/* Ramp 0x3d from cur up to target, 8 codes every 10 ms, watching for a sag. */
+/* Ramp ilim_reg from cur up to target, watching for a sag. */
 static void pmu_chg_ramp(struct pmu_chg *c, u8 cur, u8 target)
 {
 	while (cur < target) {
-		u8 next = min_t(int, cur + ILIM_STEP, target), rb;
+		u8 next = min_t(int, cur + c->step, target), rb;
 
-		if (pmu_chg_write(c, PMU_ILIM, next))
+		if (pmu_chg_write(c, c->ilim_reg, next))
 			return;
 		msleep(ILIM_STEP_MS);
-		if (pmu_chg_read(c, PMU_ILIM, &rb))
+		if (pmu_chg_read(c, c->ilim_reg, &rb))
 			return;
-		if (rb == ILIM_MIN_CODE && next > ILIM_MIN_CODE) {
+		if (rb == c->min_code && next > c->min_code) {
 			pmu_chg_sagged(c, next);
 			if (c->ceiling < next)
-				pmu_chg_write(c, PMU_ILIM, c->ceiling);
+				pmu_chg_write(c, c->ilim_reg, c->ceiling);
 			return;
 		}
 		if (rb != next) {
-			dev_warn(c->dev, "0x3d reads 0x%02x after writing 0x%02x; stopping the ramp\n",
-				 rb, next);
+			dev_warn(c->dev, "0x%02x reads 0x%02x after writing 0x%02x; stopping the ramp\n",
+				 c->ilim_reg, rb, next);
 			return;
 		}
 		cur = rb;
@@ -208,13 +225,13 @@ static bool pmu_chg_battery_hot(struct pmu_chg *c)
 static u8 pmu_chg_target(struct pmu_chg *c)
 {
 	unsigned int ma = min_t(unsigned int, c->req_ma,
-				clamp(READ_ONCE(max_input_ma), 100, ILIM_HARD_MAX_MA));
-	u8 code = pmu_chg_ma_to_code(ma);
+				clamp_t(unsigned int, READ_ONCE(max_input_ma), 100, c->hard_max_ma));
+	u8 code = pmu_chg_ma_to_code(c, ma);
 
 	if (c->ceiling != 0xff)
 		code = min(code, c->ceiling);
 	if (pmu_chg_battery_hot(c))
-		code = ILIM_MIN_CODE;
+		code = c->min_code;
 	return code;
 }
 
@@ -226,24 +243,24 @@ static void pmu_chg_work(struct work_struct *w)
 
 	mutex_lock(&c->lock);
 	if (c->was_armed && !is_armed) {
-		if (pmu_chg_write(c, PMU_ILIM, c->probe_code))
+		if (pmu_chg_write(c, c->ilim_reg, c->probe_code))
 			goto out; /* Leave restoration pending for the next poll. */
-		dev_info(c->dev, "disarmed: 0x3d back to 0x%02x\n", c->probe_code);
+		dev_info(c->dev, "disarmed: 0x%02x back to 0x%02x\n", c->ilim_reg, c->probe_code);
 		c->last_written = 0;
 		c->logged_code = 0;
 		c->was_armed = false;
 		goto out;
 	}
-	if (pmu_chg_read(c, PMU_STATUS0, &st) || pmu_chg_read(c, PMU_ILIM, &cur))
+	if (pmu_chg_read(c, PMU_STATUS0, &st) || pmu_chg_read(c, c->ilim_reg, &cur))
 		goto out;
-	online = st & PMU_STATUS0_VBUS;
+	online = st & c->vbus_mask;
 	changed = online != c->online;
 	c->online = online;
 	if (changed) {
 		/* a source's sag is that source's: a new cable starts afresh */
 		c->ceiling = 0xff;
 		if (online)
-			c->last_written = 0;	/* a new session: a low 0x3d now is not a sag */
+			c->last_written = 0;	/* a new session: a low ilim now is not a sag */
 	}
 
 	if (!online)
@@ -252,8 +269,8 @@ static void pmu_chg_work(struct work_struct *w)
 	target = pmu_chg_target(c);
 	if (!is_armed) {
 		if (cur != target && target != c->logged_code) {
-			dev_info(c->dev, "disarmed: would set 0x3d 0x%02x -> 0x%02x (%u mA)\n",
-				 cur, target, pmu_chg_code_to_ma(target));
+			dev_info(c->dev, "disarmed: would set 0x%02x 0x%02x -> 0x%02x (%u mA)\n",
+				 c->ilim_reg, cur, target, pmu_chg_code_to_ma(c, target));
 			c->logged_code = target;
 		}
 		goto out;
@@ -261,14 +278,14 @@ static void pmu_chg_work(struct work_struct *w)
 	c->was_armed = true;
 
 	/* steady state: the PMU dropped what we set, so the source sagged */
-	if (cur == ILIM_MIN_CODE && c->last_written > ILIM_MIN_CODE) {
+	if (cur == c->min_code && c->last_written > c->min_code) {
 		pmu_chg_sagged(c, c->last_written);
 		target = min(target, c->ceiling);
 	}
 	if (cur < target)
 		pmu_chg_ramp(c, cur, target);
 	else if (cur > target)
-		pmu_chg_write(c, PMU_ILIM, target);
+		pmu_chg_write(c, c->ilim_reg, target);
 out:
 	mutex_unlock(&c->lock);
 	if (changed)
@@ -301,7 +318,7 @@ static int pmu_chg_set(struct power_supply *psy, enum power_supply_property psp,
 
 	if (psp != POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT)
 		return -EINVAL;
-	if (ma < 100 || ma > clamp(READ_ONCE(max_input_ma), 100, ILIM_HARD_MAX_MA))
+	if (ma < 100 || ma > clamp_t(unsigned int, READ_ONCE(max_input_ma), 100, c->hard_max_ma))
 		return -ERANGE;
 	mutex_lock(&c->lock);
 	c->req_ma = ma;
@@ -346,13 +363,19 @@ static int pmu_chg_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	c->dev = &pdev->dev;
 	c->map = pmu->regmap;
+	c->is_d1881 = of_device_is_compatible(pdev->dev.of_node, "apple,pmu-d1881-charger");
+	c->ilim_reg = c->is_d1881 ? PMU_ILIM_D1881 : PMU_ILIM_D1946;
+	c->min_code = c->is_d1881 ? ILIM_MIN_CODE_D1881 : ILIM_MIN_CODE_D1946;
+	c->step = c->is_d1881 ? ILIM_STEP_D1881 : ILIM_STEP_D1946;
+	c->vbus_mask = c->is_d1881 ? PMU_STATUS0_VBUS_D1881 : PMU_STATUS0_VBUS_D1946;
+	c->hard_max_ma = c->is_d1881 ? ILIM_HARD_MAX_D1881 : ILIM_HARD_MAX_D1946;
 	c->req_ma = ILIM_DEFAULT_MA;
 	c->ceiling = 0xff;
 	mutex_init(&c->lock);
 
-	if (pmu_chg_read(c, PMU_ILIM, &c->probe_code) || pmu_chg_read(c, PMU_STATUS0, &st))
+	if (pmu_chg_read(c, c->ilim_reg, &c->probe_code) || pmu_chg_read(c, PMU_STATUS0, &st))
 		return -EIO;
-	c->online = st & PMU_STATUS0_VBUS;
+	c->online = st & c->vbus_mask;
 
 	cfg.drv_data = c;
 	cfg.of_node = pdev->dev.of_node;
@@ -367,14 +390,15 @@ static int pmu_chg_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 	schedule_delayed_work(&c->work, msecs_to_jiffies(POLL_MS));
-	dev_info(&pdev->dev, "0x3d = 0x%02x (%u mA) at probe, VBUS %s, %s\n",
-		 c->probe_code, pmu_chg_code_to_ma(c->probe_code),
+	dev_info(&pdev->dev, "0x%02x = 0x%02x (%u mA) at probe, VBUS %s, %s\n",
+		 c->ilim_reg, c->probe_code, pmu_chg_code_to_ma(c, c->probe_code),
 		 c->online ? "on" : "off", armed ? "armed" : "disarmed (log only)");
 	return 0;
 }
 
 static const struct of_device_id pmu_chg_of_match[] = {
 	{ .compatible = "apple,pmu-d1946-charger" },
+	{ .compatible = "apple,pmu-d1881-charger" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pmu_chg_of_match);
