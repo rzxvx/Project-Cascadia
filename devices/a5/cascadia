@@ -62,6 +62,7 @@ case "$BOARD" in
     # device tree as they are, given its own boot chain and firmware files in
     # build/k93 (the model is only what the iOS-side check compares)
     k93)  BOARD_MODEL="${K93_MODEL:-iPad2,1}"; BOARD_DESC="iPad 2 Wi-Fi (iPad2,1)"
+          [ "$BOARD_MODEL" != iPad2,2 ] || BOARD_DESC="iPad 2 GSM (iPad2,2)"
           BOARD_FW="$ROOT/build/k93/firmware"; BOARD_KEEP="$ROOT/build/k93/keep"
           BOARD_CONFIG_EXTRA="config/k93ap.config"
           # landscape 1024x768 scanout; the stack below the kernel at
