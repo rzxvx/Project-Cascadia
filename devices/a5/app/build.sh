@@ -15,8 +15,8 @@ set -e
 cd "$(dirname "$0")"
 B=../build/app
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-CFLAGS="-arch armv7 -miphoneos-version-min=8.0 -isysroot $SDK -marm -Os -Wall -fno-stack-protector"
-LD="clang -arch armv7 -miphoneos-version-min=8.0 -nostdlib"
+CFLAGS="-arch armv7 -miphoneos-version-min=7.0 -isysroot $SDK -marm -Os -Wall -fno-stack-protector"
+LD="clang -arch armv7 -miphoneos-version-min=7.0 -nostdlib"
 
 BSSL=../build/cache/bearssl-0.6
 BSSL_SHA=6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14

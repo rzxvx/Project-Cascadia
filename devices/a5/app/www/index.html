@@ -185,8 +185,9 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
     }
     $('device').innerHTML = esc(s.model) + ' &middot; iOS 8.4.1<br>' + esc(s.build);
     var okModel = (s.model === 'iPad2,5' || s.model === 'iPhone4,1');
-    line(okModel && s.build === '12H321' ? 'ok' : 'no', s.model + ', iOS ' + s.build);
-    if (!okModel || s.build !== '12H321') block = 'This build is for iPad2,5 or iPhone4,1 on iOS 8.4.1 (12H321).';
+    var okBuild = (s.build === '12H321' || s.build === '11D257');
+    line(okModel && okBuild ? 'ok' : 'no', s.model + ', iOS ' + s.build);
+    if (!okModel || !okBuild) block = 'This build is for iPad2,5 or iPhone4,1 on iOS 7.1.2 (11D257) or 8.4.1 (12H321).';
 
     line(s.root ? 'ok' : 'no', s.root ? 'helper running as root' : 'helper is not running as root');
     if (!s.root) block = block || 'The helper has no root access. Reinstall the Cascadia package.';
