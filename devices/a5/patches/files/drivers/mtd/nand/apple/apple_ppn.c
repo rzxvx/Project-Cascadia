@@ -157,12 +157,24 @@ static int test_32g_spare_sb = -1;
 module_param(test_32g_spare_sb, int, 0644);
 MODULE_PARM_DESC(test_32g_spare_sb, "One 32 GB FTL spare superblock allowed for a guarded test (-1 disables)");
 
+/* The two-CAU 16 GB package reports the same firmware ID. Keep the 32 GB
+ * admission and block policy tied to the same four-CAU geometry. */
+static bool ppn_is_32g_sandisk(const struct apple_ppn_geo *geo)
+{
+	return !memcmp(geo->firmware, "040471P_SNDSK_19", 16) &&
+	       geo->version == PPN_VERSION_1_5_5 && geo->caus == 4 &&
+	       geo->blocks == 1056 && geo->mlc_pages == 256 && geo->slc_pages == 128 &&
+	       geo->page_bits == 8 && geo->block_bits == 11 && geo->cau_bits == 4 &&
+	       geo->units == 4;
+}
+
 /* The 32 GB trial can touch only the two VFL-reserved blocks, or one explicitly
  * chosen spare superblock.  Normal FTL/LwVM writes remain closed. */
+#ifndef SFTL_NO_WRITE
 static bool ppn_write_block_allowed(const struct apple_ppn_geo *geo,
 				    unsigned int bank, unsigned int block)
 {
-	if (memcmp(geo->firmware, "040471P_SNDSK_19", 16))
+	if (!ppn_is_32g_sandisk(geo))
 		return true;
 	if (allow_32g_full_write)
 		return true;
@@ -171,6 +183,7 @@ static bool ppn_write_block_allowed(const struct apple_ppn_geo *geo,
 	return test_32g_spare_sb >= 0 && test_32g_spare_sb < 1052 &&
 	       bank < 8 && block == test_32g_spare_sb;
 }
+#endif
 
 #if defined(CONFIG_APPLE_PPN_FAULT_INJECT) && !defined(SFTL_NO_WRITE)
 #define PPN_INJECT	1
@@ -833,12 +846,7 @@ static int ppn_bringup(struct apple_ppn *p)
 		(!memcmp(fw, "030800P\0\0\0\0\0\0\0\0\0", 16) && p->geo.blocks == 2088 &&
 		 p->geo.mlc_pages == 128 && p->geo.slc_pages == 64 && p->geo.page_bits == 7 &&
 		 p->geo.block_bits == 12 && p->geo.cau_bits == 1) ||
-		((allow_32g_test || allow_32g_full_write) &&
-		 !memcmp(fw, "040471P_SNDSK_19", 16) &&
-		 p->geo.version == PPN_VERSION_1_5_5 && p->geo.caus == 4 &&
-		 p->geo.blocks == 1056 && p->geo.mlc_pages == 256 && p->geo.slc_pages == 128 &&
-		 p->geo.page_bits == 8 && p->geo.block_bits == 11 && p->geo.cau_bits == 4 &&
-		 p->geo.units == 4);
+		((allow_32g_test || allow_32g_full_write) && ppn_is_32g_sandisk(&p->geo));
 	if (!p->geo.supported && allow_write) {
 		dev_err(p->dev, "package %16pE is not a supported one: refusing allow_write\n", fw);
 		ret = -ENODEV;
