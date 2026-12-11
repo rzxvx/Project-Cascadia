@@ -143,18 +143,27 @@ static int check_files(void)
 
 static long volume_mib(void)
 {
-	uint32_t size = 0;
-	uint64_t count = 0;
-	int fd = open(VOLUME, O_RDONLY);
+	static const char *const paths[] = {
+		"/dev/rdisk0s1s3", "/dev/disk0s1s3",
+		"/dev/rdisk0s1s4", "/dev/rdisk0s2s1", "/dev/disk0s2s1",
+	};
+	size_t i;
 
-	if (fd < 0)
-		return 0;
-	if (ioctl(fd, GET_BLOCK_SIZE, &size) ||
-	    ioctl(fd, GET_BLOCK_COUNT, &count))
-		count = 0;
-	close(fd);
+	for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+		uint32_t size = 0;
+		uint64_t count = 0;
+		int fd = open(paths[i], O_RDONLY);
 
-	return (long)(count * size >> 20);
+		if (fd < 0)
+			continue;
+		if (ioctl(fd, GET_BLOCK_SIZE, &size) ||
+		    ioctl(fd, GET_BLOCK_COUNT, &count))
+			count = 0;
+		close(fd);
+		if (count && size)
+			return (long)(count * size >> 20);
+	}
+	return 0;
 }
 
 static void sysctl_str(const char *name, char *out, size_t len)
