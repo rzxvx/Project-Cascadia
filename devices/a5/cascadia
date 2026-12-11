@@ -347,7 +347,14 @@ install_disk() {
 nand_dtb() {
     # the iPad mini's NAND install alone: p105ap-nand-rw.dts is the mini's tree
     [ "$BOARD" = p105 ] && [ "$(install_disk)" = nand ] || return 0
-    in_docker "bash scripts/nand-dtb.sh" | sed 's/^/    /' || fail "the NAND device tree did not build"
+    local profile="${NAND_PROFILE:-}"
+    [ -n "$profile" ] || profile=$(sed -n 's/^nand_profile=//p' "$INSTALL_CONF" 2>/dev/null | tail -1)
+    if [ "$profile" = 32g ]; then
+        in_docker "DTB_ONLY=1 bash scripts/nand-dtb-32g-daily.sh" | sed 's/^/    /' \
+            || fail "the 32 GB NAND device tree did not build"
+    else
+        in_docker "bash scripts/nand-dtb.sh" | sed 's/^/    /' || fail "the NAND device tree did not build"
+    fi
 }
 
 install_conf() {   # KEY QUESTION -> y|n, asked once
@@ -366,7 +373,7 @@ nfs_dst() { [ "$(uname -s)" = Darwin ] && echo "$HOME/cascadia-root" || echo /sr
 
 cmd_install() {
     . "$REPO/lib/host.sh"
-    local FW="$ROOT/build/firmware" desktop route disk
+    local FW="$ROOT/build/firmware" desktop route disk probe ios_build media_size
     . "$ROOT/tools/nand-volume/install-steps.sh"
     echo "Linux on the iPad mini 1 (iPad2,5), from the start.  Each step says what it"
     echo "does; one that is done already is skipped, so this can be run again any time."
@@ -377,6 +384,26 @@ cmd_install() {
     istep 1 "this computer: what the build needs"
     isub setup
 
+    if [ "$disk" = nand ]; then
+        probe=$(NV probe) || fail "could not identify the iPad's NAND before selecting the install image"
+        ios_build=$(printf '%s\n' "$probe" | sed -n 's/^ios_build=//p' | tail -1)
+        media_size=$(printf '%s\n' "$probe" | sed -n 's/^media_size=//p' | tail -1)
+        case "$ios_build:$media_size" in
+            12H321:16000000000) NAND_PROFILE=16g ;;
+            13G36:32000000000) NAND_PROFILE=32g ;;
+            *) fail "NAND install is not cleared for iOS $ios_build with $media_size-byte media" ;;
+        esac
+        export NAND_PROFILE
+        grep -v '^nand_profile=' "$INSTALL_CONF" > "$INSTALL_CONF.new" 2>/dev/null || true
+        echo "nand_profile=$NAND_PROFILE" >> "$INSTALL_CONF.new"
+        mv "$INSTALL_CONF.new" "$INSTALL_CONF"
+        note "NAND: $media_size bytes, iOS $ios_build, install profile $NAND_PROFILE"
+        if [ "$NAND_PROFILE" = 32g ]; then
+            [ "${INSTALL_FROM:-}" != prebuilt ] || fail "the prebuilt kernel cannot install on this 32 GB iOS 9 device; use INSTALL_FROM=source"
+            INSTALL_FROM=source
+            unset PREBUILT_KERNEL DESKTOP_TAR
+        fi
+    fi
     # Prebuilt when there is a release (prebuilt/<channel>/a5.json) and
     # nothing says otherwise: the kernel and the desktop root are downloaded,
     # not built -- minutes instead of hours.  INSTALL_FROM=source builds them,
@@ -426,11 +453,14 @@ cmd_install() {
         else isub rootfs; fi
     fi
 
-    istep 4 "Apple's files, from the iPad's own iOS 8.4.1 IPSW" "1.4 GB download the first time"
+    istep 4 "Apple's files, from the iPad2,5 iOS 8.4.1 IPSW" "1.4 GB download the first time"
     if [ -f "$FW/iBEC.patched.autogo.plain.dfu" ] && [ -f "$FW/P105.mtprops" ] && [ -f "$FW/sgx543.fw" ] &&
        { [ "$disk" != nand ] || { [ -f "$FW/iBEC.upgrade.stay" ] && [ -f "$FW/DeviceTree.dec" ] && [ -f "$FW/kernelcache.12H321.macho" ]; }; }; then
         iskip "build/firmware"
     else isub firmware; fi
+    if [ "${NAND_PROFILE:-}" = 32g ]; then
+        NV ios9-validator || fail "the iOS 9 validator kernelcache is needed before NAND install"
+    fi
 
     if [ "$disk" = nand ]; then
         desktop=y     # the NAND's Linux volume gets the desktop root
@@ -451,7 +481,9 @@ cmd_install() {
     local bundle_disk=nfs
     LC_ALL=C grep -aqF 'root=/dev/ftl0p2' "$ROOT/output/staging-bundle.bin" 2>/dev/null && bundle_disk=nand
     if [ $from = prebuilt ]; then isub build
-    elif [ -f "$ROOT/output/staging-bundle.bin" ] && [ "$bundle_disk" = "$disk" ] && [ -z "$(find "$ROOT/build/initramfs-root" \
+    elif [ -f "$ROOT/output/staging-bundle.bin" ] && [ "$bundle_disk" = "$disk" ] && \
+         { [ "${NAND_PROFILE:-}" != 32g ] || LC_ALL=C grep -aqF 'apple_ppn.allow_32g_full_write=1' "$ROOT/output/staging-bundle.bin"; } && \
+         [ -z "$(find "$ROOT/build/initramfs-root" \
             "$ROOT/initramfs" "$ROOT/rootfs/alpine" "$ROOT/dts" "$ROOT/patches" "$ROOT/config" \
             "$ROOT/build/keep" -newer "$ROOT/output/staging-bundle.bin" -type f -print -quit 2>/dev/null)" ]; then
         iskip "output/staging-bundle.bin is newer than everything in it"
@@ -468,6 +500,11 @@ cmd_install() {
         [ $from = prebuilt ] && tar="$PREBUILT/desktop-root.tar.xz"
         [ -f "$tar" ] || tar="$PREBUILT/desktop-root.tar.xz"
         [ -f "$tar" ] || fail "no desktop root to put on the NAND (step 6)"
+
+        if [ "${NAND_PROFILE:-}" = 32g ]; then
+            nand_prepare_32g_bundles
+            nand_prepare_ios9_deck
+        fi
 
         istep 7 "the tools for the Linux volume" "a minute"
         if [ $from = prebuilt ]; then

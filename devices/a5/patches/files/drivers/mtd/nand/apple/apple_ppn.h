@@ -14,13 +14,13 @@ struct apple_ppn_geo {
 	unsigned int mlc_pages;		/* per block */
 	unsigned int slc_pages;
 	unsigned int page_bits, block_bits, cau_bits;	/* row address fields */
-	unsigned int caus;		/* per package: 2, or 4 on 020076P; bank = cau * 2 + bus */
+	unsigned int caus;		/* per package: 2 or 4; bank = cau * 2 + bus */
 	unsigned int units;		/* 4 KiB units per page: 4 (16 KiB) or 2 (8 KiB) */
 	unsigned int version;		/* PPN version from read ID bytes 3-5, e.g. 0x010505 */
 	unsigned int full_addr_bytes;	/* read address: byte count, column, row */
 	char firmware[17];		/* feature 0x9080, NUL-terminated */
 	bool reference;			/* the 040472P_HYNIX_B_ 1064 x 256 package */
-	bool supported;			/* may be written: the reference, or 030800P 2088 x 128 */
+	bool supported;			/* may be written; 32 GB needs the separate test gate */
 };
 
 /* Grab the single bound controller, or NULL if none is bound. */

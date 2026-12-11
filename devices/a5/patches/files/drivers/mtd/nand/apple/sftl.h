@@ -27,20 +27,24 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 #endif
 
-#define SFTL_BANKS		4
+#define SFTL_MAX_BANKS		8u
+#define SFTL_BANKS		(sftl_geo.banks)
 #define SFTL_LBA_SIZE		4096u
 #define SFTL_LBAS_PER_PAGE	4u
 #define SFTL_PAGE_SIZE		16384u
 #define SFTL_META_LBA		16u
 #define SFTL_META_PAGE		(SFTL_META_LBA * SFTL_LBAS_PER_PAGE)
+#define SFTL_BTOC_MAX_LBAS	32u	/* an eight-bank SB has at most 8192 VBAs */
+#define SFTL_BTOC_MAX_ENTRIES	(SFTL_BTOC_MAX_LBAS * SFTL_LBA_SIZE / 16u)
 
 /*
- * The package's geometry and the FTL layout iOS uses on it.  Three packages are
- * known (all 16 GB, PPN 1.5.5 on the iPad mini 1):
+ * The package's geometry and the FTL layout iOS uses on it.  The known
+ * profiles are PPN 1.5.5 packages on the iPad mini 1:
  *
  *   040472P_HYNIX_B_   1064 blocks x 256 pages, 1055 SBs of 4096 LBAs (the reference)
  *   030800P            2088 blocks x 128 pages, 2079 SBs of 2048 LBAs
  *   040471P_SNDSK_19   1056 blocks x 256 pages, 1047 SBs of 4096 LBAs (read-only)
+ *   040471P_SNDSK_19   1056 blocks x 256 pages, 1052 SBs of 8192 LBAs (eight banks, 32 GB)
  *
  * Everything below follows from blocks, pages and the superblock count; the
  * tree minimum and padding and one word of the signature block are as found
@@ -52,6 +56,7 @@ typedef uint64_t u64;
 struct sftl_geo {
 	const char *name;
 	u32 blocks;		/* per bank */
+	u32 banks;		/* two buses x CAUs per bus: 4 or 8 */
 	u32 mlc_pages, slc_pages;
 	u32 lbas_per_sb;	/* banks x MLC pages x LBAs per page */
 	u32 num_sb;		/* superblocks 0 .. num_sb-1 (VFL header) */
@@ -66,7 +71,7 @@ struct sftl_geo {
 };
 
 extern struct sftl_geo sftl_geo;
-int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages);
+int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages, u32 caus);
 int sftl_geo_set_num_sb(u32 num_sb);
 
 /* Upper bounds over the known packages, for arrays sized at build time. */
@@ -94,8 +99,8 @@ int sftl_geo_set_num_sb(u32 num_sb);
 #define SFTL_TREE_MAX_LBAS	512u
 #define SFTL_CTX_MAX_PAGES	((SFTL_MAX_CTX_TREE_VBA + SFTL_TREE_MAX_LBAS) / SFTL_LBAS_PER_PAGE)
 
-/* In-memory and on-media "no mapping" VBA. */
-#define SFTL_UNMAPPED		0x7fffffu
+/* The tree's "no mapping" VBA follows the package's VBA address width. */
+#define SFTL_UNMAPPED		(SFTL_BANKS == 8 ? 0xffffffu : 0x7fffffu)
 
 /* LBA tokens in BTOC entries and metadata. */
 #define SFTL_TOKEN_PAD		0xffff0000u
@@ -177,7 +182,7 @@ struct sftl_useq {
 /* The physical shape of a superblock: the banks that carry it, in order. */
 struct sftl_sb_shape {
 	u8 width;
-	u8 bank[SFTL_BANKS];
+	u8 bank[SFTL_MAX_BANKS];
 };
 
 /* First-VBA facts for one superblock, from the mount-time scan. */
@@ -270,7 +275,7 @@ struct sftl {
 	void *hw;
 
 	/* VFL */
-	u16 *usage[SFTL_BANKS];
+	u16 *usage[SFTL_MAX_BANKS];
 	u32 reported_lbas;
 	u32 vfl_block;
 	u32 vfl_log_pages;
@@ -330,6 +335,7 @@ struct sftl_part {
 	char name[36];
 	u64 start, end, attrs;
 	u32 nlbas;
+	u32 chunk_lbas;		/* derived from the LwVM media size */
 	u16 chunk[SFTL_LWVM_CHUNKS];	/* logical chunk -> physical chunk */
 	u32 nchunks;
 };
@@ -337,6 +343,7 @@ struct sftl_part {
 struct sftl_lwvm {
 	u32 nparts;
 	u64 media_size;
+	u32 chunk_lbas;		/* derived from the media size */
 	struct sftl_part part[SFTL_MAX_PARTS];
 };
 

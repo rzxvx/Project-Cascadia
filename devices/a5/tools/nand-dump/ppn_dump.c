@@ -29,6 +29,12 @@
 /* the package's geometry, read from apple_ppn at load */
 static unsigned int PAGES = 256, SLC_PAGES = 128, BLOCKS = 1064, CAUS = 2;
 static unsigned int RAW_PAGE = RAW_PAGE_MAX;
+/* Read-only geometry for dump.sh; values are replaced at module load. */
+module_param_named(mlc_pages, PAGES, uint, 0444);
+module_param_named(slc_pages, SLC_PAGES, uint, 0444);
+module_param_named(blocks, BLOCKS, uint, 0444);
+module_param_named(caus, CAUS, uint, 0444);
+module_param_named(raw_page_bytes, RAW_PAGE, uint, 0444);
 static unsigned int r_pages = 256;	/* pages per block of the region: MLC, or SLC rows */
 static bool r_slc;
 #define ST_FAILED_READ	0xee	/* status byte written when the read itself failed */

@@ -93,6 +93,7 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
 (function () {
   var $ = function (id) { return document.getElementById(id); };
   var C = 779.1, HOLD = 1200, LOW = 10;
+  var TARGET_BUILD = '12H321', TARGET_VERSION = '8.4.1';
   var NORMAL = 'iOS stops when Linux starts. Save your work first.';
   var raf = window.requestAnimationFrame || window.webkitRequestAnimationFrame;
   var RELEASES = 'https://api.github.com/repos/rzxvx/Project-Cascadia/releases?per_page=30';
@@ -183,9 +184,9 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
       setBlocked('The helper is missing. Reinstall the Cascadia package.');
       return;
     }
-    $('device').innerHTML = esc(s.model) + ' &middot; iOS 8.4.1<br>' + esc(s.build);
-    line(s.model === 'iPad2,5' && s.build === '12H321' ? 'ok' : 'no', s.model + ', iOS ' + s.build);
-    if (s.model !== 'iPad2,5' || s.build !== '12H321') block = 'This build is for iPad2,5 on iOS 8.4.1 (12H321).';
+    $('device').innerHTML = esc(s.model) + ' &middot; iOS ' + TARGET_VERSION + '<br>' + esc(s.build);
+    line(s.model === 'iPad2,5' && s.build === TARGET_BUILD ? 'ok' : 'no', s.model + ', iOS ' + s.build);
+    if (s.model !== 'iPad2,5' || s.build !== TARGET_BUILD) block = 'This build is for iPad2,5 on iOS ' + TARGET_VERSION + ' (' + TARGET_BUILD + ').';
 
     line(s.root ? 'ok' : 'no', s.root ? 'helper running as root' : 'helper is not running as root');
     if (!s.root) block = block || 'The helper has no root access. Reinstall the Cascadia package.';
@@ -224,15 +225,20 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
     if (newer) line('wa', 'new images out: ' + newer + ', installed ' + installed);
     else if (updateNote) line('wa', updateNote);
     else if (latest) line('ok', installed ? 'images up to date, ' + installed : 'images not from a release, latest is ' + latest);
-    if (!checked) { checked = true; call('latest:' + (s.channel || 'stable')); }
+    // Release images currently target 12H321. Keep update and rollback hidden
+    // on a ported build until a matching release exists for that iOS build.
+    if (!checked) {
+      checked = true;
+      if (s.build === '12H321') call('latest:' + (s.channel || 'stable'));
+    }
 
     $('checks').innerHTML = h;
     for (i = 0; i < kept.length; i++) line(kept[i][0], kept[i][1]);
     /* a newer release, or one at all when these files were built on a computer */
-    var offer = latest && (!installed || latest > installed) && s.root && s.manifest && !bad;
+    var offer = s.build === '12H321' && latest && (!installed || latest > installed) && s.root && s.manifest && !bad;
     $('update').hidden = !offer;
     $('update').textContent = installed ? 'Update kernel to ' + latest : 'Use the release kernel ' + latest;
-    $('rollback').hidden = !s.rollback;
+    $('rollback').hidden = s.build !== '12H321' || !s.rollback;
     $('rollback').textContent = s.prevRelease ? 'Roll back to ' + s.prevRelease : 'Roll back';
     $('upd').hidden = $('update').hidden && $('rollback').hidden;
     $('update').disabled = $('rollback').disabled = false;

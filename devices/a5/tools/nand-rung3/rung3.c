@@ -5,7 +5,7 @@
  * into a kernel test module against the PPN driver.
  *
  *  1. mount; digest of the whole map;
- *  2. pick a four-bank superblock that the SB array calls erased and whose
+ *  2. pick a full-width superblock that the SB array calls erased and whose
  *     every page reads erased on the media; fence the writer to it (no commit,
  *     no reclaim, no other superblock);
  *  3. rewrite a run of mapped LBAs with their own content (unaligned at both
@@ -107,7 +107,7 @@ static int sb_reads_erased(struct sftl *fs, u32 sb, u8 *data, u8 *meta)
 			for (k = 0; k < SFTL_META_PAGE; k++)
 				if (meta[k] != 0xff)
 					return 1;
-			for (k = 0; k < SFTL_PAGE_SIZE; k += 512)
+			for (k = 0; k < SFTL_PAGE_SIZE; k++)
 				if (data[k] != 0xff)
 					return 1;
 		}
@@ -115,13 +115,19 @@ static int sb_reads_erased(struct sftl *fs, u32 sb, u8 *data, u8 *meta)
 	return 0;
 }
 
-static int pick_sb(struct sftl *fs, u8 *data, u8 *meta, u32 *out)
+static int pick_sb(struct sftl *fs, const struct rung3_args *a,
+		   u8 *data, u8 *meta, u32 *out)
 {
 	u32 sb, tried = 0;
+
+	if (a->require_target && a->target_sb >= SFTL_NUM_SB)
+		return -EINVAL;
 
 	for (sb = SFTL_NUM_SB; sb-- > 0 && tried < R3_MAX_CANDIDATES;) {
 		int r;
 
+		if (a->require_target && sb != a->target_sb)
+			continue;
 		if (fs->rec[sb].type != SFTL_SB_ERASED || fs->shape[sb].width != SFTL_BANKS)
 			continue;
 		tried++;
@@ -193,9 +199,9 @@ int rung3_run(const struct rung3_args *a)
 		sftl_err("rung3: writer start %d", ret);
 		goto out;
 	}
-	ret = pick_sb(fs, buf, meta, &sb);
+	ret = pick_sb(fs, a, buf, meta, &sb);
 	if (ret) {
-		sftl_err("rung3: no erased four-bank spare (%d)", ret);
+		sftl_err("rung3: no erased full-width spare (%d)", ret);
 		goto out;
 	}
 	ret = sftl_writer_fence(fs, sb, false);

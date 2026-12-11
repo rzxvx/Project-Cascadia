@@ -32,12 +32,12 @@ static u32 sec_lbas(u32 bytes)
  * of 48 LBAs (sections 4, 4, 8, 12, 4, then a 16-LBA tree), signature word
  * 12 = 18; 4000 random LBAs of its tree land on pages naming them.
  */
-int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
+int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages, u32 caus)
 {
 	struct sftl_geo *g = &sftl_geo;
 
 	memset(g, 0, sizeof(*g));
-	if (blocks == 1064 && mlc_pages == 256 && slc_pages == 128) {
+	if (blocks == 1064 && mlc_pages == 256 && slc_pages == 128 && caus == 2) {
 		g->name = "040472P_HYNIX_B_ 1064x256";
 		g->num_sb = 1055;
 		g->vfl_a = 1062;
@@ -50,7 +50,7 @@ int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
 		g->tree_min = 16;
 		g->tree_pad = 32;
 		g->sig_word12 = 16;
-	} else if (blocks == 1056 && mlc_pages == 256 && slc_pages == 128) {
+	} else if (blocks == 1056 && mlc_pages == 256 && slc_pages == 128 && caus == 2) {
 		/*
 		 * 040471P_SNDSK_19, read off iOS 8.4.1's own media (#58,
 		 * 2026-11-27, a targeted read-only capture, not a full dump):
@@ -65,7 +65,19 @@ int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
 		g->tree_min = 16;
 		g->tree_pad = 16;
 		g->sig_word12 = 16;
-	} else if (blocks == 2088 && mlc_pages == 128 && slc_pages == 64) {
+	} else if (blocks == 1056 && mlc_pages == 256 && slc_pages == 128 && caus == 4) {
+		/* This iPad's 32 GB SanDisk package: eight bank VFL header captured
+		 * 2026-12-09, 1052 SBs, 7812500 reported LBAs. The 312-LBA
+		 * on-media context has 24 fixed + 288 tree LBAs (259 used).
+		 * Programming this package remains gated in apple_ppn. */
+		g->name = "040471P_SNDSK_19 32GB 1056x256";
+		g->num_sb = 1052;
+		g->vfl_a = 1054;
+		g->vfl_b = 1055;
+		g->tree_min = 16;
+		g->tree_pad = 288;
+		g->sig_word12 = 16;
+	} else if (blocks == 2088 && mlc_pages == 128 && slc_pages == 64 && caus == 2) {
 		g->name = "030800P 2088x128";
 		g->num_sb = 2079;
 		g->vfl_a = 2086;
@@ -77,10 +89,11 @@ int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
 		return -ENODEV;
 	}
 	g->blocks = blocks;
+	g->banks = 2 * caus;
 	g->mlc_pages = mlc_pages;
 	g->slc_pages = slc_pages;
 	g->lbas_per_sb = SFTL_BANKS * mlc_pages * SFTL_LBAS_PER_PAGE;
-	g->total_lbas = 3906266u;
+	g->total_lbas = caus == 4 ? 7812516u : 3906266u;
 	if (g->blocks > SFTL_MAX_BLOCKS || g->mlc_pages > SFTL_MAX_PAGES)
 		return -EINVAL;
 	return sftl_geo_set_num_sb(g->num_sb);
@@ -241,7 +254,7 @@ static int vfl_scan_log(struct sftl *fs, u32 bank, struct vfl_entry *log,
 static int vfl_read_tables(struct sftl *fs, u32 bank, struct vfl_entry *log,
 			   u32 hdr_pos, u32 *num_sb)
 {
-	u32 positions[SFTL_BANKS];
+	u32 positions[SFTL_MAX_BANKS];
 	u32 n;
 	u8 st;
 	int ret;
@@ -317,6 +330,9 @@ int sftl_load_vfl(struct sftl *fs)
 		if (ret)
 			return ret;
 	}
+	if (SFTL_BANKS == 8 && SFTL_BLOCKS > 1052)
+		sftl_info("32 GB reserved candidate block 1052: bank 1 usage %#x, bank 7 usage %#x",
+			  fs->usage[1][1052], fs->usage[7][1052]);
 
 	fs->sig_bank = SFTL_BANKS;
 	for (n = 0; n < SFTL_BANKS; n++) {
@@ -393,6 +409,10 @@ static int tree_ingest(struct sftl *fs, const u8 *lba_img, u32 *cursor,
 		if (vba == 0xffffffffu)
 			break;
 		if (span == 0 || *cursor + span > fs->total_lbas)
+			return -EIO;
+		if (vba != SFTL_UNMAPPED &&
+		    (vba >= SFTL_NUM_SB * SFTL_LBAS_PER_SB ||
+		     span > SFTL_NUM_SB * SFTL_LBAS_PER_SB - vba))
 			return -EIO;
 		for (j = 0; j < span; j++) {
 			int ret = sftl_map_set(&fs->map, *cursor + j,
@@ -614,7 +634,7 @@ bool sftl_sb_closed(struct sftl *fs, u32 sb, u8 *last_meta)
 	return true;
 }
 
-/* Read a BTOC image of nb LBAs into img (at most 2 pages). */
+/* Read a BTOC image of nb LBAs into an SFTL_BTOC_MAX_LBAS buffer. */
 int sftl_read_btoc(struct sftl *fs, u32 sb, u32 *nb, u8 *img)
 {
 	u8 meta[SFTL_META_LBA];
@@ -624,8 +644,11 @@ int sftl_read_btoc(struct sftl *fs, u32 sb, u32 *nb, u8 *img)
 	if (!sftl_sb_closed(fs, sb, meta))
 		return -ENOENT;
 	*nb = sftl_get16(meta + 12);
-	if (*nb != 4 && *nb != 8)
+	if (!*nb || *nb % SFTL_LBAS_PER_PAGE ||
+	    *nb > SFTL_BTOC_MAX_LBAS || *nb > cap) {
+		sftl_warn("sb %u BTOC has %u LBAs", sb, *nb);
 		return -EIO;
+	}
 	for (i = 0; i < *nb; i += SFTL_LBAS_PER_PAGE) {
 		u32 bank, page, slot;
 		u8 st;
@@ -637,8 +660,10 @@ int sftl_read_btoc(struct sftl *fs, u32 sb, u32 *nb, u8 *img)
 				img + i * SFTL_LBA_SIZE, fs->io_meta, &st);
 		if (ret)
 			return ret;
-		if (!status_ok(st))
+		if (!status_ok(st)) {
+			sftl_warn("sb %u BTOC page %u status %#x", sb, i / SFTL_LBAS_PER_PAGE, st);
 			return -EIO;
+		}
 	}
 	return 0;
 }
@@ -763,7 +788,7 @@ static int replay_sb_btoc(struct sftl *fs, struct replay_state *rs, u32 sb,
 	u64 first = fs->probe[sb].first_weave;
 	int ret;
 
-	btoc = sftl_alloc(2 * SFTL_PAGE_SIZE);
+	btoc = sftl_alloc(SFTL_BTOC_MAX_LBAS * SFTL_LBA_SIZE);
 	if (!btoc)
 		return -ENOMEM;
 	ret = sftl_read_btoc(fs, sb, &nb, btoc);

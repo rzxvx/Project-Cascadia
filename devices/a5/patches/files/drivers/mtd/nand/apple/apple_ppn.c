@@ -116,6 +116,7 @@
  * bits together, rounded up to bytes (iBEC 12H321 0x9ff084ae-0x9ff084fe).
  */
 #define PPN_VERSION_1_5		0x010500
+#define PPN_VERSION_1_5_5	0x010505
 #define RAW_UNIT_BYTES		4112u		/* 4096 data + 16 metadata */
 #define UNIT_SECTOR_BYTES	1028u
 #define UNIT_SECTORS		4u
@@ -135,6 +136,54 @@ MODULE_PARM_DESC(hold_probe, "Defer probing the hardware until cleared and bound
 static bool allow_write;
 module_param(allow_write, bool, 0444);
 MODULE_PARM_DESC(allow_write, "Permit program and erase operations");
+
+/* One exact 32 GB package may be admitted for guarded physical and FTL tests.
+ * Its normal NAND install stays closed until the test stages pass on device.
+ * Both this flag and allow_write must be explicit. */
+static bool allow_32g_test;
+module_param(allow_32g_test, bool, 0444);
+MODULE_PARM_DESC(allow_32g_test, "Admit the exact 32 GB SanDisk package for a guarded physical test");
+
+/* The layout writer needs ordinary FTL writes after the reserved-block and
+ * spare-superblock tests have passed.  Keep this independent of the test gate
+ * so the test image cannot accidentally write normal FTL blocks. */
+static bool allow_32g_full_write;
+module_param(allow_32g_full_write, bool, 0444);
+MODULE_PARM_DESC(allow_32g_full_write, "Permit full FTL writes on the exact 32 GB SanDisk package");
+
+/* Set only after a live read-only FTL plan identifies one erased, full-width
+ * spare.  The test module checks its VFL allocation and every page again. */
+static int test_32g_spare_sb = -1;
+module_param(test_32g_spare_sb, int, 0644);
+MODULE_PARM_DESC(test_32g_spare_sb, "One 32 GB FTL spare superblock allowed for a guarded test (-1 disables)");
+
+/* The two-CAU 16 GB package reports the same firmware ID. Keep the 32 GB
+ * admission and block policy tied to the same four-CAU geometry. */
+static bool ppn_is_32g_sandisk(const struct apple_ppn_geo *geo)
+{
+	return !memcmp(geo->firmware, "040471P_SNDSK_19", 16) &&
+	       geo->version == PPN_VERSION_1_5_5 && geo->caus == 4 &&
+	       geo->blocks == 1056 && geo->mlc_pages == 256 && geo->slc_pages == 128 &&
+	       geo->page_bits == 8 && geo->block_bits == 11 && geo->cau_bits == 4 &&
+	       geo->units == 4;
+}
+
+/* The 32 GB trial can touch only the two VFL-reserved blocks, or one explicitly
+ * chosen spare superblock.  Normal FTL/LwVM writes remain closed. */
+#ifndef SFTL_NO_WRITE
+static bool ppn_write_block_allowed(const struct apple_ppn_geo *geo,
+				    unsigned int bank, unsigned int block)
+{
+	if (!ppn_is_32g_sandisk(geo))
+		return true;
+	if (allow_32g_full_write)
+		return true;
+	if ((bank == 1 || bank == 7) && block == 1052)
+		return true;
+	return test_32g_spare_sb >= 0 && test_32g_spare_sb < 1052 &&
+	       bank < 8 && block == test_32g_spare_sb;
+}
+#endif
 
 #if defined(CONFIG_APPLE_PPN_FAULT_INJECT) && !defined(SFTL_NO_WRITE)
 #define PPN_INJECT	1
@@ -791,11 +840,13 @@ static int ppn_bringup(struct apple_ppn *p)
 	 * Writable: the reference package, or a package whose FTL layout has
 	 * been read off its own media and checked offline (030800P, 2088 x 128:
 	 * spec dump 2026-11-21, nand-offline read/write/fault/LwVM tests).
+	 * The exact 32 GB SanDisk profile is admitted only with the extra test flag.
 	 */
 	p->geo.supported = p->geo.reference ||
 		(!memcmp(fw, "030800P\0\0\0\0\0\0\0\0\0", 16) && p->geo.blocks == 2088 &&
 		 p->geo.mlc_pages == 128 && p->geo.slc_pages == 64 && p->geo.page_bits == 7 &&
-		 p->geo.block_bits == 12 && p->geo.cau_bits == 1);
+		 p->geo.block_bits == 12 && p->geo.cau_bits == 1) ||
+		((allow_32g_test || allow_32g_full_write) && ppn_is_32g_sandisk(&p->geo));
 	if (!p->geo.supported && allow_write) {
 		dev_err(p->dev, "package %16pE is not a supported one: refusing allow_write\n", fw);
 		ret = -ENODEV;
@@ -926,7 +977,8 @@ int apple_ppn_erase(struct apple_ppn *p, unsigned int bank, unsigned int block)
 	u8 st;
 	int ret;
 
-	if (!allow_write || !p->geo.supported)
+	if (!allow_write || !p->geo.supported ||
+	    !ppn_write_block_allowed(&p->geo, bank, block))
 		return -EPERM;
 	if (inject_erase_now()) {
 		dev_warn(p->dev, "erase bank %u block %u: injected failure\n", bank, block);
@@ -1001,8 +1053,11 @@ int apple_ppn_program(struct apple_ppn *p, const struct sftl_prog *pages, unsign
 
 	if (!allow_write || !p->geo.supported)
 		return -EPERM;
-	for (i = 0; i < n; i++)
+	for (i = 0; i < n; i++) {
+		if (!ppn_write_block_allowed(&p->geo, pages[i].bank, pages[i].block))
+			return -EPERM;
 		count[pages[i].bank & 1]++;
+	}
 
 	mutex_lock(&p->lock);
 	if (p->gone) {

@@ -5,7 +5,7 @@
  * into the offline harness and into a kernel test module.
  *
  *  1. mount; note the context, the map digest and the tables;
- *  2. pick a four-bank superblock listed erased whose every page reads erased;
+ *  2. pick a full-width superblock listed erased whose every page reads erased;
  *  3. erase it, mark it a context, write a context of the mounted state
  *     with the writer's own code (sftl_context_write, which also verifies
  *     every page against what it programmed);
@@ -108,7 +108,7 @@ static int r4_sb_erased(struct sftl *fs, u32 sb, u8 *data, u8 *meta)
 			for (k = 0; k < SFTL_META_PAGE; k++)
 				if (meta[k] != 0xff)
 					return 1;
-			for (k = 0; k < SFTL_PAGE_SIZE; k += 512)
+			for (k = 0; k < SFTL_PAGE_SIZE; k++)
 				if (data[k] != 0xff)
 					return 1;
 		}
@@ -161,11 +161,17 @@ int rung4_run(const struct rung4_args *a)
 	ret = sftl_writer_start(fs, 1);
 	if (ret)
 		goto out;
+	if (a->require_target && a->target_sb >= SFTL_NUM_SB) {
+		ret = -EINVAL;
+		goto out;
+	}
 
 	/* 2. */
 	for (cand = SFTL_NUM_SB; cand-- > 0 && tried < R4_MAX_CANDIDATES;) {
 		int r;
 
+		if (a->require_target && cand != a->target_sb)
+			continue;
 		if (fs->rec[cand].type != SFTL_SB_ERASED || fs->shape[cand].width != SFTL_BANKS)
 			continue;
 		tried++;
@@ -181,7 +187,7 @@ int rung4_run(const struct rung4_args *a)
 		sftl_warn("rung4: sb %u is listed erased but holds data; skipped", cand);
 	}
 	if (sb == SFTL_NUM_SB) {
-		sftl_err("rung4: no erased four-bank spare");
+		sftl_err("rung4: no erased full-width spare");
 		ret = -ENOSPC;
 		goto out;
 	}
@@ -190,6 +196,11 @@ int rung4_run(const struct rung4_args *a)
 		goto out;
 	sftl_info("rung4: target sb %u (erases %u), every page reads erased", sb,
 		  fs->rec[sb].erases);
+	if (a->plan_only) {
+		sftl_info("rung4: plan only; no program or erase attempted");
+		ret = 0;
+		goto out;
+	}
 
 	/* 3. As a commit does: erase, mark, write. */
 	written = true;
@@ -248,6 +259,10 @@ int rung4_run(const struct rung4_args *a)
 	}
 	sftl_info("rung4: fresh mount loads it: map, SB array, user sequences, read counts, statistics equal");
 	ret = 0;
+	if (a->leave_context) {
+		sftl_info("rung4: leaving verified context on sb %u for iOS boot test", sb);
+		goto out;
+	}
 
 undo:
 	r4_unmount(chk);
