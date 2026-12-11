@@ -476,3 +476,22 @@ Validated build:816 bytes, SHA256
 It can be transferred to `/tmp` over the known USB shell using BusyBox base64;
 never write it to internal storage. Invalid-argument and wrong-board guards
 were checked with host-side ARM emulation; MMIO/reset execution was only on K93.
+
+## The iPad 2 GSM (iPad2,2, K94AP)
+
+`K93_MODEL=iPad2,2 ./cascadia k93 firmware` (and `build`, `flash`) takes an
+iPad 2 GSM through this port.  Its iBSS and iBEC are the same iBoot build
+(2261.30.37) with the K93's layout, so `tools/k93-build-bootchain.py` applies
+the K93's offsets and guards to them under their own pins, and its 12H321
+kernelcache carries the same SGX microkernel.  The kernel and the device tree
+are the K93's, unchanged: the two Apple device trees differ by the cellular
+hardware, which Linux leaves alone.
+
+No public key for its 12H321 root filesystem is known, so touch, Wi-Fi and
+Bluetooth files come from the iPad's own iOS only (`K94.mtprops`, installed
+under the K93 name), and there is no camera firmware.
+
+Tested on one iPad2,2 (iOS 8.1.2, TaiG, kDFU, RAM boot): CPUs, screen, touch,
+Wi-Fi, sound, sensors, battery gauge, USB gadget and the GPU work.  The light
+sensor reads nothing, and Bluetooth, the cameras, NAND and the pcless boot
+were not tried.

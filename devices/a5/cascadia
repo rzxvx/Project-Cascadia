@@ -58,7 +58,11 @@ case "$BOARD" in
     p105) BOARD_MODEL="iPad2,5"; BOARD_DESC="iPad mini 1 (iPad2,5)"
           BOARD_FW="$ROOT/build/firmware"; BOARD_KEEP="$ROOT/build/keep"
           BOARD_CONFIG_EXTRA=""; BOARD_LOADER_FLAGS="" ;;
-    k93)  BOARD_MODEL="iPad2,1"; BOARD_DESC="iPad 2 Wi-Fi (iPad2,1)"
+    # K93_MODEL=iPad2,2: the iPad 2 GSM (K94AP) runs this board's kernel and
+    # device tree as they are, given its own boot chain and firmware files in
+    # build/k93 (the model is only what the iOS-side check compares)
+    k93)  BOARD_MODEL="${K93_MODEL:-iPad2,1}"; BOARD_DESC="iPad 2 Wi-Fi (iPad2,1)"
+          [ "$BOARD_MODEL" != iPad2,2 ] || BOARD_DESC="iPad 2 GSM (iPad2,2)"
           BOARD_FW="$ROOT/build/k93/firmware"; BOARD_KEEP="$ROOT/build/k93/keep"
           BOARD_CONFIG_EXTRA="config/k93ap.config"
           # landscape 1024x768 scanout; the stack below the kernel at
@@ -66,6 +70,9 @@ case "$BOARD" in
           BOARD_LOADER_FLAGS="-DBOARD_K93 -DFB_TEXT_W=1024 -DFB_TEXT_H=768 -DFB_TEXT_STRIDE=4096 -DBOOT_STACK_TOP=0x80007000" ;;
     *) printf 'error: unknown BOARD=%s (p105 or k93)\n' "$BOARD" >&2; exit 1 ;;
 esac
+# CONFIG_ADD="config/systemd.config": more kernel config fragments, after the
+# board's (config/systemd.config is what a systemd userland asks for)
+BOARD_CONFIG_EXTRA="$BOARD_CONFIG_EXTRA ${CONFIG_ADD:-}"
 export BOARD BOARD_MODEL BOARD_FW BOARD_KEEP
 
 say()  { printf '==> %s\n' "$*"; }

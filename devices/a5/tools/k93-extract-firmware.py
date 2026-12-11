@@ -4,7 +4,9 @@
     python3 tools/k93-extract-firmware.py [IPSW]
 
 IPSW defaults to iPad2,1_8.4.1_12H321_Restore.ipsw in devices/a5 or the
-repository's top.  Into build/k93/firmware-12H321/:
+repository's top.  BOARD_MODEL=iPad2,2 takes the iPad 2 GSM's (K94AP) files
+out of its own IPSW instead, under their k94 names.  Into
+build/k93/firmware-12H321/:
 
     <name>             the stock img3 as it is in the IPSW
     <name>.dec         its decrypted payload
@@ -19,6 +21,7 @@ from pathlib import Path
 import hashlib
 import io
 import json
+import os
 import struct
 import sys
 import zipfile
@@ -31,17 +34,30 @@ sys.path.insert(0, str(ROOT / 'src'))
 from img3decrypt import parse_img3
 from dtparse import parse_node, print_node
 
-IPSW_NAME = 'iPad2,1_8.4.1_12H321_Restore.ipsw'
+MODEL = os.environ.get('BOARD_MODEL') or 'iPad2,1'
 
 # Public firmware decryption material, not device/user credentials.
 # https://theapplewiki.com/wiki/Keys:Donner_12H321_(iPad2,1), and the same
 # values in tihmstar's fwkeydb (keys/firmware/iPad2,1/0x8940/12H321).
-PARTS = {
+MODELS = {'iPad2,1': ('k93', {
     'DeviceTree.k93ap.img3': ('5bffad9ad82108c5ae3d38150dc56aea', '12433a4c85ec86ac6e14884f01661e2c5de43adee0323d1e88d4edd8d1ae9fda'),
     'iBSS.k93.RELEASE.dfu': ('781b9672a86ba1b41f8b7fa0af714c94', 'bbd7bf676dbcc6ba93c76d496b7af39ae7772eaaad2ec9fb71dc1fd004827784'),
     'iBEC.k93.RELEASE.dfu': ('83220a369c9525f3febb3edd331c65fb', '179027ef30b5008882d6dbd723ceb50c39cba40bb33ba620b71bcbc53ff2d424'),
     'kernelcache.release.k93': ('38d12734c845d1dcdb84846caf619da7', '6dea51edc4c6f6c205e25ca1d9af5b9ee7167ed5685a937ad892e7fcbfb3e615'),
+}),
+# The iPad 2 GSM: api.ipsw.me's keys for 12H321 (iPad2,2); the kernelcache's
+# as scripts/extract-sgx-firmware.py has it.
+'iPad2,2': ('k94', {
+    'DeviceTree.k94ap.img3': ('31eafb5f2872333f49c391407533b913', '2340ba7b12093ebe1c4f9ad6adefb78b8aa5df718f63f4671dbc882cc657abfe'),
+    'iBSS.k94.RELEASE.dfu': ('883c92ed915e4d2481570a062583495b', 'ccfadf3732904885d38f963cce035d7e03b387b67212d526503c85773b58e52f'),
+    'iBEC.k94.RELEASE.dfu': ('57fba54b264b0911d3329de2231bd4b8', 'e7677abd8b4cef14f9f75e02dec7fdbb0cc1ecc0707fb51367a783e4eeea731e'),
+    'kernelcache.release.k94': ('fde7339da181e1197410abf1fa9f7f1b', 'c5740043d184baa4d933cc376d0cf2c0c3bcdf1efee4b76c996a829e70c2767c'),
+}),
 }
+if MODEL not in MODELS:
+    raise SystemExit(f'BOARD_MODEL={MODEL}: iPad2,1 or iPad2,2')
+BOARD, PARTS = MODELS[MODEL]
+IPSW_NAME = f'{MODEL}_8.4.1_12H321_Restore.ipsw'
 
 
 def lzss(comp, outlen):
@@ -105,7 +121,7 @@ def main():
                     raise RuntimeError('DeviceTree has unexpected trailing bytes')
                 props = node['props']
                 model = props.get('model', b'').rstrip(b'\0').decode()
-                if model != 'iPad2,1':
+                if model != MODEL:
                     raise RuntimeError(f'Unexpected board {model!r}')
                 print(f'Validated Apple DeviceTree: {model}, {end} bytes')
                 text = io.StringIO()
@@ -120,7 +136,7 @@ def main():
                 macho = lzss(plain[0x180:], outlen)
                 if struct.unpack_from('<I', macho, 0)[0] != 0xFEEDFACE:
                     raise RuntimeError('kernelcache is not a 32-bit Mach-O')
-                (out / 'kernelcache.12H321.k93.macho').write_bytes(macho)
+                (out / f'kernelcache.12H321.{BOARD}.macho').write_bytes(macho)
                 print(f'Kernelcache: {len(macho)} bytes, Mach-O')
             (out / name).write_bytes(raw)
             (out / (name + '.dec')).write_bytes(plain)
