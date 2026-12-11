@@ -69,6 +69,9 @@ case "$BOARD" in
           BOARD_LOADER_FLAGS="-DBOARD_K93 -DFB_TEXT_W=1024 -DFB_TEXT_H=768 -DFB_TEXT_STRIDE=4096 -DBOOT_STACK_TOP=0x80007000" ;;
     *) printf 'error: unknown BOARD=%s (p105 or k93)\n' "$BOARD" >&2; exit 1 ;;
 esac
+# CONFIG_ADD="config/systemd.config": more kernel config fragments, after the
+# board's (config/systemd.config is what a systemd userland asks for)
+BOARD_CONFIG_EXTRA="$BOARD_CONFIG_EXTRA ${CONFIG_ADD:-}"
 export BOARD BOARD_MODEL BOARD_FW BOARD_KEEP
 
 say()  { printf '==> %s\n' "$*"; }
