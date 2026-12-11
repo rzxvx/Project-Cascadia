@@ -46,7 +46,7 @@
 #define MANIFEST_URL	"https://raw.githubusercontent.com/rzxvx/Project-Cascadia/main/prebuilt/%s/a5.json"
 #define MOBILE		501
 #define VOLUME		"/dev/rdisk0s1s3"
-#define MODEL		"iPad2,5"
+#define MODEL_OK(m)	(!strcmp((m), "iPad2,5") || !strcmp((m), "iPhone4,1"))
 #define BUILD		"12H321"
 #define MAX_FILES	8
 #define MIN_VOLUME_MIB	1024
@@ -603,8 +603,8 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (!strcmp(argv[1], "update") || !strcmp(argv[1], "rollback")) {
-		if (!root || strcmp(model, MODEL) || strcmp(build, BUILD)) {
-			say("no", "not root, or not iPad2,5 on 12H321");
+		if (!root || !MODEL_OK(model) || strcmp(build, BUILD)) {
+			say("no", "not root, or not iPad2,5/iPhone4,1 on 12H321");
 			return 1;
 		}
 		if (!manifest || !has_file(KC) || !file_ok(KC)) {
@@ -620,9 +620,9 @@ int main(int argc, char **argv)
 		say("no", "helper is not running as root");
 		return 1;
 	}
-	if (strcmp(model, MODEL) || strcmp(build, BUILD)) {
-		snprintf(msg, sizeof(msg), "this is %s %s, built for %s %s",
-			 model, build, MODEL, BUILD);
+	if (!MODEL_OK(model) || strcmp(build, BUILD)) {
+		snprintf(msg, sizeof(msg), "this is %s %s, built for iPad2,5/iPhone4,1 %s",
+			 model, build, BUILD);
 		say("no", msg);
 		return 1;
 	}
