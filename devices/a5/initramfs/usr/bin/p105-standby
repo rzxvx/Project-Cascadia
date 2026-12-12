@@ -23,14 +23,21 @@ lock_acquire() {
     n=0
     while ! mkdir "$LOCK" 2>/dev/null; do
         n=$((n + 1))
-        [ $n -ge 40 ] && { rmdir "$LOCK" 2>/dev/null || true; break; }
+        if [ "$n" -ge 40 ]; then
+            echo "p105-standby: lock busy" >&2
+            exit 1
+        fi
         sleep 0.05
     done
-    trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT INT TERM
+    trap 'lock_release' EXIT
+    trap 'exit 1' HUP INT TERM
 }
 
 lock_release() {
+    # The delayed enter-auto worker may outlive another lock acquisition.
+    trap - EXIT
     rmdir "$LOCK" 2>/dev/null || true
+    trap - HUP INT TERM
 }
 
 otg_is_host() {
@@ -49,6 +56,17 @@ wifi_in_use() {
 
 do_enter() {
     lock_acquire
+    # A repeat sees CPU1 offline and EHCI already detached. Keep the first
+    # record so exit still knows which resources it needs to bring back.
+    if [ -e "$STATE" ]; then
+        lock_release
+        [ "${1:-}" = auto ] && exit 0
+        return 0
+    fi
+    # A forked worker can first run after the user has already woken up.
+    if [ "${1:-}" = auto ] && [ "$(cat "$BL/bl_power" 2>/dev/null)" = 0 ]; then
+        exit 0
+    fi
     # Pause waybar so it stops waking labwc + SGX GPU every 30s/60s on a dark screen
     pkill -STOP -x waybar 2>/dev/null || true
     pkill -USR1 -x autorotate 2>/dev/null || true
@@ -73,19 +91,23 @@ do_enter() {
 entered=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0)
 cpu1_off=$cpu1_off
 wifi_unbound=$wifi_unbound
+owner=$$
 EOF
     lock_release
 }
 
 do_exit() {
     lock_acquire
-    wifi_unbound=0
-    if [ -r "$STATE" ]; then
-        grep -q '^wifi_unbound=1' "$STATE" 2>/dev/null && wifi_unbound=1
+    if [ ! -f "$STATE" ] || { [ -n "${1:-}" ] && ! grep -qx "owner=$1" "$STATE"; }; then
+        lock_release
+        return 0
     fi
+    wifi_unbound=0
+    grep -qx 'wifi_unbound=1' "$STATE" && wifi_unbound=1
 
     # Bring CPU1 back immediately (<5 ms)
-    if [ -w /sys/devices/system/cpu/cpu1/online ] && [ "$(cat /sys/devices/system/cpu/cpu1/online 2>/dev/null)" = 0 ]; then
+    if grep -qx 'cpu1_off=1' "$STATE" && [ -w /sys/devices/system/cpu/cpu1/online ] && \
+       [ "$(cat /sys/devices/system/cpu/cpu1/online 2>/dev/null)" = 0 ]; then
         echo 1 > /sys/devices/system/cpu/cpu1/online 2>/dev/null || true
     fi
 
@@ -131,14 +153,14 @@ usb_is_online() {
 }
 
 do_enter_auto() {
-    do_enter
+    do_enter auto
     # Stay in light standby while plugged into USB/charger so SSH never drops.
     if usb_is_online || [ -e /etc/cascadia/no-auto-s2idle ] || ! grep -qw freeze /sys/power/state 2>/dev/null; then
         return 0
     fi
     # Wait for Hold button release before freezing so releasing Hold does not wake immediately.
     sleep 0.5
-    if usb_is_online || [ "$(cat "$BL/bl_power" 2>/dev/null)" = 0 ]; then
+    if ! grep -qx "owner=$$" "$STATE" 2>/dev/null || usb_is_online || [ "$(cat "$BL/bl_power" 2>/dev/null)" = 0 ]; then
         return 0
     fi
     echo none > /sys/power/pm_test 2>/dev/null || true
@@ -146,10 +168,11 @@ do_enter_auto() {
     # Woke from s2idle: give p105-keys 0.4 s to handle the wake button event;
     # if the screen is still blanked after a Home/Hold wake, nudge p105-keys via SIGUSR2.
     sleep 0.4
+    grep -qx "owner=$$" "$STATE" 2>/dev/null || return 0
     if [ "$(cat "$BL/bl_power" 2>/dev/null)" != 0 ]; then
         pkill -USR2 -x p105-keys 2>/dev/null || true
     fi
-    do_exit
+    do_exit "$$"
 }
 
 do_suspend() {
