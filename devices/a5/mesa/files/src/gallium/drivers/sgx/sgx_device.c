@@ -132,19 +132,51 @@ untiled_bo(struct sgx_device *dev, uint32_t size, uint32_t flags)
    return NULL;
 }
 
+/* GEM_CREATE can run out of memory with buffers of another size still
+ * in the cache. Drop idle buffers, oldest first, stopping once we
+ * cover the request. Never wait for a render here.
+ */
+static bool
+cache_reclaim_idle(struct sgx_device *dev, uint32_t size)
+{
+   uint64_t freed = 0;
+
+   simple_mtx_lock(&dev->cache_lock);
+   list_for_each_entry_safe(struct sgx_bo, bo, &dev->cache, cache_link) {
+      if (!sgx_bo_idle(bo))
+         continue;
+      list_del(&bo->cache_link);
+      dev->cache_size -= bo->size;
+      freed += bo->size;
+      close_bo(bo);
+      if (freed >= size)
+         break;
+   }
+   simple_mtx_unlock(&dev->cache_lock);
+   return freed != 0;
+}
+
 struct sgx_bo *
 sgx_bo_create(struct sgx_device *dev, uint32_t size, uint32_t flags, uint32_t va)
 {
-   struct drm_apple_sgx_gem_create c = {
-      .size = size, .flags = flags | extra_bo_flags(), .va = va,
-   };
+   struct drm_apple_sgx_gem_create c;
    struct sgx_bo *bo;
 
-   /* a fixed address that is taken (EEXIST) is the caller's to report */
-   sgx_ioctls[SGX_IOCTL_CREATE]++;
-   if (drmIoctl(dev->fd, DRM_IOCTL_APPLE_SGX_GEM_CREATE, &c)) {
-      if (errno != EEXIST)
-         mesa_loge("sgx: GEM_CREATE %u bytes: %s", size, strerror(errno));
+   for (unsigned attempt = 0; ; attempt++) {
+      c = (struct drm_apple_sgx_gem_create){
+         .size = size, .flags = flags | extra_bo_flags(), .va = va,
+      };
+      sgx_ioctls[SGX_IOCTL_CREATE]++;
+      if (!drmIoctl(dev->fd, DRM_IOCTL_APPLE_SGX_GEM_CREATE, &c))
+         break;
+
+      int err = errno;
+      if (!attempt && err == ENOMEM && cache_reclaim_idle(dev, size))
+         continue;
+      /* A fixed address that is taken (EEXIST) is the caller's to report. */
+      if (err != EEXIST)
+         mesa_loge("sgx: GEM_CREATE %u bytes: %s", size, strerror(err));
+      errno = err;
       return NULL;
    }
    if (!(flags & APPLE_SGX_BO_FIXED_VA) && c.va + size > SGX_TILED_VA_START) {
