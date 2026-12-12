@@ -154,7 +154,15 @@ static const struct m2scaler_fmt m2scaler_formats[] = {
 	},
 };
 
-/* Q3.9 CSC 3x3 matrices (0x200 = 1.0), directly from AppleM2ScalerCSC */
+/*
+ * Q3.9 CSC 3x3 matrices (0x200 = 1.0), based on AppleM2ScalerCSC.
+ * Hardware testing confirms the CSC block applies these coefficients directly
+ * with no hidden range/matrix compensation:
+ *  - csc_yuv2rgb_709_full[2] uses Rec. 709 0x326 (round(2*(1-0.2126)*512))
+ *    rather than Apple's 0x319, matching V4L2 Rec. 709 within +/-1.
+ *  - csc_rgb2yuv_709_full is added (AppleM2ScalerCSC only ships 709_lim) so
+ *    full-range BT.709 RGB->YUV reaches Y=255 instead of compressing to Y=218.
+ */
 static const u32 csc_identity[9] = {
 	0x200, 0x000, 0x000, 0x000, 0x200, 0x000, 0x000, 0x000, 0x200,
 };
@@ -168,7 +176,7 @@ static const u32 csc_yuv2rgb_709_lim[9] = {
 	0x254, 0x000, 0x396, 0x254, 0xf93, 0xeef, 0x254, 0x439, 0x000,
 };
 static const u32 csc_yuv2rgb_709_full[9] = {
-	0x200, 0x000, 0x319, 0x200, 0xfa0, 0xf10, 0x200, 0x3b6, 0x000,
+	0x200, 0x000, 0x326, 0x200, 0xfa0, 0xf10, 0x200, 0x3b6, 0x000,
 };
 static const u32 csc_rgb2yuv_601_lim[9] = {
 	0x084, 0x102, 0x032, 0xfb4, 0xf6b, 0x0e1, 0x0e1, 0xf44, 0xfdc,
@@ -178,6 +186,9 @@ static const u32 csc_rgb2yuv_601_full[9] = {
 };
 static const u32 csc_rgb2yuv_709_lim[9] = {
 	0x05d, 0x139, 0x020, 0xfcd, 0xf53, 0x0e0, 0x0e0, 0xf35, 0xfeb,
+};
+static const u32 csc_rgb2yuv_709_full[9] = {
+	0x06d, 0x16e, 0x025, 0xfc6, 0xf3b, 0x0ff, 0x0ff, 0xf18, 0xfe9,
 };
 
 /* HPERF-NRT AXI bridge QoS tunables from ADT pmgr/bridge-settings (group 0) */
@@ -551,7 +562,7 @@ static void m2scaler_device_run(void *priv)
 		if (!full_range)
 			ctrl |= SC_CTRL_DST_VIDEO_RANGE;
 		if (bt709)
-			csc = csc_rgb2yuv_709_lim;
+			csc = full_range ? csc_rgb2yuv_709_full : csc_rgb2yuv_709_lim;
 		else
 			csc = full_range ? csc_rgb2yuv_601_full : csc_rgb2yuv_601_lim;
 	} else {
