@@ -202,6 +202,7 @@ struct m2scaler_ctx {
 	struct v4l2_fh fh;
 	struct m2scaler_dev *dev;
 	struct m2scaler_q_data out_q;	/* V4L2 OUTPUT = scaler input */
+	struct v4l2_rect crop;		/* visible OUTPUT rectangle, origin only */
 	struct m2scaler_q_data cap_q;	/* V4L2 CAPTURE = scaler output */
 	enum v4l2_colorspace colorspace;
 	enum v4l2_ycbcr_encoding ycbcr_enc;
@@ -456,6 +457,10 @@ static void m2scaler_device_run(void *priv)
 	src_buf = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
 	dst_buf = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
 
+	/*
+	 * The second plane starts after the full coded luma allocation,
+	 * even when the visible crop ends before the last stored row.
+	 */
 	src_addr0 = vb2_dma_contig_plane_dma_addr(&src_buf->vb2_buf, 0);
 	if (sfmt->num_hw_planes == 2)
 		src_addr1 = src_addr0 + ctx->out_q.bytesperline * ctx->out_q.height;
@@ -479,7 +484,7 @@ static void m2scaler_device_run(void *priv)
 	writel((src_stride_p1 << 16) | (src_stride_p0 & 0xffff),
 	       sdev->regs + SC_SRC_STRIDE);
 	writel(0, sdev->regs + SC_SRC_OFFSET);
-	writel(((ctx->out_q.width & 0x7fff) << 16) | (ctx->out_q.height & 0x7fff),
+	writel(((ctx->crop.width & 0x7fff) << 16) | (ctx->crop.height & 0x7fff),
 	       sdev->regs + SC_SRC_SIZE);
 	writel(0, sdev->regs + SC_SRC_CHROMA_OFFSET);
 
@@ -494,8 +499,8 @@ static void m2scaler_device_run(void *priv)
 	writel(0, sdev->regs + SC_DST_OFFSET);
 
 	/* Scaling ratios (Q3.16 fixed point) */
-	h_ratio = (u32)div_u64((u64)ctx->out_q.width << 16, ctx->cap_q.width);
-	v_ratio = (u32)div_u64((u64)ctx->out_q.height << 16, ctx->cap_q.height);
+	h_ratio = (u32)div_u64((u64)ctx->crop.width << 16, ctx->cap_q.width);
+	v_ratio = (u32)div_u64((u64)ctx->crop.height << 16, ctx->cap_q.height);
 	writel(h_ratio & 0x7ffff, sdev->regs + SC_H_RATIO);
 	writel(v_ratio & 0x7ffff, sdev->regs + SC_V_RATIO);
 	writel(0, sdev->regs + SC_ROTATION);
@@ -504,9 +509,9 @@ static void m2scaler_device_run(void *priv)
 	/* Filter coefficients (reload only when downscale bucket changes) */
 	hb = m2scaler_ratio_to_bucket(h_ratio);
 	vb = m2scaler_ratio_to_bucket(v_ratio);
-	ch_ratio = (u32)div_u64((u64)(ctx->out_q.width / sfmt->chroma_hdiv) << 16,
+	ch_ratio = (u32)div_u64((u64)(ctx->crop.width / sfmt->chroma_hdiv) << 16,
 				ctx->cap_q.width / dfmt->chroma_hdiv);
-	cv_ratio = (u32)div_u64((u64)(ctx->out_q.height / sfmt->chroma_vdiv) << 16,
+	cv_ratio = (u32)div_u64((u64)(ctx->crop.height / sfmt->chroma_vdiv) << 16,
 				ctx->cap_q.height / dfmt->chroma_vdiv);
 	chb = m2scaler_ratio_to_bucket(ch_ratio);
 	cvb = m2scaler_ratio_to_bucket(cv_ratio);
@@ -760,6 +765,94 @@ static int m2scaler_try_fmt(struct file *file, void *priv, struct v4l2_format *f
 	return 0;
 }
 
+static struct v4l2_rect m2scaler_bounds(const struct m2scaler_ctx *ctx)
+{
+	return (struct v4l2_rect) {
+		.width = ctx->out_q.width, .height = ctx->out_q.height,
+	};
+}
+
+static int m2scaler_g_selection(struct file *file, void *priv,
+				struct v4l2_selection *sel)
+{
+	struct m2scaler_ctx *ctx = container_of(priv, struct m2scaler_ctx, fh);
+
+	if (sel->type != V4L2_BUF_TYPE_VIDEO_OUTPUT)
+		return -EINVAL;
+	switch (sel->target) {
+	case V4L2_SEL_TGT_CROP:
+		sel->r = ctx->crop;
+		return 0;
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+		sel->r = m2scaler_bounds(ctx);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+/*
+ * The scaler currently starts at (0, 0). Round each extent to an even
+ * number of pixels and respect containment relative to that fixed origin.
+ * Use a wide signed endpoint even for requests outside the coded frame.
+ */
+static int m2scaler_crop_extent(s32 start, u32 *size, u32 low, u32 high, u32 flags)
+{
+	s64 end = (s64)start + *size;
+	u32 extent;
+
+	if (flags & V4L2_SEL_FLAG_GE) {
+		if (start < 0 || end > high)
+			return -ERANGE;
+		low = max_t(u32, low, round_up((u32)end, 2));
+	}
+	if (flags & V4L2_SEL_FLAG_LE) {
+		if (start > 0 || end < low)
+			return -ERANGE;
+		high = min_t(u32, high, round_down((u32)end, 2));
+	}
+	/*
+	 * At origin zero the extent is twice the center. Preserve the
+	 * requested center first, breaking ties toward the original size.
+	 */
+	extent = clamp_t(s64, start + end, low, high);
+	*size = round_down(extent + (start < 0), 2);
+	return 0;
+}
+
+static int m2scaler_s_selection(struct file *file, void *priv,
+				struct v4l2_selection *sel)
+{
+	struct m2scaler_ctx *ctx = container_of(priv, struct m2scaler_ctx, fh);
+	struct v4l2_rect r = sel->r;
+	struct vb2_queue *vq;
+	int ret;
+
+	if (sel->type != V4L2_BUF_TYPE_VIDEO_OUTPUT ||
+	    sel->target != V4L2_SEL_TGT_CROP ||
+	    (sel->flags & ~(V4L2_SEL_FLAG_LE | V4L2_SEL_FLAG_GE)))
+		return -EINVAL;
+	vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx, sel->type);
+	if (vb2_is_busy(vq))
+		return -EBUSY;
+
+	ret = m2scaler_crop_extent(r.left, &r.width, M2SCALER_MIN_W,
+				   ctx->out_q.width, sel->flags);
+	if (ret)
+		return ret;
+	ret = m2scaler_crop_extent(r.top, &r.height, M2SCALER_MIN_H,
+				   ctx->out_q.height, sel->flags);
+	if (ret)
+		return ret;
+
+	r.left = 0;
+	r.top = 0;
+	ctx->crop = r;
+	sel->r = r;
+	return 0;
+}
+
 static int m2scaler_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 {
 	struct m2scaler_ctx *ctx = container_of(priv, struct m2scaler_ctx, fh);
@@ -782,6 +875,7 @@ static int m2scaler_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 	q->sizeimage = pix->sizeimage;
 
 	if (V4L2_TYPE_IS_OUTPUT(f->type)) {
+		ctx->crop = m2scaler_bounds(ctx);
 		ctx->colorspace = pix->colorspace;
 		ctx->ycbcr_enc = pix->ycbcr_enc;
 		ctx->quantization = pix->quantization;
@@ -800,6 +894,8 @@ static const struct v4l2_ioctl_ops m2scaler_ioctl_ops = {
 	.vidioc_try_fmt_vid_cap = m2scaler_try_fmt,
 	.vidioc_s_fmt_vid_out = m2scaler_s_fmt,
 	.vidioc_s_fmt_vid_cap = m2scaler_s_fmt,
+	.vidioc_g_selection = m2scaler_g_selection,
+	.vidioc_s_selection = m2scaler_s_selection,
 
 	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
 	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
@@ -833,6 +929,7 @@ static int m2scaler_open(struct file *file)
 	ctx->out_q.fmt = &m2scaler_formats[0]; /* NV12 */
 	ctx->out_q.width = 640;
 	ctx->out_q.height = 480;
+	ctx->crop = m2scaler_bounds(ctx);
 	ctx->out_q.bytesperline = 640;
 	ctx->out_q.sizeimage = m2scaler_calc_sizeimage(ctx->out_q.fmt, 640, 480);
 
