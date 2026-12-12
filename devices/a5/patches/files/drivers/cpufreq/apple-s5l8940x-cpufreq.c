@@ -76,6 +76,7 @@ struct apple_s5l8940x_cpufreq {
 	unsigned int cur_idx;
 	unsigned int max_idx;
 	u8 cur_code;
+	u8 dwi_buck0_orig;
 	bool dwi_ready;
 
 	u32 dwi_nclk_div;
@@ -206,7 +207,8 @@ static const struct kernel_param_ops dwi_voltage_ops = {
 	.get = param_get_bool,
 };
 module_param_cb(dwi_voltage, &dwi_voltage_ops, &dwi_voltage, 0644);
-MODULE_PARM_DESC(dwi_voltage, "Scale CPU Buck 0 voltage via DWI (default: Y)");
+MODULE_PARM_DESC(dwi_voltage,
+		 "Scale CPU Buck 0 voltage per OPP via DWI (default: Y; N keeps DWI initialized in standby at max-OPP voltage)");
 
 static unsigned int apple_s5l8940x_get_freq(unsigned int cpu)
 {
@@ -321,6 +323,7 @@ static int apple_dwi_init(struct apple_s5l8940x_cpufreq *priv)
 		dev_warn(priv->dev, "failed to read D1946 DWI_BUCK_CTRL: %d\n", ret);
 		return ret;
 	}
+	priv->dwi_buck0_orig = dwi_ctrl & D1946_DWI_BUCK0_EN;
 
 	/* Never undervolt the maximum frequency relative to iBoot's Buck 0 setting */
 	high_code = priv->opps[priv->max_idx].pmu_code;
@@ -369,6 +372,21 @@ static int apple_dwi_init(struct apple_s5l8940x_cpufreq *priv)
 		 boot_code, d1946_code_to_mv(boot_code),
 		 dwi_ctrl, dwi_ctrl | D1946_DWI_BUCK0_EN);
 	return 0;
+}
+
+static void apple_dwi_restore_buck0(struct apple_s5l8940x_cpufreq *priv)
+{
+	int ret;
+
+	if (!priv->dwi_ready || !priv->pmu_regmap)
+		return;
+
+	ret = regmap_update_bits(priv->pmu_regmap, D1946_DWI_BUCK_CTRL,
+				 D1946_DWI_BUCK0_EN, priv->dwi_buck0_orig);
+	if (ret)
+		dev_warn(priv->dev,
+			 "failed to restore D1946 DWI Buck 0 control: %d\n", ret);
+	priv->dwi_ready = false;
 }
 
 static int apple_s5l8940x_cpufreq_probe(struct platform_device *pdev)
@@ -510,6 +528,9 @@ static int apple_s5l8940x_cpufreq_probe(struct platform_device *pdev)
 	ret = cpufreq_register_driver(&apple_s5l8940x_cpufreq_driver);
 	if (ret) {
 		g_cpufreq = NULL;
+		mutex_lock(&priv->lock);
+		apple_dwi_restore_buck0(priv);
+		mutex_unlock(&priv->lock);
 		if (priv->pmu_client)
 			put_device(&priv->pmu_client->dev);
 		return dev_err_probe(dev, ret, "failed to register cpufreq driver\n");
@@ -533,9 +554,7 @@ static void apple_s5l8940x_cpufreq_restore_boot(struct apple_s5l8940x_cpufreq *p
 
 	mutex_lock(&priv->lock);
 	apple_s5l8940x_set_opp_locked(priv, priv->max_idx, false);
-	if (priv->dwi_ready && priv->pmu_regmap)
-		regmap_update_bits(priv->pmu_regmap, D1946_DWI_BUCK_CTRL,
-				   D1946_DWI_BUCK0_EN, 0);
+	apple_dwi_restore_buck0(priv);
 	mutex_unlock(&priv->lock);
 }
 
