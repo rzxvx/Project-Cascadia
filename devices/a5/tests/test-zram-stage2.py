@@ -33,6 +33,7 @@ def run_case(
     swapon_rc: int = 0,
     swaps_unreadable_cleanup: bool = False,
     swaps_active_on_swapon_fail: bool = False,
+    awk_fail_on_call: int = 0,
 ) -> dict:
     d = tempfile.mkdtemp(prefix="zram-stage2-test-")
     try:
@@ -76,6 +77,18 @@ def run_case(
             swapon_body += f"chmod 000 '{swaps}'\n"
         swapon_body += f"exit {swapon_rc}"
         mkbin("swapon", swapon_body)
+
+        if awk_fail_on_call > 0:
+            real_awk = shutil.which("awk")
+            assert real_awk, "awk not found"
+            awk_cnt = os.path.join(d, "awk_cnt")
+            Path(awk_cnt).write_text("0\n")
+            mkbin(
+                "awk",
+                f'n=$(($(cat "{awk_cnt}") + 1)); echo "$n" > "{awk_cnt}"\n'
+                f'if [ "$n" -eq {awk_fail_on_call} ]; then exit 2; fi\n'
+                f'exec "{real_awk}" "$@"',
+            )
 
         t = block
         t = t.replace("[ -b /dev/zram0 ]", f"[ -e '{dev_zram}' ]")
@@ -165,7 +178,16 @@ def main() -> None:
     assert r["kmsg"] == ["P105: zram0 swapon failed", "CONTINUED"]
     assert r["reset"] is None
 
-    print("p105-stage2 zram setup and 8 failure-recovery cases passed")
+    # 9. awk parser error (exit 2) on initial check -> skips setup cleanly
+    r = run_case(block, awk_fail_on_call=1)
+    assert r["kmsg"] == ["CONTINUED"] and r["reset"] is None and r["calls"] == []
+
+    # 10. swapon adds active entry + returns error, then awk fails (exit 2) on cleanup -> skips reset
+    r = run_case(block, swapon_rc=1, swaps_active_on_swapon_fail=True, awk_fail_on_call=2)
+    assert r["kmsg"] == ["P105: zram0 swapon failed", "CONTINUED"]
+    assert r["reset"] is None
+
+    print("p105-stage2 zram setup and 10 failure-recovery cases passed")
 
 
 if __name__ == "__main__":

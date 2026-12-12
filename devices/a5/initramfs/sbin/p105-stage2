@@ -229,7 +229,7 @@ fi
 # never disturbed (and a failed mkswap/swapon leaves zram0 ready for retry).
 if [ -d /sys/block/zram0 ] && [ -b /dev/zram0 ] && command -v mkswap >/dev/null 2>&1 && command -v swapon >/dev/null 2>&1; then
     if [ -r /proc/swaps ] && zram_swaps=$(cat /proc/swaps 2>/dev/null) \
-        && ! printf '%s\n' "$zram_swaps" | awk '$1 == "/dev/zram0" { f = 1 } END { exit !f }' \
+        && printf '%s\n' "$zram_swaps" | awk '$1 == "/dev/zram0" { f = 1 } END { exit f }' \
         && [ "$(cat /sys/block/zram0/disksize 2>/dev/null)" = "0" ]; then
         for alg in lz4 lzo-rle lzo zstd; do
             if grep -qw "$alg" /sys/block/zram0/comp_algorithm 2>/dev/null; then
@@ -250,7 +250,7 @@ if [ -d /sys/block/zram0 ] && [ -b /dev/zram0 ] && command -v mkswap >/dev/null 
             else
                 msg "P105: zram0 $zram_fail failed"
                 if [ -r /proc/swaps ] && zram_swaps=$(cat /proc/swaps 2>/dev/null); then
-                    if ! printf '%s\n' "$zram_swaps" | awk '$1 == "/dev/zram0" { f = 1 } END { exit !f }'; then
+                    if printf '%s\n' "$zram_swaps" | awk '$1 == "/dev/zram0" { f = 1 } END { exit f }'; then
                         echo 1 > /sys/block/zram0/reset 2>/dev/null || true
                     fi
                 fi
