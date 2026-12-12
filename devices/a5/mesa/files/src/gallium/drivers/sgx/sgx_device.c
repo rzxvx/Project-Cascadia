@@ -66,6 +66,7 @@ sgx_device_init(struct sgx_device *dev, int fd)
    simple_mtx_init(&dev->bo_lock, mtx_plain);
    simple_mtx_init(&dev->cache_lock, mtx_plain);
    list_inithead(&dev->cache);
+   dev->reclaim_next = NULL;
    if (!(dev->bos = _mesa_hash_table_u64_create(NULL)))
       return false;
    if (!sgx_device_param(dev, APPLE_SGX_PARAM_UKERNEL_UP))
@@ -109,7 +110,11 @@ extra_bo_flags(void)
 #define SGX_TILED_VA_START 0xe0000000u
 
 static struct sgx_bo *
-untiled_bo(struct sgx_device *dev, uint32_t size, uint32_t flags)
+bo_create(struct sgx_device *dev, uint32_t size, uint32_t flags, uint32_t va,
+          bool reclaim);
+
+static struct sgx_bo *
+untiled_bo(struct sgx_device *dev, uint32_t size, uint32_t flags, bool reclaim)
 {
    uint32_t step = size >= 0x10000 ? 0x10000 : 0x1000;
    uint32_t top = (SGX_TILED_VA_START - align(size, 0x1000) - 0x1000) & ~(step - 1);
@@ -118,7 +123,7 @@ untiled_bo(struct sgx_device *dev, uint32_t size, uint32_t flags)
 
    for (unsigned wrapped = 0; wrapped < 2; wrapped++, va = top) {
       for (; va >= bottom && va <= top; va -= step) {
-         struct sgx_bo *bo = sgx_bo_create(dev, size, flags | APPLE_SGX_BO_FIXED_VA, va);
+         struct sgx_bo *bo = bo_create(dev, size, flags | APPLE_SGX_BO_FIXED_VA, va, reclaim);
 
          if (bo) {
             dev->untiled_next = va - 0x1000;
@@ -132,32 +137,94 @@ untiled_bo(struct sgx_device *dev, uint32_t size, uint32_t flags)
    return NULL;
 }
 
-/* GEM_CREATE can run out of memory with buffers of another size still
- * in the cache. Drop idle buffers, oldest first, stopping once we
- * cover the request. Never wait for a render here.
- */
+/* All removals from a live cache go through here under cache_lock. A
+ * lookup or trim can take the next buffer between reclaim batches. */
+static void
+cache_remove(struct sgx_device *dev, struct sgx_bo *bo)
+{
+   if (dev->reclaim_next == &bo->cache_link)
+      dev->reclaim_next = bo->cache_link.next;
+   list_del(&bo->cache_link);
+   dev->cache_size -= bo->size;
+}
+
+/* A single render can return many buffers with the same fence. Remember
+ * only a busy result, and only within this batch. A signalled result is
+ * always checked for each buffer before releasing it. */
+static bool
+bo_idle(struct sgx_bo *bo, struct sgx_fence **busy)
+{
+   simple_mtx_lock(&bo->dev->bo_lock);
+   if (*busy && *busy == bo->busy) {
+      simple_mtx_unlock(&bo->dev->bo_lock);
+      return false;
+   }
+   sgx_fence_reference(busy, bo->busy);
+   simple_mtx_unlock(&bo->dev->bo_lock);
+   if (*busy && !sgx_fence_wait(*busy, 0))
+      return false;
+   sgx_fence_reference(busy, NULL);
+   return true;
+}
+
+/* On ENOMEM scan oldest first, sharing the cache with ordinary lookups
+ * between batches. Only one walk per device. Bound it even if other
+ * threads keep returning buffers. Each buffer occupies at least a page. */
 static bool
 cache_reclaim_idle(struct sgx_device *dev, uint32_t size)
 {
+   struct sgx_bo *drop[64];
    uint64_t freed = 0;
 
    simple_mtx_lock(&dev->cache_lock);
-   list_for_each_entry_safe(struct sgx_bo, bo, &dev->cache, cache_link) {
-      if (!sgx_bo_idle(bo))
-         continue;
-      list_del(&bo->cache_link);
-      dev->cache_size -= bo->size;
-      freed += bo->size;
-      close_bo(bo);
-      if (freed >= size)
+   if (dev->reclaim_next) {
+      simple_mtx_unlock(&dev->cache_lock);
+      return false;
+   }
+   dev->reclaim_next = dev->cache.next;
+   unsigned left = dev->cache_size / 4096;
+   for (;;) {
+      struct sgx_fence *busy = NULL;
+      unsigned count = 0;
+
+      for (unsigned i = 0; i < ARRAY_SIZE(drop) && left &&
+           dev->reclaim_next != &dev->cache && freed < size; i++, left--) {
+         struct sgx_bo *bo = list_entry(dev->reclaim_next, struct sgx_bo, cache_link);
+
+         dev->reclaim_next = bo->cache_link.next;
+         if (!bo_idle(bo, &busy))
+            continue;
+         cache_remove(dev, bo);
+         freed += bo->size;
+         drop[count++] = bo;
+      }
+      bool done = !left || dev->reclaim_next == &dev->cache || freed >= size;
+      simple_mtx_unlock(&dev->cache_lock);
+
+      sgx_fence_reference(&busy, NULL);
+      /* The removed buffers are ours alone. Keep unmap and GEM_CLOSE
+       * out of the critical section. */
+      for (unsigned i = 0; i < count; i++)
+         close_bo(drop[i]);
+
+      simple_mtx_lock(&dev->cache_lock);
+      if (done)
          break;
    }
+   dev->reclaim_next = NULL;
    simple_mtx_unlock(&dev->cache_lock);
    return freed != 0;
 }
 
 struct sgx_bo *
 sgx_bo_create(struct sgx_device *dev, uint32_t size, uint32_t flags, uint32_t va)
+{
+   return bo_create(dev, size, flags, va, true);
+}
+
+static struct sgx_bo *
+bo_create(struct sgx_device *dev, uint32_t size, uint32_t flags, uint32_t va,
+          bool reclaim)
 {
    struct drm_apple_sgx_gem_create c;
    struct sgx_bo *bo;
@@ -171,10 +238,10 @@ sgx_bo_create(struct sgx_device *dev, uint32_t size, uint32_t flags, uint32_t va
          break;
 
       int err = errno;
-      if (!attempt && err == ENOMEM && cache_reclaim_idle(dev, size))
+      if (reclaim && !attempt && err == ENOMEM && cache_reclaim_idle(dev, size))
          continue;
       /* A fixed address that is taken (EEXIST) is the caller's to report. */
-      if (err != EEXIST)
+      if (err != EEXIST && (reclaim || err != ENOMEM))
          mesa_loge("sgx: GEM_CREATE %u bytes: %s", size, strerror(err));
       errno = err;
       return NULL;
@@ -183,7 +250,7 @@ sgx_bo_create(struct sgx_device *dev, uint32_t size, uint32_t flags, uint32_t va
       struct drm_gem_close cl = { .handle = c.handle };
 
       drmIoctl(dev->fd, DRM_IOCTL_GEM_CLOSE, &cl);
-      return untiled_bo(dev, size, flags);
+      return untiled_bo(dev, size, flags, reclaim);
    }
    bo = CALLOC_STRUCT(sgx_bo);
    if (!bo) {
@@ -279,8 +346,7 @@ cache_trim(struct sgx_device *dev, int64_t now)
    list_for_each_entry_safe(struct sgx_bo, bo, &dev->cache, cache_link) {
       if (dev->cache_size <= CACHE_MAX_BYTES && now - bo->freed < CACHE_MAX_AGE_NS)
          break;
-      list_del(&bo->cache_link);
-      dev->cache_size -= bo->size;
+      cache_remove(dev, bo);
       close_bo(bo);
    }
 }
@@ -323,14 +389,10 @@ sgx_bo_set_busy(struct sgx_bo *bo, struct sgx_fence *done)
 bool
 sgx_bo_idle(struct sgx_bo *bo)
 {
-   struct sgx_fence *f = NULL;
-   bool idle;
+   struct sgx_fence *busy = NULL;
+   bool idle = bo_idle(bo, &busy);
 
-   simple_mtx_lock(&bo->dev->bo_lock);
-   sgx_fence_reference(&f, bo->busy);
-   simple_mtx_unlock(&bo->dev->bo_lock);
-   idle = !f || sgx_fence_wait(f, 0);
-   sgx_fence_reference(&f, NULL);
+   sgx_fence_reference(&busy, NULL);
    return idle;
 }
 
@@ -352,8 +414,8 @@ cache_class(uint32_t size)
                             align(size, util_next_power_of_two(size) / 8);
 }
 
-struct sgx_bo *
-sgx_bo_cache_get(struct sgx_device *dev, uint32_t size)
+static struct sgx_bo *
+bo_cache_get(struct sgx_device *dev, uint32_t size, bool reclaim)
 {
    struct sgx_bo *found = NULL;
    unsigned tries = 0;
@@ -368,8 +430,7 @@ sgx_bo_cache_get(struct sgx_device *dev, uint32_t size)
          continue;
       if (sgx_bo_idle(bo)) {
          found = bo;
-         list_del(&bo->cache_link);
-         dev->cache_size -= bo->size;
+         cache_remove(dev, bo);
          break;
       }
       if (++tries == 2)
@@ -378,7 +439,7 @@ sgx_bo_cache_get(struct sgx_device *dev, uint32_t size)
    simple_mtx_unlock(&dev->cache_lock);
    if (found)
       return found;
-   if (!(found = sgx_bo_create(dev, size, 0, 0)))
+   if (!(found = bo_create(dev, size, 0, 0, reclaim)))
       return NULL;
    if (!sgx_bo_map(found)) {
       sgx_bo_destroy(found);
@@ -386,6 +447,20 @@ sgx_bo_cache_get(struct sgx_device *dev, uint32_t size)
    }
    found->cached = true;
    return found;
+}
+
+struct sgx_bo *
+sgx_bo_cache_get(struct sgx_device *dev, uint32_t size)
+{
+   return bo_cache_get(dev, size, true);
+}
+
+struct sgx_bo *
+sgx_bo_cache_try_texture(struct sgx_device *dev, uint32_t size)
+{
+   /* sgx_resource_create tries the exact size next. Save reclamation for
+    * that request, which can fit even when the rounded class did not. */
+   return bo_cache_get(dev, size, false);
 }
 
 bool
