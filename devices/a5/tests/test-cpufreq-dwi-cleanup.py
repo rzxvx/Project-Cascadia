@@ -42,7 +42,7 @@ static inline int cpufreq_generic_frequency_table_verify(struct cpufreq_policy *
 extern int cpufreq_register_driver(struct cpufreq_driver *d);
 extern void cpufreq_unregister_driver(struct cpufreq_driver *d);
 """,
-    "linux/delay.h": "static inline void udelay(unsigned int us) { (void)us; }\n",
+    "linux/delay.h": "extern void udelay(unsigned int us);\n",
     "linux/i2c.h": """
 struct device { int refs; struct device_node *of_node; };
 struct i2c_client { struct device dev; void *data; };
@@ -146,12 +146,45 @@ static struct device_node mock_pmu_np;
 static int mock_reg_ret;
 static int put_seen_ctrl;
 static int regmap_updates;
+static int dwi_busy_before_send;
+static int dwi_busy_after_send;
+static int dwi_send_count;
+static int udelay_count;
+static u8 hw_rail_code;
+static bool hw_late_complete;
+static u8 hw_clock_rail_mismatch;
+
+void udelay(unsigned int us)
+{
+    if (us >= CPU_SLEW_DELAY_US)
+        udelay_count++;
+}
 
 u32 readl(const volatile void *addr) { return *(const u32 *)addr; }
 void writel(u32 val, volatile void *addr)
 {
     u32 *p = (u32 *)addr;
-    *p = (p == &mmio_dwi[DWI_CTL / 4]) ? (val & ~DWI_CTL_BUSY) : val;
+    if (p == &mmio_dwi[DWI_CTL / 4]) {
+        if (val == DWI_CTL_SEND) {
+            dwi_send_count++;
+            if (dwi_busy_after_send > 0) {
+                dwi_busy_after_send--;
+                *p = val | DWI_CTL_BUSY;
+                if (hw_late_complete)
+                    hw_rail_code = (u8)(mmio_dwi[DWI_DATA / 4] & 0xffU);
+                return;
+            }
+            hw_rail_code = (u8)(mmio_dwi[DWI_DATA / 4] & 0xffU);
+        }
+        *p = val & ~DWI_CTL_BUSY;
+    } else if (p == &mmio_pmgr) {
+        /* Raising to high clock (0x80000001) while hardware rail is below high code is an undervolt */
+        if (val == 0x80000001 && hw_rail_code < g_cpufreq->opps[g_cpufreq->max_idx].pmu_code)
+            hw_clock_rail_mismatch++;
+        *p = val;
+    } else {
+        *p = val;
+    }
 }
 int cpufreq_register_driver(struct cpufreq_driver *d) { return mock_reg_ret; }
 void cpufreq_unregister_driver(struct cpufreq_driver *d) {}
@@ -220,6 +253,7 @@ static void run_case(unsigned int init_ctrl, bool dwi_v, int reg_ret, bool gated
 {
     struct platform_device pdev = { 0 };
 
+    mmio_pmgr = 0x80000001;
     memset(mmio_dwi, 0, sizeof(mmio_dwi));
     if (gated)
         mmio_dwi[DWI_CTL / 4] = DWI_GATED_SENTINEL;
@@ -229,6 +263,13 @@ static void run_case(unsigned int init_ctrl, bool dwi_v, int reg_ret, bool gated
     mock_reg_ret = reg_ret;
     put_seen_ctrl = -1;
     regmap_updates = 0;
+    dwi_busy_before_send = 0;
+    dwi_busy_after_send = 0;
+    dwi_send_count = 0;
+    udelay_count = 0;
+    hw_rail_code = 0x90;
+    hw_late_complete = false;
+    hw_clock_rail_mismatch = 0;
 
     int ret = apple_s5l8940x_cpufreq_probe(&pdev);
     assert(ret == reg_ret);
@@ -253,6 +294,124 @@ static void run_case(unsigned int init_ctrl, bool dwi_v, int reg_ret, bool gated
     free(pdev.drvdata);
 }
 
+static void run_timeout_cases(void)
+{
+    struct platform_device pdev = { 0 };
+    struct cpufreq_policy pol = { 0 };
+    u8 low_code, high_code;
+
+    /* Case 8: pre-send busy timeout is retryable and never marks rail unknown */
+    mmio_pmgr = 0x80000001;
+    memset(mmio_dwi, 0, sizeof(mmio_dwi));
+    mock_regmap.regs[D1946_BUCK0_VSEL] = 0x90;
+    mock_regmap.regs[D1946_DWI_BUCK_CTRL] = 0x04;
+    dwi_voltage = true;
+    mock_reg_ret = 0;
+    dwi_busy_after_send = 0;
+    hw_late_complete = false;
+    hw_clock_rail_mismatch = 0;
+    assert(apple_s5l8940x_cpufreq_probe(&pdev) == 0);
+    low_code = g_cpufreq->opps[0].pmu_code;
+    high_code = g_cpufreq->opps[1].pmu_code;
+    assert(low_code < high_code);
+
+    mmio_dwi[DWI_CTL / 4] = DWI_CTL_BUSY; /* busy before send */
+    assert(apple_s5l8940x_target_index(&pol, 0) == -ETIMEDOUT);
+    assert(!g_cpufreq->dwi_code_unknown);
+    assert(g_cpufreq->cur_code == high_code);
+    /* Clear busy and retry -> succeeds */
+    mmio_dwi[DWI_CTL / 4] = 0;
+    assert(apple_s5l8940x_target_index(&pol, 0) == 0);
+    assert(g_cpufreq->cur_code == low_code);
+    assert(apple_s5l8940x_target_index(&pol, 1) == 0);
+    assert(g_cpufreq->cur_code == high_code);
+    assert(hw_clock_rail_mismatch == 0);
+    apple_s5l8940x_cpufreq_remove(&pdev);
+    free(pdev.drvdata);
+
+    /* Case 9: post-send timeout on lower + late completion -> holds runtime,
+     * and restore_boot() forces high_code + 200 us delay before raising clock */
+    mmio_pmgr = 0x80000001;
+    memset(mmio_dwi, 0, sizeof(mmio_dwi));
+    mock_regmap.regs[D1946_BUCK0_VSEL] = 0x90;
+    mock_regmap.regs[D1946_DWI_BUCK_CTRL] = 0x04;
+    dwi_voltage = true;
+    mock_reg_ret = 0;
+    dwi_busy_after_send = 0;
+    hw_late_complete = true;
+    hw_clock_rail_mismatch = 0;
+    assert(apple_s5l8940x_cpufreq_probe(&pdev) == 0);
+
+    dwi_busy_after_send = 1;
+    assert(apple_s5l8940x_target_index(&pol, 0) == -ETIMEDOUT);
+    assert(mmio_pmgr == 0x80000002); /* clock lowered */
+    assert(hw_rail_code == low_code); /* late completion landed on rail */
+    assert(g_cpufreq->dwi_code_unknown);
+
+    /* Runtime raise must be held (-EIO), never raising clock on ambiguous rail */
+    assert(apple_s5l8940x_target_index(&pol, 1) == -EIO);
+    assert(mmio_pmgr == 0x80000002);
+    assert(hw_clock_rail_mismatch == 0);
+
+    /* Now DWI recovers; restore_boot() must force raise + 200 us delay before raising clock */
+    mmio_dwi[DWI_CTL / 4] = 0;
+    dwi_send_count = 0;
+    udelay_count = 0;
+    apple_s5l8940x_cpufreq_remove(&pdev);
+    assert(dwi_send_count == 1);
+    assert(udelay_count >= 1);
+    assert(hw_rail_code == high_code);
+    assert(mmio_pmgr == 0x80000001);
+    assert(hw_clock_rail_mismatch == 0);
+    assert(mock_regmap.regs[D1946_DWI_BUCK_CTRL] == 0x04);
+    free(pdev.drvdata);
+
+    /* Case 10: post-send timeout + DWI stays stuck during shutdown/restore_boot
+     * (orig bit=0): clock must NOT be raised, Buck 0 safely returns to I2C */
+    mmio_pmgr = 0x80000001;
+    memset(mmio_dwi, 0, sizeof(mmio_dwi));
+    mock_regmap.regs[D1946_BUCK0_VSEL] = 0x90;
+    mock_regmap.regs[D1946_DWI_BUCK_CTRL] = 0x04;
+    dwi_voltage = true;
+    hw_late_complete = true;
+    hw_clock_rail_mismatch = 0;
+    assert(apple_s5l8940x_cpufreq_probe(&pdev) == 0);
+
+    dwi_busy_after_send = 1;
+    assert(apple_s5l8940x_target_index(&pol, 0) == -ETIMEDOUT);
+    assert(mmio_pmgr == 0x80000002);
+
+    /* Keep DWI busy through shutdown: clock stays low, Buck 0 returns to I2C */
+    udelay_count = 0;
+    apple_s5l8940x_cpufreq_shutdown(&pdev);
+    assert(mmio_pmgr == 0x80000002); /* never raised clock */
+    assert(hw_clock_rail_mismatch == 0);
+    assert(mock_regmap.regs[D1946_DWI_BUCK_CTRL] == 0x04);
+    assert(udelay_count >= 1);
+    g_cpufreq = NULL;
+    free(pdev.drvdata);
+
+    /* Case 11: post-send timeout + DWI stays stuck during shutdown (orig bit=1):
+     * clock must NOT be raised, Buck 0 control stays enabled */
+    mmio_pmgr = 0x80000001;
+    memset(mmio_dwi, 0, sizeof(mmio_dwi));
+    mock_regmap.regs[D1946_BUCK0_VSEL] = 0x90;
+    mock_regmap.regs[D1946_DWI_BUCK_CTRL] = 0x05;
+    dwi_voltage = true;
+    hw_late_complete = true;
+    hw_clock_rail_mismatch = 0;
+    assert(apple_s5l8940x_cpufreq_probe(&pdev) == 0);
+
+    dwi_busy_after_send = 1;
+    assert(apple_s5l8940x_target_index(&pol, 0) == -ETIMEDOUT);
+    apple_s5l8940x_cpufreq_shutdown(&pdev);
+    assert(mmio_pmgr == 0x80000002);
+    assert(hw_clock_rail_mismatch == 0);
+    assert(mock_regmap.regs[D1946_DWI_BUCK_CTRL] == 0x05);
+    g_cpufreq = NULL;
+    free(pdev.drvdata);
+}
+
 int main(void)
 {
     run_case(0x04, true,  -EBUSY, false); /* bit=0, reg fails, dwi_voltage=Y */
@@ -262,7 +421,8 @@ int main(void)
     run_case(0x04, true,  -EBUSY, true);  /* gated DWI, reg fails -> untouched */
     run_case(0x04, true,  0,      false); /* probe ok + remove -> bit=0 restored */
     run_case(0x05, true,  0,      false); /* probe ok + remove -> bit=1 restored */
-    puts("apple-s5l8940x-cpufreq DWI probe/remove cleanup (7 cases) passed");
+    run_timeout_cases();
+    puts("apple-s5l8940x-cpufreq DWI cleanup and timeout safety (11 cases) passed");
     return 0;
 }
 """

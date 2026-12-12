@@ -78,6 +78,7 @@ struct apple_s5l8940x_cpufreq {
 	u8 cur_code;
 	u8 dwi_buck0_orig;
 	bool dwi_ready;
+	bool dwi_code_unknown;
 
 	u32 dwi_nclk_div;
 	u32 dwi_polarity;
@@ -129,11 +130,13 @@ static int apple_dwi_send_buck0(struct apple_s5l8940x_cpufreq *priv, u8 code)
 
 	ret = apple_dwi_wait_idle(priv);
 	if (ret) {
+		priv->dwi_code_unknown = true;
 		dev_err(priv->dev, "DWI timeout after Buck 0 write (code 0x%02x)\n", code);
 		return ret;
 	}
 
 	priv->cur_code = code;
+	priv->dwi_code_unknown = false;
 	return 0;
 }
 
@@ -152,15 +155,19 @@ static int apple_pmgr_set_cpu_clk(struct apple_s5l8940x_cpufreq *priv, u32 clk_c
 }
 
 static int apple_s5l8940x_set_opp_locked(struct apple_s5l8940x_cpufreq *priv,
-					 unsigned int index, bool use_dwi)
+					 unsigned int index, bool use_dwi,
+					 bool allow_recovery)
 {
 	const struct apple_cpu_opp *opp = &priv->opps[index];
 	u8 target_code = use_dwi ? opp->pmu_code : priv->opps[priv->max_idx].pmu_code;
 	u32 cur_cfg = readl(priv->pmgr_cpu);
 	int ret;
 
-	/* Raise voltage before raising frequency */
-	if (priv->dwi_ready && target_code > priv->cur_code) {
+	if (priv->dwi_ready && priv->dwi_code_unknown && !allow_recovery)
+		return -EIO;
+
+	/* Raise voltage before raising frequency (or confirm rail if unknown) */
+	if (priv->dwi_ready && (priv->dwi_code_unknown || target_code > priv->cur_code)) {
 		ret = apple_dwi_send_buck0(priv, target_code);
 		if (ret)
 			return ret;
@@ -172,6 +179,7 @@ static int apple_s5l8940x_set_opp_locked(struct apple_s5l8940x_cpufreq *priv,
 		if (ret)
 			return ret;
 	}
+	priv->cur_idx = index;
 
 	/* Lower voltage after lowering frequency */
 	if (priv->dwi_ready && target_code < priv->cur_code) {
@@ -180,7 +188,6 @@ static int apple_s5l8940x_set_opp_locked(struct apple_s5l8940x_cpufreq *priv,
 			return ret;
 	}
 
-	priv->cur_idx = index;
 	return 0;
 }
 
@@ -196,7 +203,7 @@ static int param_set_dwi_voltage(const char *val, const struct kernel_param *kp)
 	if (g_cpufreq && g_cpufreq->dwi_ready) {
 		mutex_lock(&g_cpufreq->lock);
 		ret = apple_s5l8940x_set_opp_locked(g_cpufreq, g_cpufreq->cur_idx,
-						    dwi_voltage);
+						    dwi_voltage, false);
 		mutex_unlock(&g_cpufreq->lock);
 	}
 	return ret;
@@ -238,7 +245,7 @@ static int apple_s5l8940x_target_index(struct cpufreq_policy *policy,
 		return -EINVAL;
 
 	mutex_lock(&priv->lock);
-	ret = apple_s5l8940x_set_opp_locked(priv, index, dwi_voltage);
+	ret = apple_s5l8940x_set_opp_locked(priv, index, dwi_voltage, false);
 	mutex_unlock(&priv->lock);
 
 	return ret;
@@ -549,12 +556,28 @@ static int apple_s5l8940x_cpufreq_probe(struct platform_device *pdev)
 
 static void apple_s5l8940x_cpufreq_restore_boot(struct apple_s5l8940x_cpufreq *priv)
 {
+	int ret;
+
 	if (!priv)
 		return;
 
 	mutex_lock(&priv->lock);
-	apple_s5l8940x_set_opp_locked(priv, priv->max_idx, false);
-	apple_dwi_restore_buck0(priv);
+	ret = apple_s5l8940x_set_opp_locked(priv, priv->max_idx, false, true);
+	if (ret) {
+		dev_warn(priv->dev,
+			 "failed to restore max OPP before shutdown/remove: %d\n",
+			 ret);
+		if (priv->dwi_buck0_orig == 0) {
+			/*
+			 * Returning Buck 0 to I2C restores iBoot's unmodified
+			 * VSEL register (safe for all OPPs).
+			 */
+			apple_dwi_restore_buck0(priv);
+			udelay(CPU_SLEW_DELAY_US);
+		}
+	} else {
+		apple_dwi_restore_buck0(priv);
+	}
 	mutex_unlock(&priv->lock);
 }
 
