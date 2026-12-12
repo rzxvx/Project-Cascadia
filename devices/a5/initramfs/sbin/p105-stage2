@@ -224,21 +224,40 @@ fi
 
 # --------------------------------------------------------------- zram swap ---
 # Compressed RAM swap gives a 512 MiB tablet OOM headroom with zero NAND wear.
+# Only arm reset cleanup after our own disksize write succeeds, and recheck
+# /proc/swaps before resetting so an already-initialized or active device is
+# never disturbed (and a failed mkswap/swapon leaves zram0 ready for retry).
 if [ -d /sys/block/zram0 ] && [ -b /dev/zram0 ] && command -v mkswap >/dev/null 2>&1 && command -v swapon >/dev/null 2>&1; then
-    if ! grep -q '^/dev/zram0 ' /proc/swaps 2>/dev/null; then
+    if [ -r /proc/swaps ] && zram_swaps=$(cat /proc/swaps 2>/dev/null) \
+        && ! printf '%s\n' "$zram_swaps" | awk '$1 == "/dev/zram0" { f = 1 } END { exit !f }' \
+        && [ "$(cat /sys/block/zram0/disksize 2>/dev/null)" = "0" ]; then
         for alg in lz4 lzo-rle lzo zstd; do
             if grep -qw "$alg" /sys/block/zram0/comp_algorithm 2>/dev/null; then
                 echo "$alg" > /sys/block/zram0/comp_algorithm 2>/dev/null && break
             fi
         done
-        echo 256M > /sys/block/zram0/disksize 2>/dev/null \
-            && mkswap /dev/zram0 >/dev/null 2>&1 \
-            && swapon -p 100 /dev/zram0 >/dev/null 2>&1 \
-            && {
+        if echo 256M > /sys/block/zram0/disksize 2>/dev/null; then
+            zram_fail=""
+            if ! mkswap /dev/zram0 >/dev/null 2>&1; then
+                zram_fail="mkswap"
+            elif ! swapon -p 100 /dev/zram0 >/dev/null 2>&1; then
+                zram_fail="swapon"
+            fi
+            if [ -z "$zram_fail" ]; then
                 echo 80 > /proc/sys/vm/swappiness 2>/dev/null || true
                 echo 0 > /proc/sys/vm/page-cluster 2>/dev/null || true
                 msg "P105: zram0 swap active (256M)"
-            }
+            else
+                msg "P105: zram0 $zram_fail failed"
+                if [ -r /proc/swaps ] && zram_swaps=$(cat /proc/swaps 2>/dev/null); then
+                    if ! printf '%s\n' "$zram_swaps" | awk '$1 == "/dev/zram0" { f = 1 } END { exit !f }'; then
+                        echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+                    fi
+                fi
+            fi
+        else
+            msg "P105: zram0 disksize failed"
+        fi
     fi
 fi
 
