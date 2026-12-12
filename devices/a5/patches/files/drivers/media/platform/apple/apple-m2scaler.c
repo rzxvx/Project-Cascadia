@@ -628,6 +628,26 @@ static void m2scaler_buf_queue(struct vb2_buffer *vb)
 	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, to_vb2_v4l2_buffer(vb));
 }
 
+static int m2scaler_prepare_streaming(struct vb2_queue *vq)
+{
+	struct m2scaler_ctx *ctx = vb2_get_drv_priv(vq);
+	struct vb2_queue *other;
+
+	/* The other format can still change after the first STREAMON. */
+	other = V4L2_TYPE_IS_OUTPUT(vq->type) ?
+		v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx) :
+		v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx);
+	if (!vb2_is_streaming(other))
+		return 0;
+
+	/* Each Q3.16 ratio must fit before device_run masks it to 19 bits. */
+	if (ctx->crop.width >= 8 * ctx->cap_q.width ||
+	    ctx->crop.height >= 8 * ctx->cap_q.height)
+		return -ERANGE;
+
+	return 0;
+}
+
 static void m2scaler_stop_streaming(struct vb2_queue *vq)
 {
 	struct m2scaler_ctx *ctx = vb2_get_drv_priv(vq);
@@ -648,6 +668,7 @@ static const struct vb2_ops m2scaler_qops = {
 	.queue_setup = m2scaler_queue_setup,
 	.buf_prepare = m2scaler_buf_prepare,
 	.buf_queue = m2scaler_buf_queue,
+	.prepare_streaming = m2scaler_prepare_streaming,
 	.stop_streaming = m2scaler_stop_streaming,
 	.wait_prepare = vb2_ops_wait_prepare,
 	.wait_finish = vb2_ops_wait_finish,
