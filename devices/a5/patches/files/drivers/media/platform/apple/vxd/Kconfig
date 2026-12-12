@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0
+config VIDEO_APPLE_VXD
+	tristate "Apple VXD (PowerVR MSVDX) video decoder driver"
+	depends on VIDEO_DEV
+	depends on ARCH_APPLE || ARCH_APPLE_S5L || COMPILE_TEST
+	depends on HAS_DMA && OF
+	select GENERIC_ALLOCATOR
+	select MEDIA_CONTROLLER
+	select VIDEOBUF2_DMA_CONTIG
+	select V4L2_MEM2MEM_DEV
+	select V4L2_H264
+	select CRC32
+	help
+	  Support for the Apple "VXD" video decoder of the S5L8950X (A6),
+	  S8000/S8003 (A9) and T8010 (A10) SoCs: an Imagination PowerVR
+	  MSVDX core driven by Apple's MTX firmware. It is exposed as a V4L2
+	  stateless H.264 decoder, and as an HEVC (H.265) decoder on the SoCs
+	  whose decoder has it (A9, A10).
+
+	  The firmware is per SoC: apple/vxd-deva.bin on the A9 and A10,
+	  apple/vxd390-fsa.bin on the A6. Without it the driver registers
+	  no video device.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called apple-vxd.
