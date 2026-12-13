@@ -16,6 +16,7 @@
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/overflow.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/spinlock.h>
@@ -257,13 +258,33 @@ static const struct m2scaler_fmt *m2scaler_find_fmt(u32 fourcc)
 	return &m2scaler_formats[0];
 }
 
+static u32 m2scaler_max_bpl(const struct m2scaler_fmt *fmt)
+{
+	/*
+	 * SC_SRC_STRIDE / SC_DST_STRIDE hold 16-bit stride fields:
+	 * plane 0 in pixels (bytesperline / bpp_p0) and, for 2-plane formats,
+	 * plane 1 in bytes (bytesperline). Keep both within 0xffff and aligned
+	 * to the pixel stride so hardware registers never truncate.
+	 */
+	u32 max_bpl = (fmt->num_hw_planes == 2) ? 0xffffU : (0xffffU * fmt->bpp_p0);
+
+	return round_down(max_bpl, fmt->bpp_p0);
+}
+
 static u32 m2scaler_calc_sizeimage(const struct m2scaler_fmt *fmt,
 				   u32 bytesperline, u32 height)
 {
-	u32 p0 = bytesperline * height;
+	u32 p0, p1, total;
 
-	if (fmt->num_hw_planes == 2)
-		return p0 + bytesperline * (height / fmt->chroma_vdiv);
+	if (check_mul_overflow(bytesperline, height, &p0))
+		return U32_MAX;
+
+	if (fmt->num_hw_planes == 2) {
+		if (check_mul_overflow(bytesperline, height / fmt->chroma_vdiv, &p1) ||
+		    check_add_overflow(p0, p1, &total))
+			return U32_MAX;
+		return total;
+	}
 	return p0;
 }
 
@@ -775,7 +796,7 @@ static int m2scaler_try_fmt(struct file *file, void *priv, struct v4l2_format *f
 	struct m2scaler_ctx *ctx = container_of(priv, struct m2scaler_ctx, fh);
 	struct v4l2_pix_format *pix = &f->fmt.pix;
 	const struct m2scaler_fmt *fmt = m2scaler_find_fmt(pix->pixelformat);
-	u32 min_bpl;
+	u32 min_bpl, max_bpl;
 
 	pix->pixelformat = fmt->fourcc;
 	pix->width = clamp_t(u32, round_up(pix->width, 2), M2SCALER_MIN_W, M2SCALER_MAX_W);
@@ -783,10 +804,12 @@ static int m2scaler_try_fmt(struct file *file, void *priv, struct v4l2_format *f
 	pix->field = V4L2_FIELD_NONE;
 
 	min_bpl = pix->width * fmt->bpp_p0;
-	if (pix->bytesperline < min_bpl)
-		pix->bytesperline = min_bpl;
-	/* Keep bytesperline aligned to pixel boundary */
+	max_bpl = m2scaler_max_bpl(fmt);
+	/* Clamp before round_up so values near U32_MAX cannot wrap to 0 */
+	pix->bytesperline = clamp_t(u32, pix->bytesperline, min_bpl, max_bpl);
 	pix->bytesperline = round_up(pix->bytesperline, fmt->bpp_p0);
+	if (pix->bytesperline > max_bpl)
+		pix->bytesperline = max_bpl;
 	pix->sizeimage = m2scaler_calc_sizeimage(fmt, pix->bytesperline, pix->height);
 
 	if (V4L2_TYPE_IS_CAPTURE(f->type)) {
@@ -1171,6 +1194,7 @@ err_m2m:
 err_v4l2:
 	v4l2_device_unregister(&sdev->v4l2_dev);
 err_pm:
+	pm_runtime_dont_use_autosuspend(dev);
 	pm_runtime_disable(dev);
 	return ret;
 }
@@ -1179,10 +1203,19 @@ static void m2scaler_remove(struct platform_device *pdev)
 {
 	struct m2scaler_dev *sdev = platform_get_drvdata(pdev);
 
-	del_timer_sync(&sdev->watchdog);
 	video_unregister_device(&sdev->vfd);
+	/*
+	 * The IRQ handler and the watchdog both finish jobs through m2m_dev:
+	 * stop them before it is freed.  No new job may start, the one in
+	 * flight ends (its interrupt or the watchdog completes it), then a
+	 * handler or timer callback still running is waited for.
+	 */
+	v4l2_m2m_suspend(sdev->m2m_dev);
+	disable_irq(sdev->irq);
+	del_timer_sync(&sdev->watchdog);
 	v4l2_m2m_release(sdev->m2m_dev);
 	v4l2_device_unregister(&sdev->v4l2_dev);
+	pm_runtime_dont_use_autosuspend(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
 }
 
@@ -1200,6 +1233,8 @@ static struct platform_driver m2scaler_driver = {
 		.name = M2SCALER_NAME,
 		.of_match_table = m2scaler_of_match,
 		.pm = &m2scaler_pm_ops,
+		/* Open file handles keep using the device after remove(). */
+		.suppress_bind_attrs = true,
 	},
 };
 module_platform_driver(m2scaler_driver);
