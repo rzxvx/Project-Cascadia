@@ -17,8 +17,11 @@
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/of.h>
+#include <linux/panic_notifier.h>
 #include <linux/platform_device.h>
+#include <linux/reboot.h>
 #include <linux/regmap.h>
 
 #define APPLE_CPUFREQ_MAX_OPPS		4
@@ -84,6 +87,9 @@ struct apple_s5l8940x_cpufreq {
 	u32 dwi_polarity;
 	u32 dwi_lockout_us;
 	u32 dwi_str_delay;
+	struct notifier_block restart_nb;
+	struct notifier_block panic_nb;
+	bool notifiers_registered;
 };
 
 static struct apple_s5l8940x_cpufreq *g_cpufreq;
@@ -396,6 +402,9 @@ static void apple_dwi_restore_buck0(struct apple_s5l8940x_cpufreq *priv)
 	priv->dwi_ready = false;
 }
 
+static int apple_s5l8940x_cpufreq_emergency_voltage(struct notifier_block *nb,
+						    unsigned long action, void *data);
+
 static int apple_s5l8940x_cpufreq_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -524,7 +533,9 @@ static int apple_s5l8940x_cpufreq_probe(struct platform_device *pdev)
 
 		priv->pmu_client = client;
 		priv->pmu_regmap = pmu->regmap;
-		apple_dwi_init(priv);
+		ret = apple_dwi_init(priv);
+		if (ret)
+			dev_warn(dev, "DWI init failed (%d); continuing frequency-only\n", ret);
 	} else if (pmu_np) {
 		of_node_put(pmu_np);
 	}
@@ -543,6 +554,16 @@ static int apple_s5l8940x_cpufreq_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "failed to register cpufreq driver\n");
 	}
 
+	if (priv->dwi_ready) {
+		priv->restart_nb.notifier_call = apple_s5l8940x_cpufreq_emergency_voltage;
+		priv->restart_nb.priority = 255;
+		priv->panic_nb.notifier_call = apple_s5l8940x_cpufreq_emergency_voltage;
+		priv->panic_nb.priority = 255;
+		register_restart_handler(&priv->restart_nb);
+		atomic_notifier_chain_register(&panic_notifier_list, &priv->panic_nb);
+		priv->notifiers_registered = true;
+	}
+
 	dev_info(dev, "registered %u OPPs (%u..%u MHz), voltages %u/%u mV, DWI %s\n",
 		 priv->num_opps,
 		 priv->opps[0].freq_khz / 1000U,
@@ -552,6 +573,23 @@ static int apple_s5l8940x_cpufreq_probe(struct platform_device *pdev)
 		 priv->dwi_ready ? (dwi_voltage ? "enabled" : "standby") : "disabled");
 
 	return 0;
+}
+
+static int apple_s5l8940x_cpufreq_emergency_voltage(struct notifier_block *nb,
+						    unsigned long action, void *data)
+{
+	struct apple_s5l8940x_cpufreq *priv = g_cpufreq;
+
+	if (priv && priv->dwi_ready) {
+		/*
+		 * Atomic-safe best effort on panic / emergency_restart (which
+		 * bypass .shutdown): bump VDD_CPU back to max OPP voltage so
+		 * reset/bootrom never starts with the rail left at 900 mV.
+		 */
+		if (apple_dwi_send_buck0(priv, priv->opps[priv->max_idx].pmu_code) == 0)
+			udelay(CPU_SLEW_DELAY_US);
+	}
+	return NOTIFY_DONE;
 }
 
 static void apple_s5l8940x_cpufreq_restore_boot(struct apple_s5l8940x_cpufreq *priv)
@@ -590,6 +628,11 @@ static void apple_s5l8940x_cpufreq_remove(struct platform_device *pdev)
 {
 	struct apple_s5l8940x_cpufreq *priv = platform_get_drvdata(pdev);
 
+	if (priv->notifiers_registered) {
+		atomic_notifier_chain_unregister(&panic_notifier_list, &priv->panic_nb);
+		unregister_restart_handler(&priv->restart_nb);
+		priv->notifiers_registered = false;
+	}
 	cpufreq_unregister_driver(&apple_s5l8940x_cpufreq_driver);
 	apple_s5l8940x_cpufreq_restore_boot(priv);
 	g_cpufreq = NULL;

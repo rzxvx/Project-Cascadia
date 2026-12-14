@@ -5,7 +5,8 @@
 Compiles apple-s5l8940x-cpufreq.c against minimal kernel header stubs and
 verifies that cpufreq_register_driver() failure and driver remove() restore
 the original D1946_DWI_BUCK0_EN bit (both 0 and 1, preserving other bits)
-before releasing the PMU device reference.
+before releasing the PMU device reference, and that the panic/restart
+notifiers raise VDD_CPU to the max-OPP code only while DWI owns Buck 0.
 """
 from pathlib import Path
 import subprocess
@@ -87,6 +88,24 @@ struct mutex { int locked; };
 static inline void mutex_init(struct mutex *m) { m->locked = 0; }
 static inline void mutex_lock(struct mutex *m) { m->locked++; }
 static inline void mutex_unlock(struct mutex *m) { m->locked--; }
+""",
+    "linux/notifier.h": """
+#define NOTIFY_DONE 0x0000
+struct notifier_block {
+    int (*notifier_call)(struct notifier_block *nb, unsigned long action, void *data);
+    struct notifier_block *next;
+    int priority;
+};
+struct atomic_notifier_head { struct notifier_block *head; };
+extern int atomic_notifier_chain_register(struct atomic_notifier_head *nh, struct notifier_block *nb);
+extern int atomic_notifier_chain_unregister(struct atomic_notifier_head *nh, struct notifier_block *nb);
+""",
+    "linux/panic_notifier.h": """
+extern struct atomic_notifier_head panic_notifier_list;
+""",
+    "linux/reboot.h": """
+extern int register_restart_handler(struct notifier_block *nb);
+extern int unregister_restart_handler(struct notifier_block *nb);
 """,
     "linux/of.h": """
 struct device_node { int dummy; };
@@ -186,6 +205,36 @@ void writel(u32 val, volatile void *addr)
         *p = val;
     }
 }
+struct atomic_notifier_head panic_notifier_list;
+static struct notifier_block *panic_nb_reg;
+static struct notifier_block *restart_nb_reg;
+
+int atomic_notifier_chain_register(struct atomic_notifier_head *nh, struct notifier_block *nb)
+{
+    assert(nh == &panic_notifier_list);
+    assert(panic_nb_reg == NULL);
+    panic_nb_reg = nb;
+    return 0;
+}
+int atomic_notifier_chain_unregister(struct atomic_notifier_head *nh, struct notifier_block *nb)
+{
+    assert(nh == &panic_notifier_list);
+    assert(panic_nb_reg == nb);
+    panic_nb_reg = NULL;
+    return 0;
+}
+int register_restart_handler(struct notifier_block *nb)
+{
+    assert(restart_nb_reg == NULL);
+    restart_nb_reg = nb;
+    return 0;
+}
+int unregister_restart_handler(struct notifier_block *nb)
+{
+    assert(restart_nb_reg == nb);
+    restart_nb_reg = NULL;
+    return 0;
+}
 int cpufreq_register_driver(struct cpufreq_driver *d) { return mock_reg_ret; }
 void cpufreq_unregister_driver(struct cpufreq_driver *d) {}
 void put_device(struct device *dev)
@@ -270,11 +319,14 @@ static void run_case(unsigned int init_ctrl, bool dwi_v, int reg_ret, bool gated
     hw_rail_code = 0x90;
     hw_late_complete = false;
     hw_clock_rail_mismatch = 0;
+    panic_nb_reg = NULL;
+    restart_nb_reg = NULL;
 
     int ret = apple_s5l8940x_cpufreq_probe(&pdev);
     assert(ret == reg_ret);
 
     if (reg_ret != 0) {
+        assert(panic_nb_reg == NULL && restart_nb_reg == NULL);
         assert(g_cpufreq == NULL);
         assert(mock_client.dev.refs == 0);
         assert(mock_regmap.regs[D1946_DWI_BUCK_CTRL] == init_ctrl);
@@ -285,7 +337,14 @@ static void run_case(unsigned int init_ctrl, bool dwi_v, int reg_ret, bool gated
         assert(g_cpufreq != NULL);
         if (!gated)
             assert((mock_regmap.regs[D1946_DWI_BUCK_CTRL] & D1946_DWI_BUCK0_EN) == D1946_DWI_BUCK0_EN);
+        if (g_cpufreq->dwi_ready) {
+            assert(panic_nb_reg == &g_cpufreq->panic_nb && panic_nb_reg->priority == 255);
+            assert(restart_nb_reg == &g_cpufreq->restart_nb && restart_nb_reg->priority == 255);
+        } else {
+            assert(panic_nb_reg == NULL && restart_nb_reg == NULL);
+        }
         apple_s5l8940x_cpufreq_remove(&pdev);
+        assert(panic_nb_reg == NULL && restart_nb_reg == NULL);
         assert(g_cpufreq == NULL);
         assert(mock_client.dev.refs == 0);
         assert(mock_regmap.regs[D1946_DWI_BUCK_CTRL] == init_ctrl);
@@ -299,6 +358,9 @@ static void run_timeout_cases(void)
     struct platform_device pdev = { 0 };
     struct cpufreq_policy pol = { 0 };
     u8 low_code, high_code;
+
+    panic_nb_reg = NULL;
+    restart_nb_reg = NULL;
 
     /* Case 8: pre-send busy timeout is retryable and never marks rail unknown */
     mmio_pmgr = 0x80000001;
@@ -388,6 +450,15 @@ static void run_timeout_cases(void)
     assert(hw_clock_rail_mismatch == 0);
     assert(mock_regmap.regs[D1946_DWI_BUCK_CTRL] == 0x04);
     assert(udelay_count >= 1);
+    /* After .shutdown the notifiers stay registered but must not touch DWI */
+    dwi_send_count = 0;
+    assert(restart_nb_reg != NULL);
+    assert(restart_nb_reg->notifier_call(restart_nb_reg, 0, NULL) == NOTIFY_DONE);
+    assert(panic_nb_reg->notifier_call(panic_nb_reg, 0, NULL) == NOTIFY_DONE);
+    assert(dwi_send_count == 0);
+    assert(mmio_pmgr == 0x80000002);
+    panic_nb_reg = NULL;
+    restart_nb_reg = NULL;
     g_cpufreq = NULL;
     free(pdev.drvdata);
 
@@ -408,6 +479,102 @@ static void run_timeout_cases(void)
     assert(mmio_pmgr == 0x80000002);
     assert(hw_clock_rail_mismatch == 0);
     assert(mock_regmap.regs[D1946_DWI_BUCK_CTRL] == 0x05);
+    panic_nb_reg = NULL;
+    restart_nb_reg = NULL;
+    g_cpufreq = NULL;
+    free(pdev.drvdata);
+}
+
+static void notifier_probe(struct platform_device *pdev, bool dwi_v)
+{
+    mmio_pmgr = 0x80000001;
+    memset(mmio_dwi, 0, sizeof(mmio_dwi));
+    mock_regmap.regs[D1946_BUCK0_VSEL] = 0x90;
+    mock_regmap.regs[D1946_DWI_BUCK_CTRL] = 0x04;
+    dwi_voltage = dwi_v;
+    mock_reg_ret = 0;
+    dwi_busy_after_send = 0;
+    hw_late_complete = false;
+    hw_rail_code = 0x90;
+    hw_clock_rail_mismatch = 0;
+    panic_nb_reg = NULL;
+    restart_nb_reg = NULL;
+    assert(apple_s5l8940x_cpufreq_probe(pdev) == 0);
+}
+
+static void run_notifier_cases(void)
+{
+    struct platform_device pdev = { 0 };
+    struct cpufreq_policy pol = { 0 };
+    u8 low_code, high_code;
+
+    /* Case 12: panic at the low OPP raises VDD_CPU to the max-OPP code (+ slew delay),
+     * without touching the clock or Buck 0 ownership */
+    notifier_probe(&pdev, true);
+    low_code = g_cpufreq->opps[0].pmu_code;
+    high_code = g_cpufreq->opps[g_cpufreq->max_idx].pmu_code;
+    assert(apple_s5l8940x_target_index(&pol, 0) == 0);
+    assert(hw_rail_code == low_code && mmio_pmgr == 0x80000002);
+    assert(panic_nb_reg != NULL && restart_nb_reg != NULL);
+    dwi_send_count = 0;
+    udelay_count = 0;
+    assert(panic_nb_reg->notifier_call(panic_nb_reg, 0, NULL) == NOTIFY_DONE);
+    assert(dwi_send_count == 1 && udelay_count == 1);
+    assert(hw_rail_code == high_code && g_cpufreq->cur_code == high_code);
+    assert(mmio_pmgr == 0x80000002);
+    assert((mock_regmap.regs[D1946_DWI_BUCK_CTRL] & D1946_DWI_BUCK0_EN) == D1946_DWI_BUCK0_EN);
+
+    /* Case 13: the restart handler (panic -> emergency_restart) does the same, idempotently */
+    assert(apple_s5l8940x_target_index(&pol, 0) == 0);
+    assert(hw_rail_code == low_code);
+    dwi_send_count = 0;
+    assert(restart_nb_reg->notifier_call(restart_nb_reg, 0, NULL) == NOTIFY_DONE);
+    assert(dwi_send_count == 1 && hw_rail_code == high_code);
+    assert(restart_nb_reg->notifier_call(restart_nb_reg, 0, NULL) == NOTIFY_DONE);
+    assert(dwi_send_count == 2 && hw_rail_code == high_code);
+
+    /* Case 14: DWI wedged at panic time: bounded, no send, no slew delay, still NOTIFY_DONE */
+    assert(apple_s5l8940x_target_index(&pol, 0) == 0);
+    mmio_dwi[DWI_CTL / 4] = DWI_CTL_BUSY;
+    dwi_send_count = 0;
+    udelay_count = 0;
+    assert(panic_nb_reg->notifier_call(panic_nb_reg, 0, NULL) == NOTIFY_DONE);
+    assert(dwi_send_count == 0 && udelay_count == 0);
+    assert(hw_rail_code == low_code);
+    mmio_dwi[DWI_CTL / 4] = 0;
+
+    /* remove() unregisters both; a late call with no driver bound is a no-op */
+    apple_s5l8940x_cpufreq_remove(&pdev);
+    assert(panic_nb_reg == NULL && restart_nb_reg == NULL && g_cpufreq == NULL);
+    dwi_send_count = 0;
+    assert(apple_s5l8940x_cpufreq_emergency_voltage(NULL, 0, NULL) == NOTIFY_DONE);
+    assert(dwi_send_count == 0);
+    free(pdev.drvdata);
+
+    /* Case 15: dwi_voltage=N keeps DWI in standby at max: notifiers registered, rail stays max */
+    notifier_probe(&pdev, false);
+    high_code = g_cpufreq->opps[g_cpufreq->max_idx].pmu_code;
+    assert(g_cpufreq->dwi_ready);
+    assert(apple_s5l8940x_target_index(&pol, 0) == 0);
+    assert(hw_rail_code == high_code);
+    assert(panic_nb_reg->notifier_call(panic_nb_reg, 0, NULL) == NOTIFY_DONE);
+    assert(hw_rail_code == high_code);
+    apple_s5l8940x_cpufreq_remove(&pdev);
+    assert(panic_nb_reg == NULL && restart_nb_reg == NULL);
+    free(pdev.drvdata);
+
+    /* Case 16: clean .shutdown hands Buck 0 back; the still-registered notifiers are no-ops */
+    notifier_probe(&pdev, true);
+    assert(apple_s5l8940x_target_index(&pol, 0) == 0);
+    apple_s5l8940x_cpufreq_shutdown(&pdev);
+    assert(!g_cpufreq->dwi_ready);
+    assert(mock_regmap.regs[D1946_DWI_BUCK_CTRL] == 0x04);
+    dwi_send_count = 0;
+    assert(panic_nb_reg->notifier_call(panic_nb_reg, 0, NULL) == NOTIFY_DONE);
+    assert(restart_nb_reg->notifier_call(restart_nb_reg, 0, NULL) == NOTIFY_DONE);
+    assert(dwi_send_count == 0);
+    panic_nb_reg = NULL;
+    restart_nb_reg = NULL;
     g_cpufreq = NULL;
     free(pdev.drvdata);
 }
@@ -422,7 +589,8 @@ int main(void)
     run_case(0x04, true,  0,      false); /* probe ok + remove -> bit=0 restored */
     run_case(0x05, true,  0,      false); /* probe ok + remove -> bit=1 restored */
     run_timeout_cases();
-    puts("apple-s5l8940x-cpufreq DWI cleanup and timeout safety (11 cases) passed");
+    run_notifier_cases();
+    puts("apple-s5l8940x-cpufreq DWI cleanup, timeout safety and panic/restart notifiers (16 cases) passed");
     return 0;
 }
 """
