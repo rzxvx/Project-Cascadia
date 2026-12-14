@@ -21,6 +21,7 @@
 #include <linux/of.h>
 #include <linux/panic_notifier.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/reboot.h>
 #include <linux/regmap.h>
 
@@ -56,6 +57,25 @@
 #define DWI_REFCLK_MHZ			24U
 #define CPU_SLEW_DELAY_US		200U
 #define POLL_TIMEOUT_US			2000U
+
+/*
+ * Base voltages of the fused CPU bins; each fuse step adds 25 mV.  The
+ * S5L8940X bases are those of the K93 12H321 iBEC's CPU voltage decode;
+ * iBoot's Buck 0 setting at handover (0x29) matches each chip's bases.
+ */
+struct apple_cpu_fuse_bases {
+	unsigned int low_mv;
+	unsigned int mid_mv;
+	unsigned int high_mv;
+};
+
+static const struct apple_cpu_fuse_bases s5l8940x_fuse_bases = {
+	.low_mv = 875, .mid_mv = 975, .high_mv = 1075,
+};
+
+static const struct apple_cpu_fuse_bases s5l8942x_fuse_bases = {
+	.low_mv = 800, .mid_mv = 875, .high_mv = 975,
+};
 
 struct apple_cpu_opp {
 	unsigned int freq_khz;
@@ -283,6 +303,7 @@ static struct cpufreq_driver apple_s5l8940x_cpufreq_driver = {
 };
 
 static bool apple_decode_cpu_fuses(struct apple_s5l8940x_cpufreq *priv,
+				   const struct apple_cpu_fuse_bases *bases,
 				   unsigned int *mv_low,
 				   unsigned int *mv_mid,
 				   unsigned int *mv_high)
@@ -299,9 +320,9 @@ static bool apple_decode_cpu_fuses(struct apple_s5l8940x_cpufreq *priv,
 		return false;
 	}
 
-	*mv_low  = 800U + ((f1 >> 2) & 7U) * 25U;
-	*mv_mid  = 875U + (mid & 7U) * 25U;
-	*mv_high = 975U + (hi & 7U) * 25U;
+	*mv_low  = bases->low_mv + ((f1 >> 2) & 7U) * 25U;
+	*mv_mid  = bases->mid_mv + (mid & 7U) * 25U;
+	*mv_high = bases->high_mv + (hi & 7U) * 25U;
 
 	if (*mv_low < 800U || *mv_low > *mv_high || *mv_high > 1250U) {
 		dev_warn(priv->dev,
@@ -469,7 +490,8 @@ static int apple_s5l8940x_cpufreq_probe(struct platform_device *pdev)
 	priv->max_idx = n_cfgs - 1;
 
 	if (priv->fuse)
-		fuses_valid = apple_decode_cpu_fuses(priv, &mv_low, &mv_mid, &mv_high);
+		fuses_valid = apple_decode_cpu_fuses(priv, device_get_match_data(dev),
+						     &mv_low, &mv_mid, &mv_high);
 
 	for (i = 0; i < priv->num_opps; i++) {
 		unsigned int mv = 0;
@@ -641,8 +663,8 @@ static void apple_s5l8940x_cpufreq_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id apple_s5l8940x_cpufreq_of_match[] = {
-	{ .compatible = "apple,s5l8942x-cpufreq" },
-	{ .compatible = "apple,s5l8940x-cpufreq" },
+	{ .compatible = "apple,s5l8942x-cpufreq", .data = &s5l8942x_fuse_bases },
+	{ .compatible = "apple,s5l8940x-cpufreq", .data = &s5l8940x_fuse_bases },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, apple_s5l8940x_cpufreq_of_match);

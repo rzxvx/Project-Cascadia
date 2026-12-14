@@ -109,13 +109,17 @@ extern int unregister_restart_handler(struct notifier_block *nb);
 """,
     "linux/of.h": """
 struct device_node { int dummy; };
-struct of_device_id { const char *compatible; };
+struct of_device_id { const char *compatible; const void *data; };
 extern int of_property_count_u32_elems(const struct device_node *np, const char *prop);
 extern int of_property_read_u32_array(const struct device_node *np, const char *prop, u32 *out, size_t sz);
 extern int of_property_read_u32(const struct device_node *np, const char *prop, u32 *out);
 extern struct device_node *of_parse_phandle(const struct device_node *np, const char *prop, int idx);
 extern void of_node_put(struct device_node *np);
 extern struct i2c_client *of_find_i2c_device_by_node(struct device_node *np);
+""",
+    "linux/property.h": """
+struct device;
+extern const void *device_get_match_data(const struct device *dev);
 """,
     "linux/platform_device.h": """
 #define IORESOURCE_MEM 0x200
@@ -258,6 +262,11 @@ int of_property_read_u32_array(const struct device_node *np, const char *prop, u
 int of_property_read_u32(const struct device_node *np, const char *prop, u32 *out) { return -EINVAL; }
 struct device_node *of_parse_phandle(const struct device_node *np, const char *prop, int idx) { return &mock_pmu_np; }
 void of_node_put(struct device_node *np) {}
+static const void *mock_match_data;
+const void *device_get_match_data(const struct device *dev)
+{
+    return mock_match_data ? mock_match_data : &s5l8942x_fuse_bases;
+}
 struct i2c_client *of_find_i2c_device_by_node(struct device_node *np)
 {
     mock_client.dev.refs = 1;
@@ -579,6 +588,19 @@ static void run_notifier_cases(void)
     free(pdev.drvdata);
 }
 
+/* Fuse fields low = 2, mid = 0, high = 4, as read on an S5L8940X (K93). */
+static void run_fuse_bases_case(const struct apple_cpu_fuse_bases *bases,
+                                unsigned int low, unsigned int mid, unsigned int high)
+{
+    struct apple_s5l8940x_cpufreq priv = { 0 };
+    u32 fuse[2] = { 0x40000000, 0x00000008 };
+    unsigned int mv_low, mv_mid, mv_high;
+
+    priv.fuse = (void *)fuse;
+    assert(apple_decode_cpu_fuses(&priv, bases, &mv_low, &mv_mid, &mv_high));
+    assert(mv_low == low && mv_mid == mid && mv_high == high);
+}
+
 int main(void)
 {
     run_case(0x04, true,  -EBUSY, false); /* bit=0, reg fails, dwi_voltage=Y */
@@ -590,7 +612,9 @@ int main(void)
     run_case(0x05, true,  0,      false); /* probe ok + remove -> bit=1 restored */
     run_timeout_cases();
     run_notifier_cases();
-    puts("apple-s5l8940x-cpufreq DWI cleanup, timeout safety and panic/restart notifiers (16 cases) passed");
+    run_fuse_bases_case(&s5l8940x_fuse_bases, 925, 975, 1175);
+    run_fuse_bases_case(&s5l8942x_fuse_bases, 850, 875, 1075);
+    puts("apple-s5l8940x-cpufreq DWI cleanup, timeout safety, panic/restart notifiers and fuse bases (18 cases) passed");
     return 0;
 }
 """
