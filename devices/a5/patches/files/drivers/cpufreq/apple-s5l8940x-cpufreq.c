@@ -489,9 +489,15 @@ static int apple_s5l8940x_cpufreq_probe(struct platform_device *pdev)
 	priv->num_opps = n_cfgs;
 	priv->max_idx = n_cfgs - 1;
 
-	if (priv->fuse)
-		fuses_valid = apple_decode_cpu_fuses(priv, device_get_match_data(dev),
-						     &mv_low, &mv_mid, &mv_high);
+	if (priv->fuse) {
+		const struct apple_cpu_fuse_bases *bases = device_get_match_data(dev);
+
+		if (bases)
+			fuses_valid = apple_decode_cpu_fuses(priv, bases, &mv_low,
+							     &mv_mid, &mv_high);
+		else
+			dev_warn(dev, "no fuse voltage bases for this SoC; DWI voltage scaling disabled\n");
+	}
 
 	for (i = 0; i < priv->num_opps; i++) {
 		unsigned int mv = 0;

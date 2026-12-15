@@ -7,6 +7,8 @@ verifies that cpufreq_register_driver() failure and driver remove() restore
 the original D1946_DWI_BUCK0_EN bit (both 0 and 1, preserving other bits)
 before releasing the PMU device reference, and that the panic/restart
 notifiers raise VDD_CPU to the max-OPP code only while DWI owns Buck 0.
+Also checks the per-SoC fuse base voltages, and that a compatible without
+them probes frequency-only instead of dereferencing NULL match data.
 """
 from pathlib import Path
 import subprocess
@@ -262,10 +264,17 @@ int of_property_read_u32_array(const struct device_node *np, const char *prop, u
 int of_property_read_u32(const struct device_node *np, const char *prop, u32 *out) { return -EINVAL; }
 struct device_node *of_parse_phandle(const struct device_node *np, const char *prop, int idx) { return &mock_pmu_np; }
 void of_node_put(struct device_node *np) {}
-static const void *mock_match_data;
+/* Look the node's compatible up in the driver's own match table, as
+ * of_device_get_match_data() does; NULL if it isn't listed (driver_override). */
+static const char *mock_compatible = "apple,s5l8942x-cpufreq";
 const void *device_get_match_data(const struct device *dev)
 {
-    return mock_match_data ? mock_match_data : &s5l8942x_fuse_bases;
+    const struct of_device_id *id;
+
+    for (id = apple_s5l8940x_cpufreq_of_match; id->compatible; id++)
+        if (strcmp(id->compatible, mock_compatible) == 0)
+            return id->data;
+    return NULL;
 }
 struct i2c_client *of_find_i2c_device_by_node(struct device_node *np)
 {
@@ -601,6 +610,52 @@ static void run_fuse_bases_case(const struct apple_cpu_fuse_bases *bases,
     assert(mv_low == low && mv_mid == mid && mv_high == high);
 }
 
+static void run_match_data_cases(void)
+{
+    struct platform_device pdev = { 0 };
+    struct cpufreq_policy pol = { 0 };
+    const u32 saved_fuse[2] = { mmio_fuse[0], mmio_fuse[1] };
+
+    /* Case 19: probe takes the bases from the compatible's match data:
+     * apple,s5l8940x-cpufreq with the K93 fuses gives 925/1175 mV */
+    mmio_fuse[0] = 0x40000000;
+    mmio_fuse[1] = 0x00000008;
+    mock_compatible = "apple,s5l8940x-cpufreq";
+    notifier_probe(&pdev, true);
+    assert(g_cpufreq->dwi_ready);
+    assert(g_cpufreq->opps[0].mv == 925);
+    assert(g_cpufreq->opps[g_cpufreq->max_idx].mv == 1175);
+    assert(g_cpufreq->opps[0].pmu_code == d1946_mv_to_code(925));
+    apple_s5l8940x_cpufreq_remove(&pdev);
+    assert(g_cpufreq == NULL && mock_client.dev.refs == 0);
+    free(pdev.drvdata);
+
+    /* Case 20: no match data (a compatible outside the table, bound through
+     * driver_override, or a new table entry without .data) probes
+     * frequency-only: no fuse decode, no PMU reference, no DWI, Buck 0
+     * untouched, no notifiers */
+    mock_compatible = "apple,s5l8945x-cpufreq";
+    regmap_updates = 0;
+    dwi_send_count = 0;
+    notifier_probe(&pdev, true);
+    assert(!g_cpufreq->dwi_ready && g_cpufreq->pmu_client == NULL);
+    assert(g_cpufreq->opps[0].pmu_code == 0);
+    assert(g_cpufreq->opps[g_cpufreq->max_idx].pmu_code == 0);
+    assert(panic_nb_reg == NULL && restart_nb_reg == NULL);
+    assert(apple_s5l8940x_target_index(&pol, 0) == 0);
+    assert(mmio_pmgr == 0x80000002);
+    assert(dwi_send_count == 0 && regmap_updates == 0);
+    assert(mock_regmap.regs[D1946_DWI_BUCK_CTRL] == 0x04);
+    apple_s5l8940x_cpufreq_remove(&pdev);
+    assert(g_cpufreq == NULL && mock_client.dev.refs == 0);
+    assert(mmio_pmgr == 0x80000001);
+    free(pdev.drvdata);
+    mock_compatible = "apple,s5l8942x-cpufreq";
+
+    mmio_fuse[0] = saved_fuse[0];
+    mmio_fuse[1] = saved_fuse[1];
+}
+
 int main(void)
 {
     run_case(0x04, true,  -EBUSY, false); /* bit=0, reg fails, dwi_voltage=Y */
@@ -614,7 +669,8 @@ int main(void)
     run_notifier_cases();
     run_fuse_bases_case(&s5l8940x_fuse_bases, 925, 975, 1175);
     run_fuse_bases_case(&s5l8942x_fuse_bases, 850, 875, 1075);
-    puts("apple-s5l8940x-cpufreq DWI cleanup, timeout safety, panic/restart notifiers and fuse bases (18 cases) passed");
+    run_match_data_cases();
+    puts("apple-s5l8940x-cpufreq DWI cleanup, timeout safety, panic/restart notifiers and fuse bases (20 cases) passed");
     return 0;
 }
 """
