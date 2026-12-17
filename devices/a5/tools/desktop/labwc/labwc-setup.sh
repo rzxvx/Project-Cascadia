@@ -110,6 +110,7 @@ cat > /etc/xdg/labwc/menu.xml <<'END'
     <separator/>
     <item label="Reconfigure"><action name="Reconfigure"/></item>
     <item label="Log out"><action name="Exit"/></item>
+    <item label="Shut Down…"><action name="Execute" command="shutdown-menu"/></item>
   </menu>
 </openbox_menu>
 END
@@ -317,6 +318,19 @@ pkill -RTMIN -x wvkbd-mobintl && exit 0
 exec wvkbd-mobintl -H 300 -L 220 >/tmp/wvkbd.log 2>&1
 END
 chmod 755 /usr/local/bin/kbd-toggle
+
+# Keep Cancel first so accepting the default leaves the session running.
+cat > /usr/local/bin/shutdown-menu <<'END'
+#!/bin/sh
+choice=$(printf '%s\n' 'Cancel' 'Shut Down' |
+    fuzzel --dmenu --index --lines 2 --prompt 'Turn off iPad?  ') || exit 0
+[ "$choice" = 1 ] || exit 0
+poweroff || {
+    printf 'OK\n' | fuzzel --dmenu --lines 1 --prompt 'Could not shut down  ' >/dev/null
+    exit 1
+}
+END
+chmod 755 /usr/local/bin/shutdown-menu
 
 # Wi-Fi from the panel: the networks in range in a menu (fuzzel), the
 # password asked for when the network wants one; `wifi` does the joining
