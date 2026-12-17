@@ -14,7 +14,37 @@ nv_sha1() { if command -v sha1sum >/dev/null 2>&1; then sha1sum "$1"; else shasu
 nv_plan_sha() { [ -f "$NVS/plan.bin" ] && nv_sha1 "$NVS/plan.bin"; }
 nv_header_done() { [ -n "$(nv_plan_sha)" ] && [ "$(nv_st header_written)" = "$(nv_plan_sha)" ]; }
 nv_filled() { [ "$(nv_st flow)" = done-create ] && [ -n "$(nv_st filled)" ] && [ "$(nv_st filled)" = "$(nv_plan_sha)" ]; }
-lx_up() { ssh -o ConnectTimeout=4 -o BatchMode=yes root@10.55.0.2 true </dev/null >/dev/null 2>&1; }
+
+# Only the last failed probe needs a hint. Avoid printing raw SSH diagnostics
+# which may include local paths and text supplied by the peer.
+lx_probe() { ssh -o ConnectTimeout=4 -o BatchMode=yes root@10.55.0.2 true </dev/null; }
+lx_up() {
+    local msg
+    if [ "${1:-}" != explain ]; then
+        lx_probe >/dev/null 2>&1
+        return
+    fi
+    if msg=$(LC_ALL=C lx_probe 2>&1 >/dev/null); then
+        return 0
+    fi
+    case "$msg" in
+        *'REMOTE HOST IDENTIFICATION HAS CHANGED'*)
+            note "SSH reports a changed host key.  Stop and verify the attached iPad and the fingerprint from this build." ;;
+        *'Host key verification failed'*|*'host key is known for'*)
+            note "SSH could not verify the host key.  Compare the fingerprint with the host key printed at step 5 before trusting it." ;;
+        *'UNPROTECTED PRIVATE KEY FILE'*|*'signing failed'*)
+            note "SSH could not use the local key.  Check key permissions and the SSH agent on this computer." ;;
+        *'Permission denied ('*|*'Too many authentication failures'*)
+            note "SSH answered but login failed.  Check that your SSH client offers a key added to the image at step 5." ;;
+        *'Connection refused'*)
+            note "The USB address refused SSH.  Check that the iPad is on the Linux screen and its SSH service is running." ;;
+        *'No route to host'*|*'Network is unreachable'*|*'Connection timed out'*|*'Operation timed out'*)
+            note "SSH could not reach the iPad.  Check the cable and the USB network link." ;;
+        *)
+            note "The SSH session failed.  Check the Linux screen and this computer's SSH settings." ;;
+    esac
+    return 1
+}
 
 # NAND or NFS, asked once.  Only "NAND1" / "NFS1" are taken: the 1 says the
 # warning was read.
@@ -104,14 +134,19 @@ install_nand_size() {
 # Linux up over the cable, from iOS: FLASH_OUT=dir boots another bundle (the RAM
 # root one, nand-volume ram-image).
 nand_boot_linux() {   # [BUNDLE_DIR]
-    local i
     note "booting Linux over the cable (about a minute)"
     FLASH_OUT="${1:-}" isub flash --kdfu
+    nand_wait_ssh
+}
+
+nand_wait_ssh() {
+    local i
     for i in $(seq 1 40); do lx_up && return 0; sleep 3; done
     note "no ssh to 10.55.0.2 yet: setting up this computer's side of the cable link"
     isub link
-    for i in $(seq 1 20); do lx_up && return 0; sleep 3; done
-    fail "Linux did not answer on 10.55.0.2.  Is its screen up?  Run ./cascadia a5 install again once it is (it carries on)"
+    for i in $(seq 1 19); do lx_up && return 0; sleep 3; done
+    lx_up explain && return 0
+    fail "SSH to 10.55.0.2 is not ready.  Leave the iPad in Linux and rerun the same command after checking the message above."
 }
 
 # Linux -> iOS: with the cable in, a reboot comes back in iOS.
