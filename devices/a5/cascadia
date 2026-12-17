@@ -409,11 +409,10 @@ cmd_install() {
     fi
 
     if [ $from = prebuilt ]; then
-        istep 2 "the prebuilt kernel and desktop root" "~400 MB to download"
-        local want; want=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' "$m" | head -1)
-        if [ "$(python3 "$REPO/lib/prebuilt.py" current "$ROOT/build/prebuilt" 2>/dev/null)" = "$want" ]; then
-            iskip "build/prebuilt/$want"
-        else isub get; fi
+        istep 2 "the prebuilt kernel and desktop root" "~400 MB the first time"
+        # A matching version can still have a damaged desktop archive. Before
+        # formatting, let get verify the cache and fetch only missing or bad files.
+        isub get
         istep 3 "the Alpine system the iPad boots into"
         inone "it is in the prebuilt kernel"
     else
