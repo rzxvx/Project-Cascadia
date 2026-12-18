@@ -500,7 +500,10 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export XDG_RUNTIME_DIR=/tmp/xdg-$(id -u)
 mkdir -p -m 700 "$XDG_RUNTIME_DIR"
 # the system bus, for the programs that want it (as desktop does for XFCE)
-if ! timeout 3 dbus-send --system --type=method_call --print-reply --reply-timeout=2000 \
+# Older boot images lack the shared starter.
+if command -v cascadia-system-bus >/dev/null; then
+    cascadia-system-bus || echo "note: starting without the system bus" >&2
+elif ! timeout 3 dbus-send --system --type=method_call --print-reply --reply-timeout=2000 \
         --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames >/dev/null 2>&1; then
     if [ ! -e /run/dbus/dbus.pid ] && [ ! -e /run/dbus/system_bus_socket ]; then
         mkdir -p /run/dbus && dbus-uuidgen --ensure && dbus-daemon --system
