@@ -4,9 +4,11 @@ From a clean machine to a shell on the iPad, and on to its desktop.
 `./cascadia a5 install` has been walked end to end on macOS (Apple Silicon)
 and on Arch Linux (x86_64) -- from the prebuilt release and from source:
 the boot through kDFU, the NFS root, ssh, the desktop on the GPU, SuperTux.
-The NAND install's steps have each been run on one iPad from macOS (the
-volume, the app, the app's kernel update and roll back); a whole run of it
-from a clean machine, and any run of it from Linux, not yet.
+The 16 GB iOS 8.4.1 NAND install's steps have each been run on one iPad from
+macOS (the volume, the app, the app's kernel update and roll back). A 32 GB
+iOS 9.3.5 SanDisk iPad has completed a 4 GiB Data shrink, LwVM commit, Linux
+root fill, daily boot, return to iOS, and on-device helper boot. The new
+automated 32 GB installer path has not yet been run from a clean machine.
 `setup` is checked on Debian, Ubuntu, Arch and Fedora. If something here
 does not match what you see, that is a bug.
 
@@ -46,7 +48,8 @@ Wi-Fi (iPad2,1 / K93AP) is a board of the same tree with a path of its own
   A5, so this stays a one-command step. No extra hardware at all.
   Checked here on iOS 8.4.1 with EverPwnage; kDFU from 9.3.5 worked for a
   user (#29), while 9.3.6 jailbroken with Carbon stops after the iBEC upload
-  (#41). The NAND install needs iOS 8.4.1 exactly ([below](#linux-on-the-ipad-itself-nand)).
+  (#41). The NAND install's supported build also depends on its NAND package
+  ([below](#linux-on-the-ipad-itself-nand)).
 
 **A Lightning cable.** A DCSD cable is optional: it carries the UART, and the
 flash script captures it when it is there. The early boot log also goes to the
@@ -108,15 +111,15 @@ space, formats it ext4 and puts the desktop root on it. Then it installs the
 **Cascadia** app on iOS: hold its button and the iPad restarts into Linux,
 with no computer and no cable. Rebooting Linux brings iOS back.
 
-> **iOS 8.4.1 only.** The NAND install and the Cascadia app are checked on
-> iOS 8.4.1 (12H321) only. Other iOS versions have not been tried, and most
-> likely do not work anyway, so both refuse them. Fortunately an iPad on a
-> jailbroken iOS 9 can go back to 8.4.1 with
-> [Legacy iOS Kit](https://github.com/LukeZGD/Legacy-iOS-Kit) through kDFU:
-> no microcontroller needed (the restore wipes the iPad). What other
-> versions would take: [research/p105-nand-other-ios.md](research/p105-nand-other-ios.md).
+> **Check the exact profile.** The original NAND route covers 16 GB on iOS
+> 8.4.1 (12H321). The additional tested route is the 32 GB
+> `040471P_SNDSK_19` package on iOS 9.3.5 (13G36). The installer reads the
+> LwVM header before choosing an image and checks the 32 GB package with a
+> read-only Linux mount before resizing Data. Other build/media combinations,
+> including 64 GB, stop before a resize. See
+> [the 32 GB test and install details](research/p105-nand-ios9-32gb.md).
 
-What it needs: the jailbroken iOS 8.4.1 with OpenSSH (as for `--kdfu`), a
+What it needs: a supported jailbroken iOS build with OpenSSH (as for `--kdfu`), a
 Mac or a Linux computer (Debian / Ubuntu, Arch or Fedora), and about half an
 hour with a few reboots. From a release (the usual way) everything comes
 ready-made: the kernel, the desktop root, the app and the volume tools; only
@@ -128,6 +131,15 @@ from the release. iOS and its data stay, but the
 partition table and iOS's flash translation layer are rewritten: back the
 iPad up first. Every step that writes to the iPad says what it does and asks
 first; stopped anywhere, `./cascadia a5 install` carries on.
+
+On the 32 GB iOS 9.3.5 profile, `install` builds the NAND kernel from this
+checkout and prepares separate header, fill, and daily boot images. It copies
+the exact 13G36 validator kernelcache from the installed iOS. On macOS it can
+build the app for 13G36; on Linux it ports a hash-pinned release app and signs
+the two modified executables with the iPad's `ldid`. If that release changed,
+the step stops before resizing Data; pass an independently built 13G36 package
+as `DECK=/path/to/cascadia.deb`. `uninstall` on 13G36 remains gated because
+the grow-back round trip has not been tested on that device.
 
 ```bash
 ./cascadia a5 uninstall        # the volume's space back to iOS, the app off

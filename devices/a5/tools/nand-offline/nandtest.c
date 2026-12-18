@@ -63,14 +63,14 @@ struct dump_seg {
 #define MAX_SEGS 16
 
 struct device {
-	struct dump_seg seg[2][2][MAX_SEGS];	/* MLC-row files */
-	unsigned int nseg[2][2];
-	struct dump_seg slc[2][2][MAX_SEGS];	/* SLC-row files (dir/slc), if any */
-	unsigned int nslc[2][2];
-	struct block_overlay *ov[SFTL_BANKS][SFTL_MAX_BLOCKS];
+	struct dump_seg seg[2][4][MAX_SEGS];	/* MLC-row files */
+	unsigned int nseg[2][4];
+	struct dump_seg slc[2][4][MAX_SEGS];	/* SLC-row files (dir/slc), if any */
+	unsigned int nslc[2][4];
+	struct block_overlay *ov[SFTL_MAX_BANKS][SFTL_MAX_BLOCKS];
 	unsigned long reads, progs, erases, pages_gapped;
 	bool writes_enabled;
-	const u16 *usage[SFTL_BANKS];	/* for the write gate */
+	const u16 *usage[SFTL_MAX_BANKS];	/* for the write gate */
 
 	/* Fault injection (--faults): -1 = off. */
 	long fail_prog_nth;		/* the Nth page program from now fails */
@@ -98,6 +98,8 @@ static const struct dump_seg *seg_find(const struct dump_seg *segs, unsigned int
 /* SLC page k as it appears in an MLC-row dump. */
 static unsigned int slc_to_mlc(unsigned int k)
 {
+	if (SFTL_BANKS == 8)
+		return k ? 2 * k - 1 : 0;
 	return k < 4 ? k : (k % 2 == 0 ? 2 * k - 2 : 2 * k - 3);
 }
 
@@ -293,8 +295,8 @@ static const struct sftl_ops dev_ops = {
 };
 
 /* Every bus{B}-cau{C}.b{FIRST}.bin (+ .st) in dir; pages per block from the size. */
-static int dev_scan(const char *dir, struct dump_seg segs[2][2][MAX_SEGS],
-		    unsigned int nseg[2][2], unsigned int pages)
+static int dev_scan(const char *dir, struct dump_seg segs[2][4][MAX_SEGS],
+		    unsigned int nseg[2][4], unsigned int pages)
 {
 	DIR *dd = opendir(dir);
 	struct dirent *e;
@@ -309,7 +311,7 @@ static int dev_scan(const char *dir, struct dump_seg segs[2][2][MAX_SEGS],
 		off_t len;
 
 		if (sscanf(e->d_name, "bus%u-cau%u.b%u.bi%1s", &b, &c, &first, tail) != 4 ||
-		    strcmp(tail, "n") || b > 1 || c > 1 || nseg[b][c] == MAX_SEGS ||
+		    strcmp(tail, "n") || b > 1 || c > 3 || nseg[b][c] == MAX_SEGS ||
 		    strlen(e->d_name) < 4 || strcmp(e->d_name + strlen(e->d_name) - 4, ".bin"))
 			continue;
 		sg = &segs[b][c][nseg[b][c]++];
@@ -347,7 +349,7 @@ static int dev_open(struct device *d, const char *dir)
 	snprintf(path, sizeof(path), "%s/slc", dir);
 	dev_scan(path, d->slc, d->nslc, SFTL_SLC_PAGES);	/* optional */
 	for (b = 0; b < 2; b++)
-		for (c = 0; c < 2; c++) {
+		for (c = 0; c < (int)(SFTL_BANKS / 2); c++) {
 			unsigned int i, have = 0;
 
 			for (i = 0; i < d->nseg[b][c]; i++)
@@ -449,9 +451,9 @@ static void golden_context(struct sftl *fs)
 	}
 	for (i = 0; i < pages; i++) {
 		u8 st;
-		u32 bank = fs->shape[sb].bank[i % 4];
+		u32 bank = fs->shape[sb].bank[i % fs->shape[sb].width];
 
-		assert(!fs->ops->read_page(fs->hw, bank, sb, i / 4, false,
+		assert(!fs->ops->read_page(fs->hw, bank, sb, i / fs->shape[sb].width, false,
 					   media + i * SFTL_PAGE_SIZE, meta, &st));
 		if (st != SFTL_ST_OK)
 			printf("  page %u status %02x\n", i, st);
@@ -505,8 +507,9 @@ static void golden_btoc_and_stats(struct sftl *fs, int *closed_out)
 	int btoc_ok = 0, btoc_bad = 0, useq_bad = 0, short_sb = 0, valid_bad = 0;
 	int user_diff_sbs = 0, user_diff_ents = 0, nb_choice_diff = 0, multi_pad = 0;
 	long deletes = 0, pads = 0;
-	static u8 img[2 * SFTL_PAGE_SIZE], rebuilt[2 * SFTL_PAGE_SIZE];
-	static struct sftl_btoc_entry ent[2048];
+	static u8 img[SFTL_BTOC_MAX_LBAS * SFTL_LBA_SIZE];
+	static u8 rebuilt[SFTL_BTOC_MAX_LBAS * SFTL_LBA_SIZE];
+	static struct sftl_btoc_entry ent[SFTL_BTOC_MAX_ENTRIES];
 	u8 data[SFTL_PAGE_SIZE], meta[SFTL_META_PAGE];
 
 	for (sb = 0; sb < SFTL_NUM_SB; sb++) {
@@ -521,7 +524,12 @@ static void golden_btoc_and_stats(struct sftl *fs, int *closed_out)
 		else if (last[1] == 16) flag16++;
 		else if (last[1] == 9) flag9++;
 		else flag_other++;
-		assert(!sftl_read_btoc(fs, sb, &nb, img));
+		if (sftl_read_btoc(fs, sb, &nb, img)) {
+			printf("  BTOC read failed: sb %u, capacity %u, last flag %u, nb %u\n",
+			       sb, cap, last[1], sftl_get16(last + 12));
+			CHECK(0, "closed sb %u BTOC readable", sb);
+			continue;
+		}
 
 		{
 			u64 first = sftl_get48(last + 2);
@@ -785,7 +793,7 @@ static void vfl_count_tests(struct device *d)
 	int ret;
 
 	printf("== superblock count from the VFL header\n");
-	assert(!sftl_geo_select(1064, 256, 128));
+	assert(!sftl_geo_select(1064, 256, 128, 2));
 	CHECK(SFTL_TREE_LBAS == 16 && SFTL_TREE_PAD == 32 && sftl_ctx_tree_lbas(7) == 32 &&
 	      sftl_ctx_tree_lbas(33) == 48,
 	      "040472P_HYNIX_B_: the reader takes a 16-LBA tree, the writer pads to 32");
@@ -797,10 +805,10 @@ static void vfl_count_tests(struct device *d)
 	CHECK(sftl_geo_set_num_sb(1063) == -EINVAL && SFTL_NUM_SB == 500,
 	      "1063 SBs refused (the VFL blocks are 1062, 1063), count kept");
 	CHECK(sftl_geo_set_num_sb(0) == -EINVAL, "0 SBs refused");
-	assert(!sftl_geo_select(2088, 128, 64));
+	assert(!sftl_geo_select(2088, 128, 64, 2));
 	CHECK(SFTL_CTX_TREE_VBA == 32 && !sftl_geo_set_num_sb(2070) && SFTL_CTX_TREE_VBA == 32,
 	      "030800P: fixed context of 32 LBAs for 2079 and 2070 SBs");
-	assert(!sftl_geo_select(1056, 256, 128));
+	assert(!sftl_geo_select(1056, 256, 128, 2));
 	CHECK(SFTL_NUM_SB == 1047 && SFTL_CTX_TREE_VBA == 24 && SFTL_TREE_LBAS == 16 &&
 	      SFTL_CTX_LBAS == 40 && sftl_geo.vfl_a == 1054 && sftl_geo.vfl_b == 1055,
 	      "040471P: 1047 SBs, context of 24 + 16 LBAs, VFL blocks 1054/1055 (as on #58's media)");
@@ -1431,21 +1439,21 @@ int main(int argc, char **argv)
 	bool do_write = false;
 
 	if (argc < 2) {
-		fprintf(stderr, "usage: %s <dump-dir> [--write | --rung3 | --rung4 | --rung5 | --rung6 | --rung7]\n", argv[0]);
+		fprintf(stderr, "usage: %s <dump-dir> [--write | --faults | --lwvm FROM TO | --probe32 | --verify-32g LBA0 BACKUP [SAMPLES]]\n", argv[0]);
 		return 2;
 	}
 	if (argc > 2 && !strcmp(argv[2], "--write"))
 		do_write = true;
 	{
-		unsigned int gb = 1064, gm = 256, gs = 128;
-		const char *g = getenv("NANDTEST_GEO");	/* blocks,mlc,slc */
+		unsigned int gb = 1064, gm = 256, gs = 128, gc = 2;
+		const char *g = getenv("NANDTEST_GEO");	/* blocks,mlc,slc,caus */
 
-		if (g && sscanf(g, "%u,%u,%u", &gb, &gm, &gs) != 3) {
-			fprintf(stderr, "NANDTEST_GEO=blocks,mlc_pages,slc_pages\n");
+		if (g && sscanf(g, "%u,%u,%u,%u", &gb, &gm, &gs, &gc) < 3) {
+			fprintf(stderr, "NANDTEST_GEO=blocks,mlc_pages,slc_pages[,caus]\n");
 			return 2;
 		}
-		if (sftl_geo_select(gb, gm, gs)) {
-			fprintf(stderr, "no FTL profile for %u x %u (SLC %u)\n", gb, gm, gs);
+		if (sftl_geo_select(gb, gm, gs, gc)) {
+			fprintf(stderr, "no FTL profile for %u x %u (SLC %u, CAUs %u)\n", gb, gm, gs, gc);
 			return 2;
 		}
 		reference = gb == 1064;
@@ -1456,6 +1464,159 @@ int main(int argc, char **argv)
 	d = malloc(sizeof(*d));
 	if (dev_open(d, argv[1]))
 		return 1;
+	if (argc == 3 && !strcmp(argv[2], "--probe32")) {
+		u32 counts[33] = { 0 }, bad = 0, max = 0, sb;
+
+		fs = calloc(1, sizeof(*fs));
+		assert(fs && !sftl_init(fs, &dev_ops, d));
+		ret = sftl_load_vfl(fs);
+		CHECK(!ret, "VFL load (%d)", ret);
+		if (ret)
+			goto done;
+		ret = sftl_scan(fs);
+		CHECK(!ret, "superblock scan (%d)", ret);
+		if (ret)
+			goto done;
+		ret = sftl_load_context(fs);
+		CHECK(!ret, "context load (%d)", ret);
+		if (ret)
+			goto done;
+		for (u32 bank = 0; bank < SFTL_BANKS; bank++) {
+			u32 reserved = 0;
+
+			printf("  VFL reserved bank %u:", bank);
+			for (sb = 0; sb < SFTL_BLOCKS; sb++)
+				if (fs->usage[bank][sb] == 0xbff0) {
+					printf(" %u", sb);
+					reserved++;
+				}
+			printf(" (%u)\n", reserved);
+		}
+		printf("  context mapping LBA 135191 -> %#x\n",
+		       sftl_map_get(&fs->map, 135191));
+		for (u32 ci = 0; ci < fs->n_ctx; ci++) {
+			u32 csb = fs->ctx_list[ci], o;
+			u64 weave = fs->probe[csb].first_weave;
+			u8 data[SFTL_PAGE_SIZE], meta[SFTL_META_PAGE], st;
+
+			for (o = 0; o < SFTL_CTX_TREE_VBA + SFTL_TREE_MAX_LBAS; o += 4) {
+				u32 bank, page, slot;
+
+				if (!sftl_locate(fs, sftl_vba(csb, o), &bank, &page, &slot) ||
+				    dev_read(d, bank, csb, page, false, data, meta, &st) ||
+				    st != SFTL_ST_OK || meta[0] != SFTL_MT_CONTEXT ||
+				    sftl_get48(meta + 2) != weave + o)
+					break;
+			}
+			printf("  context sb %u: %u contiguous LBAs, first weave %llu\n",
+			       csb, o, (unsigned long long)weave);
+		}
+		for (sb = 0; sb < SFTL_NUM_SB; sb++) {
+			u8 last[SFTL_META_LBA];
+			u32 nb;
+
+			if (!sftl_sb_closed(fs, sb, last))
+				continue;
+			nb = sftl_get16(last + 12);
+			if (nb > max)
+				max = nb;
+			if (nb <= 32)
+				counts[nb]++;
+			else
+				bad++;
+		}
+		for (sb = 0; sb <= 32; sb++)
+			if (counts[sb])
+				printf("  BTOC %u LBAs: %u closed SBs\n", sb, counts[sb]);
+		printf("  BTOC maximum %u LBAs, oversized %u\n", max, bad);
+		goto done;
+	}
+	if ((argc == 5 || argc == 6) && !strcmp(argv[2], "--verify-32g")) {
+		static const u32 lbas[2] = { 0, 8191 };
+		const char *files[2] = { argv[3], argv[4] };
+		u8 actual[SFTL_LBA_SIZE], expected[SFTL_LBA_SIZE];
+		u32 n;
+
+		fs = calloc(1, sizeof(*fs));
+		assert(fs);
+		ret = sftl_init(fs, &dev_ops, d);
+		CHECK(!ret, "FTL init (%d)", ret);
+		if (ret)
+			goto done;
+		ret = sftl_mount(fs);
+		CHECK(!ret, "FTL mount (%d)", ret);
+		if (ret)
+			goto done;
+		CHECK(fs->reported_lbas == 7812500 && fs->total_lbas == 7812516,
+		      "32 GB size: reported %u, map %u", fs->reported_lbas, fs->total_lbas);
+		printf("  context sb %u, weave %llu, tree %u runs in %u LBAs, replay %u\n",
+		       fs->ctx_sb, (unsigned long long)fs->ctx_weave, fs->tree_runs,
+		       fs->tree_used, fs->replay_applied);
+		printf("  mapped after replay: %u LBAs\n",
+		       sftl_map_count_mapped(&fs->map, fs->total_lbas));
+		{
+			u32 lba, invalid = 0, first = 0, value = 0;
+
+			for (lba = 0; lba < fs->total_lbas; lba++) {
+				u32 vba = sftl_map_get(&fs->map, lba);
+
+				if (vba != SFTL_UNMAPPED && vba >= SFTL_NUM_SB * SFTL_LBAS_PER_SB) {
+					if (!invalid) {
+						first = lba;
+						value = vba;
+					}
+					invalid++;
+				}
+			}
+			CHECK(!invalid, "map has %u out-of-range VBAs; first LBA %u -> %#x",
+			      invalid, first, value);
+		}
+		for (n = 0; n < 2; n++) {
+			FILE *f = fopen(files[n], "rb");
+
+			assert(f && fread(expected, 1, sizeof(expected), f) == sizeof(expected));
+			fclose(f);
+			ret = sftl_read_lba(fs, lbas[n], actual, NULL);
+			CHECK(!ret && !memcmp(actual, expected, sizeof(actual)),
+			      "LBA %u matches direct iOS read (%d)", lbas[n], ret);
+		}
+		if (argc == 6) {
+			FILE *f = fopen(argv[5], "rb");
+			u8 lba_bytes[4];
+			u32 matched = 0, different = 0, stale = 0;
+
+			assert(f);
+			while (fread(lba_bytes, 1, sizeof(lba_bytes), f) == sizeof(lba_bytes)) {
+				u32 lba = sftl_get32(lba_bytes);
+
+				assert(fread(expected, 1, sizeof(expected), f) == sizeof(expected));
+				if (sftl_map_get(&fs->map, lba) == SFTL_UNMAPPED) {
+					stale++;
+					continue;
+				}
+				ret = sftl_read_lba(fs, lba, actual, NULL);
+				if (ret || memcmp(actual, expected, sizeof(actual))) {
+					if (different++ < 8) {
+						u32 vba = sftl_map_get(&fs->map, lba);
+						u32 bank = 0, page = 0, slot = 0;
+						u8 data[SFTL_PAGE_SIZE], meta[SFTL_META_PAGE], st = 0;
+						int located = sftl_locate(fs, vba, &bank, &page, &slot);
+						int rawret = located ? dev_read(d, bank, sftl_sb_of(vba), page,
+									   false, data, meta, &st) : -EINVAL;
+						printf("  sample LBA %u differs (read %d, vba %#x, bank %u sb %u page %u slot %u, raw %d status %#x media-lba %u)\n",
+						       lba, ret, vba, bank, sftl_sb_of(vba), page, slot,
+						       rawret, st, rawret ? 0 : sftl_get32(meta + slot * 16 + 8));
+					}
+				} else {
+					matched++;
+				}
+			}
+			fclose(f);
+			CHECK(!different, "%u live raw-scan samples match, %u differ, %u stale",
+			      matched, different, stale);
+		}
+		goto done;
+	}
 	if (argc > 2 && !strcmp(argv[2], "--faults")) {
 		fault_tests(argv[1]);
 		goto done;
@@ -1501,7 +1662,7 @@ int main(int argc, char **argv)
 			assert(!sftl_init(w, &dev_ops, d) && !sftl_mount(w));
 			/* the device keeps its own copy: w is freed before recover_run erases */
 			for (i = 0; i < SFTL_BANKS; i++) {
-				static u16 own[SFTL_BANKS][4096];
+				static u16 own[SFTL_MAX_BANKS][4096];
 
 				memcpy(own[i], w->usage[i], SFTL_BLOCKS * sizeof(u16));
 				d->usage[i] = own[i];
@@ -1568,7 +1729,9 @@ int main(int argc, char **argv)
 		/* LwVM header write on the overlay: --lwvm FROM TO (4096-byte files), twice. */
 		static u8 from[SFTL_LBA_SIZE], to[SFTL_LBA_SIZE];
 		struct sftl *vfl = calloc(1, sizeof(*vfl));
+		struct sftl_lwvm layout;
 		struct lwvmw_args aw = { .ops = &dev_ops, .hw = d, .from = from, .to = to };
+		u32 backup_lba;
 		FILE *f;
 
 		f = fopen(argv[3], "rb");
@@ -1577,6 +1740,8 @@ int main(int argc, char **argv)
 		f = fopen(argv[4], "rb");
 		assert(f && fread(to, 1, sizeof(to), f) == sizeof(to));
 		fclose(f);
+		assert(!sftl_lwvm_parse(from, NULL, &layout));
+		backup_lba = layout.chunk_lbas - 1;
 		assert(!sftl_init(vfl, &dev_ops, d) && !sftl_load_vfl(vfl));
 		for (i = 0; i < SFTL_BANKS; i++)
 			d->usage[i] = vfl->usage[i];
@@ -1601,7 +1766,7 @@ int main(int argc, char **argv)
 			aw.to = to;
 
 			assert(!sftl_init(h, &dev_ops, d) && !sftl_mount(h) && !sftl_writer_start(h, 1));
-			assert(!sftl_write(h, 4095, 1, to));
+			assert(!sftl_write(h, backup_lba, 1, to));
 			h->wr->dirty = true;
 			assert(!sftl_checkpoint(h));
 			sftl_writer_stop(h);
@@ -1620,7 +1785,8 @@ int main(int argc, char **argv)
 		/* Reclaim + commit on the overlay, then the rung-6 check of the result. */
 		struct sftl *vfl = calloc(1, sizeof(*vfl));
 		struct rung7_args a7 = { .ops = &dev_ops, .hw = d };
-		struct rung6_args a6 = { .ops = &dev_ops, .hw = d, .samples = 20000 };
+		struct rung6_args a6 = { .ops = &dev_ops, .hw = d,
+					 .samples = SFTL_BANKS == 8 ? 512 : 20000 };
 
 		assert(!sftl_init(vfl, &dev_ops, d) && !sftl_load_vfl(vfl));
 		for (i = 0; i < SFTL_BANKS; i++)
@@ -1637,7 +1803,8 @@ int main(int argc, char **argv)
 	if (argc > 2 && !strcmp(argv[2], "--rung6")) {
 		/* Read-only check of a dump, then commit + check on the overlay. */
 		struct sftl *vfl = calloc(1, sizeof(*vfl));
-		struct rung6_args a6 = { .ops = &dev_ops, .hw = d, .samples = 20000,
+		struct rung6_args a6 = { .ops = &dev_ops, .hw = d,
+					 .samples = SFTL_BANKS == 8 ? 512 : 20000,
 					 .watch_sb = { 519, 1017 } };
 
 		ret = rung6_run(&a6);
@@ -1655,11 +1822,13 @@ int main(int argc, char **argv)
 		goto done;
 	}
 	if (argc > 2 && (!strcmp(argv[2], "--rung3") || !strcmp(argv[2], "--rung4") ||
+			 !strcmp(argv[2], "--rung4-leave") ||
 			 !strcmp(argv[2], "--rung5"))) {
 		struct sftl *vfl = calloc(1, sizeof(*vfl));
 		struct rung3_args a = { .ops = &dev_ops, .hw = d, .nlbas = 2000,
 					.search_from = 100000 };
-		struct rung4_args a4 = { .ops = &dev_ops, .hw = d };
+		struct rung4_args a4 = { .ops = &dev_ops, .hw = d,
+				.leave_context = !strcmp(argv[2], "--rung4-leave") };
 		struct rung5_args a5 = { .ops = &dev_ops, .hw = d };
 
 		assert(!sftl_init(vfl, &dev_ops, d) && !sftl_load_vfl(vfl));
@@ -1693,7 +1862,7 @@ int main(int argc, char **argv)
 		CHECK(fs->vfl_log_pages == 59, "%u log pages (want 59)", fs->vfl_log_pages);
 	CHECK(fs->reported_lbas == 3906250, "reported LBAs %u", fs->reported_lbas);
 	if (reference) {
-		static const u32 want[SFTL_BANKS] = { 1053, 1053, 1051, 1054 };
+		static const u32 want[SFTL_MAX_BANKS] = { 1053, 1053, 1051, 1054 };
 		u32 b, n;
 
 		for (b = 0; b < SFTL_BANKS; b++) {

@@ -5,12 +5,15 @@ LwVM headers of the iPad mini 1 NAND (spec section 6): read, plan a Linux
 volume, plan its removal, check with iOS's own validator.
 
   lwvm.py show HEADER
-  lwvm.py create HEADER OUT --size 8G [--uuid HEX32]   two volumes -> three
-  lwvm.py remove HEADER OUT [--saved TWO_VOLUME_HEADER] three -> two
-  lwvm.py validate HEADER                            iOS's CRC + validator
+  lwvm.py backup-lba HEADER                       backup copy from media geometry
+  lwvm.py create HEADER OUT --size 8G [--uuid HEX32] [--ios-build BUILD]
+  lwvm.py remove HEADER OUT [--saved TWO_VOLUME_HEADER] [--ios-build BUILD]
+  lwvm.py validate HEADER [--ios-build BUILD]        iOS's CRC + validator
   lwvm.py selftest FIXTURES_DIR                      spec 8.1 cases
 
-HEADER files are the 4096 bytes of LBA 0.  Nothing here touches a device.
+HEADER files are the 4096 bytes of LBA 0. For media other than 16 GB, --ios-build and
+CASCADIA_KC must select the installed iOS kernelcache. Nothing here touches a
+device.
 """
 import argparse
 import os
@@ -20,11 +23,12 @@ import uuid
 import zlib
 
 BLOCK = 4096
-CHUNK = 16 << 20
-MEDIA = 16000000000
-NCHUNKS = MEDIA // CHUNK                      # 953 on the media
+CHUNK = 16 << 20                            # 16 GB fixture geometry
+MEDIA = 16000000000                         # 16 GB fixture media size
+NCHUNKS = MEDIA // CHUNK
 LOW = 0x4000 + 2 * BLOCK                      # lowest partition start
-BOUND = LOW + (NCHUNKS - 8) * CHUNK           # 15854493696, highest end
+BOUND = LOW + (NCHUNKS - 8) * CHUNK           # 16 GB fixture bound
+SUPPORTED_MEDIA = (16000000000, 32000000000, 64000000000)
 MAGIC = bytes.fromhex('6a9088cf8afd630ae351e24887e0b98b')
 HFS_TYPE = bytes.fromhex('48465300000011aaaa1100306543ecac')
 LINUX_TYPE = bytes.fromhex('0fc63daf848347728e793d69d8477de4')
@@ -38,8 +42,21 @@ class LwvmError(Exception):
     pass
 
 
-def ceil_chunks(n):
-    return (n + CHUNK - 1) // CHUNK
+def media_geometry(media_size):
+    """The P105 LwVM geometry for the 16/32/64 GB media sizes."""
+    if media_size not in SUPPORTED_MEDIA:
+        raise LwvmError('unsupported media size %d' % media_size)
+    chunk = BLOCK
+    while chunk * 1024 < media_size:
+        chunk <<= 1
+    nchunks = media_size // chunk
+    if not 8 < nchunks <= 1024:
+        raise LwvmError('unsupported chunk count %d' % nchunks)
+    return chunk, nchunks, LOW + (nchunks - 8) * chunk, chunk // BLOCK - 1
+
+
+def ceil_chunks(n, chunk=CHUNK):
+    return (n + chunk - 1) // chunk
 
 
 class Part:
@@ -54,8 +71,8 @@ class Part:
         return (self.type + self.uuid + struct.pack('<QQQ', self.start, self.end, self.attr)
                 + name + bytes(72 - len(name)))
 
-    def chunks(self):
-        return ceil_chunks(self.end - self.start)
+    def chunks(self, chunk=CHUNK):
+        return ceil_chunks(self.end - self.start, chunk)
 
 
 class Header:
@@ -67,8 +84,7 @@ class Header:
             raise LwvmError('no LwVM magic')
         self.media_guid = raw[16:32]
         self.media_size, self.count, self.crc = struct.unpack_from('<QII', raw, 0x20)
-        if self.media_size != MEDIA:
-            raise LwvmError('media size %d, expected %d' % (self.media_size, MEDIA))
+        self.chunk, self.nchunks, self.bound, self.backup_lba = media_geometry(self.media_size)
         if self.count > 8:
             raise LwvmError('%d partitions' % self.count)
         self.parts = [Part(raw[ENTRIES + 128 * i:ENTRIES + 128 * (i + 1)]) for i in range(self.count)]
@@ -100,7 +116,7 @@ class Header:
         return out
 
     def free_chunks(self):
-        return [c for c in range(1, NCHUNKS) if self.map[c] == M_FREE]
+        return [c for c in range(1, self.nchunks) if self.map[c] == M_FREE]
 
 
 def check_shape(h):
@@ -110,7 +126,7 @@ def check_shape(h):
     for p, part in enumerate(h.parts):
         if part.type == bytes(16) or part.uuid == bytes(16):
             raise LwvmError('partition %d: zero type or identity' % p)
-        if part.start < LOW or part.end > BOUND or part.start >= part.end:
+        if part.start < LOW or part.end > h.bound or part.start >= part.end:
             raise LwvmError('partition %d: range %d..%d' % (p, part.start, part.end))
         if part.start % BLOCK or part.end % BLOCK:
             raise LwvmError('partition %d: not block aligned' % p)
@@ -119,16 +135,16 @@ def check_shape(h):
             if part.start < o.end and o.start < part.end:
                 raise LwvmError('partition %d overlaps %d' % (p, q))
         have = h.chunks_of(p)
-        if sorted(have) != list(range(part.chunks())):
+        if sorted(have) != list(range(part.chunks(h.chunk))):
             raise LwvmError('partition %d: chunk indices do not cover 0..%d exactly'
-                            % (p, part.chunks() - 1))
+                            % (p, part.chunks(h.chunk) - 1))
     if h.map[0] != M_HEADER:
         raise LwvmError('chunk 0 not the header')
-    for c in range(1, NCHUNKS):
+    for c in range(1, h.nchunks):
         v = h.map[c]
         if v != M_FREE and (v >= 0xF000 or v >> 12 >= len(h.parts)):
             raise LwvmError('chunk %d: %#x' % (c, v))
-    for c in range(NCHUNKS, 1024):
+    for c in range(h.nchunks, 1024):
         if h.map[c] != M_PAST:
             raise LwvmError('chunk %d past the media is %#x' % (c, h.map[c]))
     uu = [p.uuid for p in h.parts]
@@ -136,18 +152,26 @@ def check_shape(h):
         raise LwvmError('two partitions share a unique GUID')
 
 
-def ios_check(raw, fixcrc=False):
+def ios_check(raw, fixcrc=False, media_size=MEDIA):
     """(CRC check, validator, log lines) from iOS's code, both results signed."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import lwvm_validate
-    c, v, msgs = lwvm_validate.check(raw, fixcrc=fixcrc)
+    c, v, msgs = lwvm_validate.check(raw, media_size=media_size, fixcrc=fixcrc)
     signed = lambda x: x - (1 << 32) if x >= 0x80000000 else x
     return signed(c), signed(v), msgs
 
 
-def check_ios(h, raw):
+def check_ios(h, raw, expected_build=None):
     """iOS's own CRC check and validator (spec 6.6)."""
-    c, v, msgs = ios_check(raw)
+    if h.media_size != MEDIA and (not expected_build or not os.environ.get('CASCADIA_KC')):
+        raise LwvmError('plans for media other than 16 GB require --ios-build and CASCADIA_KC for the installed build')
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import lwvm_validate
+    if not expected_build and lwvm_validate.BUILD != '12H321':
+        raise LwvmError('pass --ios-build %s for this kernelcache' % lwvm_validate.BUILD)
+    if expected_build and lwvm_validate.BUILD != expected_build:
+        raise LwvmError('validator is %s, expected iOS build %s' % (lwvm_validate.BUILD, expected_build))
+    c, v, msgs = ios_check(raw, media_size=h.media_size)
     if c != 0 or v != 0:
         raise LwvmError('iOS refuses it: CRC check %d, validator %d %s' % (c, v, '; '.join(msgs)))
 
@@ -181,8 +205,8 @@ def plan_create(h, size, new_uuid=None):
             new_uuid = h.parts[LINUX].uuid
     else:
         raise LwvmError('unexpected partitions: %s' % ', '.join(p.name for p in h.parts))
-    if top > BOUND or top % BLOCK:
-        raise LwvmError('the volumes end at %d: past the bound (%d), or not on a block' % (top, BOUND))
+    if top > h.bound or top % BLOCK:
+        raise LwvmError('the volumes end at %d: past the bound (%d), or not on a block' % (top, h.bound))
     if size % BLOCK or size <= 0:
         raise LwvmError('size must be a positive multiple of %d' % BLOCK)
     data_end = top - size
@@ -193,8 +217,8 @@ def plan_create(h, size, new_uuid=None):
         raise LwvmError('Data would keep %d blocks, less than %d' % (n_blocks, MIN_HFS_BLOCKS))
 
     data_chunks = h.chunks_of(DATA)
-    n_new = ceil_chunks(data_end - data.start)
-    n_l = ceil_chunks(size)
+    n_new = ceil_chunks(data_end - data.start, h.chunk)
+    n_l = ceil_chunks(size, h.chunk)
     released = sorted(c for i, c in data_chunks.items() if i >= n_new)
     pool = released + h.free_chunks()
     need = n_l - len(old_linux)
@@ -247,12 +271,14 @@ def plan_remove(h, saved=None):
                 if have.get(i) != c:
                     raise LwvmError('%s index %d is on chunk %d now, %s in the saved header'
                                     % (s.parts[p].name, i, c, have.get(i)))
+        if s.media_size != h.media_size:
+            raise LwvmError('the saved header has another media size')
         if s.media_guid != h.media_guid:
             raise LwvmError('the saved header has another media GUID')
         return s, bytes(saved)
     top = h.parts[LINUX].end                    # where Data ended before Linux
-    n_now = data.chunks()
-    n_old = ceil_chunks(top - data.start)
+    n_now = data.chunks(h.chunk)
+    n_old = ceil_chunks(top - data.start, h.chunk)
     pool = sorted(h.chunks_of(LINUX).values()) + h.free_chunks()
     m = list(h.map)
     for c in h.chunks_of(LINUX).values():
@@ -272,11 +298,12 @@ def plan_remove(h, saved=None):
 
 
 def describe(h):
-    lines = ['media GUID %s, %d partitions, CRC %08x (%s)'
-             % (h.media_guid.hex(), len(h.parts), h.crc, 'ok' if h.crc_ok() else 'BAD')]
+    lines = ['media %d bytes, %d MiB chunks, backup LBA %d; GUID %s, %d partitions, CRC %08x (%s)'
+             % (h.media_size, h.chunk >> 20, h.backup_lba, h.media_guid.hex(),
+                len(h.parts), h.crc, 'ok' if h.crc_ok() else 'BAD')]
     for p, part in enumerate(h.parts):
         lines.append('  %d %-7s %12d .. %12d  %5d chunks  %8.2f GiB  attr %#x  uuid %s'
-                     % (p, part.name, part.start, part.end, part.chunks(),
+                     % (p, part.name, part.start, part.end, part.chunks(h.chunk),
                         (part.end - part.start) / (1 << 30), part.attr, part.uuid.hex()))
     lines.append('  free chunks: %s' % (h.free_chunks() or 'none'))
     return '\n'.join(lines)
@@ -382,11 +409,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('show'); s.add_argument('header')
+    s = sub.add_parser('backup-lba'); s.add_argument('header')
     s = sub.add_parser('validate'); s.add_argument('header')
+    s.add_argument('--ios-build', choices=('12H321', '13G36'))
     s = sub.add_parser('create'); s.add_argument('header'); s.add_argument('out')
     s.add_argument('--size', required=True); s.add_argument('--uuid')
+    s.add_argument('--ios-build', choices=('12H321', '13G36'))
     s = sub.add_parser('remove'); s.add_argument('header'); s.add_argument('out')
-    s.add_argument('--saved')
+    s.add_argument('--saved'); s.add_argument('--ios-build', choices=('12H321', '13G36'))
     s = sub.add_parser('selftest'); s.add_argument('fixtures')
     a = ap.parse_args()
     try:
@@ -395,26 +425,34 @@ def main():
             return selftest(a.fixtures)
         raw = open(a.header, 'rb').read()
         h = Header(raw)
-        if a.cmd == 'show':
+        if a.cmd == 'backup-lba':
+            if not h.crc_ok():
+                raise LwvmError('CRC mismatch in primary header')
+            print(h.backup_lba)
+        elif a.cmd == 'show':
             print(describe(h))
         elif a.cmd == 'validate':
             check_shape(h)
-            check_ios(h, raw)
-            print('accepted by iOS: CRC 0, validator 0')
+            check_ios(h, raw, a.ios_build)
+            import lwvm_validate
+            print('accepted by %s validator: CRC 0, validator 0' % lwvm_validate.BUILD)
         elif a.cmd == 'create':
             out, r, n = plan_create(h, parse_size(a.size), bytes.fromhex(a.uuid) if a.uuid else None)
-            check_ios(out, r)
+            check_ios(out, r, a.ios_build)
             open(a.out, 'wb').write(r)
             print(describe(out))
-            print('Data HFS target: %d blocks (%d bytes); iOS accepts the header' % (n, n * BLOCK))
+            import lwvm_validate
+            print('Data HFS target: %d blocks (%d bytes); %s validator accepts the header'
+                  % (n, n * BLOCK, lwvm_validate.BUILD))
         elif a.cmd == 'remove':
             out, r = plan_remove(h, open(a.saved, 'rb').read() if a.saved else None)
-            check_ios(out, r)
+            check_ios(out, r, a.ios_build)
             open(a.out, 'wb').write(r)
             print(describe(out))
-            print('Data HFS grows afterwards to %d blocks; iOS accepts the header'
-                  % ((out.parts[DATA].end - out.parts[DATA].start) // BLOCK))
-    except (LwvmError, OSError) as e:
+            import lwvm_validate
+            print('Data HFS grows afterwards to %d blocks; %s validator accepts the header'
+                  % ((out.parts[DATA].end - out.parts[DATA].start) // BLOCK, lwvm_validate.BUILD))
+    except (LwvmError, OSError, ValueError) as e:
         print('lwvm: %s' % e, file=sys.stderr)
         return 1
     return 0

@@ -163,10 +163,9 @@ see [K93 bring-up and limitations](docs/k93-bringup.md).
       (`drivers/mtd/nand/apple`, written from a specification), writing only
       to a volume of its own: the installer shrinks iOS's Data and adds an
       LwVM volume "Linux" (8 GiB by default), ext4. iOS keeps working and
-      keeps its data. Checked on iOS 8.4.1 only; other versions were not
-      tried and most likely do not work, but a jailbroken iOS 9 goes back to
-      8.4.1 with Legacy iOS Kit through kDFU, no microcontroller needed
-      ([docs/research/p105-nand-other-ios.md](docs/research/p105-nand-other-ios.md)).
+      keeps its data. Checked on 16 GB iOS 8.4.1 and on one exact 32 GB
+      SanDisk package with iOS 9.3.5
+      ([32 GB notes](docs/research/p105-nand-ios9-32gb.md)).
       See *Where Linux keeps its files* below
 - [x] **Started from iOS, no computer** — the Cascadia app (`app/`) runs
       kloader into a patched iBEC that loads Linux from iOS's System
@@ -236,11 +235,13 @@ recommends):
 
 Without either, Linux runs from RAM and forgets everything at reboot.
 
-**The NAND route is checked on iOS 8.4.1 only.** Other iOS versions have not
-been tried, and most likely do not work anyway; the installer and the app
-refuse them. Fortunately an iPad on a jailbroken iOS 9 can go back to 8.4.1
-with [Legacy iOS Kit](https://github.com/LukeZGD/Legacy-iOS-Kit) through kDFU,
-no microcontroller needed. The NFS route works from any jailbroken iOS 7–9.
+**The NAND route is checked on two exact profiles:** 16 GB with iOS 8.4.1
+(12H321), and the 32 GB `040471P_SNDSK_19` package with iOS 9.3.5 (13G36).
+The installer selects its boot images from the actual media size and refuses
+other combinations before resizing Data. The 64 GB LwVM geometry can be read
+and planned, but a 64 GB physical install is not enabled by this profile.
+The NFS route works from jailbroken iOS 7–9. See the
+[32 GB install notes](docs/research/p105-nand-ios9-32gb.md).
 
 ### How the NAND is shared with iOS
 
@@ -878,7 +879,8 @@ Build products (`output/`) and stock firmware are not tracked; everything in
   next to iOS~~ ✓ → ~~started from iOS, no computer~~ ✓ (the Cascadia app) →
   ~~USB host mode~~ ✓ (the Lightning port) → ~~the cameras~~ ✓ (V4L2,
   both).
-- **Open** — the NAND install on iOS versions other than 8.4.1
+- **Open** — NAND install on other iOS builds and NAND packages, and the
+  13G36 removal/grow-back round trip
   ([docs/research/p105-nand-other-ios.md](docs/research/p105-nand-other-ios.md)),
   a write cache for the NAND (small fsyncs are slow) and TRIM,
   DMA for the NAND and the USB link, a Tristar driver (a Lightning plug

@@ -10,6 +10,8 @@ struct rung3_args {
 	void *hw;
 	u32 nlbas;		/* LBAs to rewrite, 8..3000 */
 	u32 search_from;	/* first LBA of the search for a mapped run */
+	bool require_target;
+	u32 target_sb;
 };
 
 int rung3_run(const struct rung3_args *a);

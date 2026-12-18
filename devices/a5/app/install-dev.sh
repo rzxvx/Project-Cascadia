@@ -26,7 +26,8 @@ ios "rm -f /devicetree; cat > /devicetree" < "$OUT/devicetree" || fail "devicetr
 ios "cat > $D/kloader && chmod 755 $D/kloader" < "$ROOT/build/cache/kloader" || fail "kloader upload"
 ios "cat > $D/ibec" < "$ROOT/build/firmware/iBEC.upgrade.stay" || fail "iBEC upload"
 ios "cat > /tmp/cascadia.deb" < "$DECK" || fail "package upload"
-ios "dpkg -i /tmp/cascadia.deb 2>&1; rm -f /tmp/cascadia.deb; ls -l /usr/libexec/cascadia-helper" </dev/null | cut -c1-110
+ios "dpkg -i /tmp/cascadia.deb > /tmp/cascadia-install.log 2>&1; r=\$?; cat /tmp/cascadia-install.log; rm -f /tmp/cascadia.deb; [ \$r -eq 0 ] || exit \$r; ls -l /usr/libexec/cascadia-helper" </dev/null \
+    || fail "package installation"
 
 ios "cat > $D/manifest && chown root:wheel $D/manifest && chmod 644 $D/manifest" <<MANIFEST_END
 $(sha "$OUT/kernelcache") /kernelcache
