@@ -12,6 +12,7 @@ set -euo pipefail
 
 ALPINE_VER="${ALPINE_VER:-3.24}"
 PACKAGES="alpine-base dropbear dropbear-scp openssh-sftp-server htop nano eudev wpa_supplicant iw wireless-regdb sgdisk e2fsprogs"
+[ "${A13_BOARD:-n104}" != j181 ] || PACKAGES="$PACKAGES bluez bluez-deprecated"   # the iPad 9's UART Bluetooth
 A13="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$A13/build"
 

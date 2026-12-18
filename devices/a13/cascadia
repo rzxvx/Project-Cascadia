@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 #
-# Project Cascadia — A13 / iPhone 11 (N104AP), through ./cascadia a13 at the
-# repository's top (this file is devices/a13/cascadia).
+# Project Cascadia — A13 / iPhone 11 (N104AP) and iPad 9 Wi-Fi (J181AP), through
+# ./cascadia a13 at the repository's top (this file is devices/a13/cascadia).
+#
+#   ./cascadia a13 --device ipad9 COMMAND    the iPad 9 (default: the iPhone 11);
+#                                  or A13_BOARD=j181 (n104 = iPhone 11). See docs/ipad9/README.md.
 #
 #   ./cascadia a13 doctor          check that this machine has what the build needs
 #   ./cascadia a13 inputs          make the boot inputs from Apple's CDN
@@ -30,6 +33,19 @@ set -euo pipefail
 
 A13="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$A13"
+if [ "${1:-}" = --device ]; then
+    [ $# -ge 2 ] || { echo '--device requires iphone11 or ipad9' >&2; exit 2; }
+    case "$2" in
+        iphone11|n104) A13_BOARD=n104 ;;
+        ipad9|j181)    A13_BOARD=j181 ;;
+        *) echo "unknown device '$2' -- use iphone11 or ipad9" >&2; exit 2 ;;
+    esac
+    shift 2
+fi
+export A13_BOARD="${A13_BOARD:-n104}"
+case "$A13_BOARD" in n104|j181) ;; *) echo "A13_BOARD must be n104 or j181" >&2; exit 2 ;; esac
+# your inputs: boot/inputs/ for the iPhone 11, boot/inputs/j181/ for the iPad 9 (they share file names)
+IN=boot/inputs; [ "$A13_BOARD" = n104 ] || IN=boot/inputs/j181
 
 say()  { printf '==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -135,30 +151,34 @@ cmd_doctor() {
             note "note:    $(uname -s) -- untested" ;;
     esac
 
-    say "inputs (boot/inputs/)"
+    say "inputs ($IN/)"
     inputs_ok=true
-    for f in iBSS.n104.20E247.sigpatched.raw IM4M DeviceTree.n104.rdtr.img4 empty.rtsc.img4; do
-        if [ -f "boot/inputs/$f" ]; then note "ok:      $f"
+    if [ "$A13_BOARD" = j181 ]; then inputs_list="iBSS.j181.24B156.sigpatched.raw IM4M DeviceTree.j181.rdtr.img4 empty.rtsc.img4"
+    else inputs_list="iBSS.n104.20E247.sigpatched.raw IM4M DeviceTree.n104.rdtr.img4 empty.rtsc.img4"; fi
+    for f in $inputs_list; do
+        if [ -f "$IN/$f" ]; then note "ok:      $f"
         else note "missing: $f"; inputs_ok=false; fi
     done
-    $inputs_ok || note "         run: ./cascadia a13 inputs"
+    $inputs_ok || note "         run: ./cascadia a13 inputs  (iPad 9: see docs/ipad9/README.md)"
 
-    say "periphery (./cascadia a13 periphery; none of it is needed to boot)"
-    [ -f boot/inputs/n104-mtfw.bin ] && note "ok:      touch firmware" \
+    if [ "$A13_BOARD" = j181 ]; then say "firmware (yours, docs/ipad9/README.md; none of it is needed to boot)"
+    else say "periphery (./cascadia a13 periphery; none of it is needed to boot)"; fi
+    [ -f "$IN/${A13_BOARD}-mtfw.bin" ] && note "ok:      touch firmware" \
         || note "missing: touch firmware -- no touchscreen"
     [ -x build/fbkeyboard/usr/bin/fbkeyboard ] && note "ok:      fbkeyboard (on-screen keyboard)" \
         || note "none:    fbkeyboard (on-screen keyboard)"
-    ls boot/inputs/brcm/brcmfmac4378* >/dev/null 2>&1 && note "ok:      Wi-Fi/BT firmware" \
+    brcm=brcmfmac4378; [ "$A13_BOARD" = n104 ] || brcm=brcmfmac4355
+    ls $IN/brcm/$brcm* >/dev/null 2>&1 && note "ok:      Wi-Fi/BT firmware" \
         || note "missing: Wi-Fi/BT firmware -- no Wi-Fi"
-    [ -s boot/inputs/syscfg.bin ] && note "ok:      this phone's calibration (syscfg)" \
+    [ -s "$IN/syscfg.bin" ] && note "ok:      this phone's calibration (syscfg)" \
         || note "missing: this phone's calibration -- boot once, then run periphery again"
-    [ -f boot/inputs/nvme-linux ] && note "ok:      internal storage given to Linux (iOS erased)" \
+    [ -f "$IN/nvme-linux" ] && note "ok:      internal storage given to Linux (iOS erased)" \
         || note "none:    internal storage (iOS kept; the root comes over NFS or runs in RAM)"
     [ -f build/alpine-a13.tar.gz ] && note "ok:      Alpine root (build/alpine-a13.tar.gz)" \
         || note "missing: Alpine root -- ./cascadia a13 build rootfs (for RAM and NVMe)"
 
     say "build output (build/payload/)"
-    for f in m1n1-idevice.macho Image.gz t8030-n104.dtb initramfs.cpio.gz; do
+    for f in m1n1-idevice.macho Image.gz t8030-${A13_BOARD}.dtb initramfs.cpio.gz; do
         if [ -f "build/payload/$f" ]; then note "ok:      $f"
         else
             case $f in
@@ -213,11 +233,11 @@ cmd_build() {
 # ---------- pack -------------------------------------------------------------
 
 cmd_pack() {
-    for f in m1n1-idevice.macho Image.gz t8030-n104.dtb initramfs.cpio.gz; do
+    for f in m1n1-idevice.macho Image.gz t8030-${A13_BOARD}.dtb initramfs.cpio.gz; do
         [ -f "build/payload/$f" ] || [ -f "boot/payload/$f" ] \
             || fail "no $f -- run: ./cascadia a13 build"
     done
-    [ -f "boot/inputs/IM4M" ] || fail "no boot/inputs/IM4M -- run: ./cascadia a13 inputs"
+    [ -f "$IN/IM4M" ] || fail "no $IN/IM4M -- run: ./cascadia a13 inputs"
     say "packing the boot image"
     sh "$A13/boot/package.sh"
 }
@@ -230,7 +250,8 @@ cmd_boot() {
     # ios: the GPU bisect, iOS's kernel by this path (boot-from-recovery.sh)
     [ "${1:-}" = ios ] || [ -f "boot/out/$img" ] || fail "no boot/out/$img -- run: ./cascadia a13 pack"
 
-    IBSS="${IBSS:-boot/inputs/iBSS.n104.20E247.sigpatched.raw}"
+    if [ "$A13_BOARD" = j181 ]; then IBSS="${IBSS:-$IN/iBSS.j181.24B156.sigpatched.raw}"
+    else IBSS="${IBSS:-$IN/iBSS.n104.20E247.sigpatched.raw}"; fi
     [ -f "$IBSS" ] || fail "no $IBSS -- run: ./cascadia a13 inputs"
 
     # Find usbliter8ctl
@@ -285,15 +306,19 @@ cmd_release() {
 
 case "${1:-}" in
     doctor)  cmd_doctor ;;
-    inputs)  bash "$A13/tools/make-inputs.sh" ;;
-    periphery) bash "$A13/tools/make-periphery.sh" ;;
-    recalibrate) python3 -I "$A13/tools/touchcal.py" "${PHONE:-root@172.16.42.1}" \
+    inputs)  if [ "$A13_BOARD" = j181 ]; then shift; bash "$A13/tools/make-inputs-j181.sh" "$@"
+             else bash "$A13/tools/make-inputs.sh"; fi ;;
+    periphery) [ "$A13_BOARD" = n104 ] || fail "periphery is iPhone 11 only -- the iPad 9's firmware is in docs/ipad9/README.md"
+               bash "$A13/tools/make-periphery.sh" ;;
+    recalibrate) [ "$A13_BOARD" = n104 ] || fail "recalibrate is iPhone 11 only"
+                 python3 -I "$A13/tools/touchcal.py" "${PHONE:-root@172.16.42.1}" \
                      "$A13/boot/inputs/touch-calibration" ;;
     build)   shift; cmd_build "$@" ;;
     pack)    cmd_pack ;;
     boot)    shift; cmd_boot "$@" ;;
     nfs)     t=$(host_tool nfs-export);     shift; bash "$t" "$@" ;;
     net)     t=$(host_tool share-internet); shift; bash "$t" "$@" ;;
-    release) shift; cmd_release "$@" ;;
-    *)       sed -n '2,26p' "$A13/cascadia" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    release) [ "$A13_BOARD" = n104 ] || fail "release is iPhone 11 only"
+             shift; cmd_release "$@" ;;
+    *)       sed -n '2,28p' "$A13/cascadia" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

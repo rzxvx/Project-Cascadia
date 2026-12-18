@@ -10,19 +10,23 @@
 #                                  empty trust cache and m1n1
 set -eu
 cd "$(dirname "$0")"
+BOARD="${A13_BOARD:-n104}"
+IN=inputs; [ "$BOARD" = n104 ] || IN=inputs/j181   # the iPad 9's inputs are in inputs/j181/
+if [ "$BOARD" = j181 ]; then WANT_BDID=0x18; WANT_MODEL=j181ap; WANT_PRODUCT=iPad12,1; GPU_FW=
+else WANT_BDID=0x04; WANT_MODEL=n104ap; WANT_PRODUCT=iPhone12,1; GPU_FW="gfx pmp"; fi
 query=$(irecovery -q)
 printf '%s\n' "$query"
-# CPID + BDID say iPhone12,1; PRODUCT / MODEL are checked when irecovery
+# CPID + BDID say iPhone12,1 (iPad12,1); PRODUCT / MODEL are checked when irecovery
 # prints them (1.0.0, the one Debian / Ubuntu ship, does not)
-if ! printf '%s\n' "$query" | awk '
+if ! printf '%s\n' "$query" | awk -v bdid="$WANT_BDID" -v model="$WANT_MODEL" -v product="$WANT_PRODUCT" '
     $1 == "CPID:" { chip = ($2 == "0x8030") }
-    $1 == "BDID:" { board = ($2 == "0x04") }
-    $1 == "MODEL:" { badmodel = ($2 != "n104ap") }
-    $1 == "PRODUCT:" { badproduct = ($2 != "iPhone12,1") }
+    $1 == "BDID:" { board = ($2 == bdid) }
+    $1 == "MODEL:" { badmodel = ($2 != model) }
+    $1 == "PRODUCT:" { badproduct = ($2 != product) }
     $1 == "MODE:" && $2 == "Recovery" { recovery=1 }
     END { exit !(chip && board && !badmodel && !badproduct && recovery) }
 '; then
-    echo 'Expected iPhone12,1 / n104ap / 8030 / 04 in patched iBSS Recovery.' >&2
+    echo "Expected $WANT_PRODUCT / $WANT_MODEL / 8030 / $WANT_BDID in patched iBSS Recovery." >&2
     exit 1
 fi
 # IBEC=1: a second stage first, as every iOS boot has one (iBoot, or iBEC for
@@ -32,7 +36,7 @@ fi
 # --output inputs/iBEC.ibec.img4). Booting straight from iBSS may skip
 # platform setup that only the second stage does (research/gpu.md, G4).
 if [ "${IBEC:-0}" = 1 ]; then
-    irecovery -f inputs/iBEC.ibec.img4
+    irecovery -f "$IN/iBEC.ibec.img4"
     tries=0
     sleep 3
     until irecovery -q 2>/dev/null | grep -q 'MODE: Recovery'; do
@@ -52,7 +56,7 @@ IOS_DIR=${IOS_DIR:-../build/gpu/ios-recovery}
 if [ "${1:-}" = ios ]; then
     irecovery -f "$IOS_DIR/devicetree.rdtr.img4"
 else
-    irecovery -f inputs/DeviceTree.n104.rdtr.img4
+    irecovery -f "$IN/DeviceTree.$BOARD.rdtr.img4"
 fi
 irecovery -c devicetree
 # ios: the phone's own SEP firmware (Preboot /usr/standalone/firmware, the
@@ -65,14 +69,15 @@ fi
 if [ "${1:-}" = ios ]; then
     irecovery -f "$IOS_DIR/rootfs.rtsc.img4"
 else
-    irecovery -f inputs/empty.rtsc.img4
+    irecovery -f "$IN/empty.rtsc.img4"
 fi
 irecovery -c firmware
 # the GPU firmware (gfxf), loaded and set up by iBoot as for iOS: segments,
 # its RTKit boot arguments, gfx-asc segment-ranges + pre-loaded in the ADT;
 # and the power-management coprocessor's (pmpf), which carries out the GPU's
-# power state changes
-for fw in inputs/gfx.gfxf.img4 inputs/pmp.pmpf.img4; do
+# power state changes. Not for the iPad 9: with them its iBoot resets to iOS.
+for name in $GPU_FW; do
+    case $name in gfx) fw=inputs/gfx.gfxf.img4 ;; pmp) fw=inputs/pmp.pmpf.img4 ;; esac
     [ -f "$fw" ] || continue
     irecovery -f "$fw"
     irecovery -c firmware
