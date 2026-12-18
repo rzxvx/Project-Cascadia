@@ -333,6 +333,12 @@ with no cable network at all. Networks are remembered in `/etc/wifi/networks/`, 
 as its PSK -- on the NAND or NFS root for good, in a RAM boot until the next reboot. Once Wi-Fi is up, ssh works over it too, at the
 address `wifi` prints.
 
+Linux starts with the image build date and tries to set the clock over
+Wi-Fi or shared USB internet for about ten minutes. A Wi-Fi lease or renewal
+can also set it later. A recent successful sync suppresses duplicate queries
+for five minutes. These checks run in the background. If HTTPS certificates
+appear invalid after an offline boot, check the date and internet access.
+
 - WPA2 and open networks work on 2.4 and 5 GHz, DHCP and all.
 - The MAC address is not the iPad's own (Linux cannot read it from iOS's
   syscfg): it is `02:10:5a:05:00:03` unless you build the firmware with
