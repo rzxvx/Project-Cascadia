@@ -13,9 +13,14 @@ case "$#:${1:-}" in
     1:--quick) mode=--quick; set -- -O2 ;;
     1:--sanitize)
         mode=--quick
-        set -- -O1 -g -fno-omit-frame-pointer -no-pie -fsanitize=address,undefined \
+        set -- -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
             -fno-sanitize-recover=all
-        export ASAN_OPTIONS=${ASAN_OPTIONS:-quarantine_size_mb=24:detect_leaks=1}
+        # Apple Clang's ASan does not support leak detection on macOS.
+        case "$(uname -s)" in
+            Darwin) detect_leaks=0 ;;
+            *) detect_leaks=1; set -- "$@" -no-pie ;;
+        esac
+        export ASAN_OPTIONS=${ASAN_OPTIONS:-quarantine_size_mb=24:detect_leaks=$detect_leaks}
         ;;
     *) echo "usage: $0 [--quick|--sanitize]" >&2; exit 2;;
 esac
