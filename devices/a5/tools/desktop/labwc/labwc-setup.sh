@@ -337,30 +337,46 @@ chmod 755 /usr/local/bin/shutdown-menu
 cat > /usr/local/bin/wifi-menu <<'END'
 #!/bin/sh
 # wifi-menu -- Wi-Fi from the panel (waybar's Wi-Fi icon, or the desktop's
-# menu): the networks in range, strongest first, the one joined ticked.  A
-# network asks for its password only the first time: `wifi` remembers it.
+# menu). Include saved networks even when the scan cannot see them.
+set +ax
+unset pass
 pkill -x fuzzel && exit 0
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 NETS=/etc/wifi/networks
 TAB=$(printf '\t')
-hexof() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n'; }
+hexof() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
 # a line while something takes its time, gone when it is done
 busy() { fuzzel --dmenu --prompt-only "$1" </dev/null >/dev/null 2>&1 & BUSY=$!; }
 unbusy() { kill "$BUSY" 2>/dev/null; wait "$BUSY" 2>/dev/null; }
 say() { printf 'OK\n' | fuzzel --dmenu --lines 1 --prompt "$1  " >/dev/null 2>&1; }
 cur=$(iw dev wlan0 link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p')
+pick() { fuzzel --dmenu --index --minimal-lines --lines 10 --width 30 --prompt "$1  "; }
+# Only use the first line of a remembered profile. Never display its PSK.
+saved() {
+    for file in "$NETS"/*.conf; do
+        [ -f "$file" ] || continue
+        name=$(sed -n '1s/^# ssid: //p;1q' "$file")
+        [ -n "$name" ] && [ "$file" = "$NETS/$(hexof "$name").conf" ] || continue
+        printf '%s\tsaved\t%s\n' - "$name"
+    done
+}
 busy "Looking for networks…"
 # wifi scan: "-48 dBm  2437 MHz  WPA2  name", strongest first; one line a name
-list=$(wifi scan 2>/dev/null | awk -v OFS='\t' '
-    { sig = $1; sec = $5; ssid = $0
+list=$({ wifi scan 2>/dev/null | awk -v OFS='\t' '
+    $2 == "dBm" && $4 == "MHz" { sig = $1; sec = $5; ssid = $0
       sub(/^ *-?[0-9]+ dBm +[0-9]+ MHz +[^ ]+ +/, "", ssid)
-      if (ssid == "(hidden)" || ssid == "" || seen[ssid]++) next
-      print sig, sec, ssid }')
+      if (ssid == "(hidden)" || ssid == "") next
+      print sig, sec, ssid }'
+    saved
+} | awk -F '\t' 'NF == 3 && !seen[$3]++')
 unbusy
 [ -n "$list" ] || { say "No networks in range"; exit 0; }
 menu=$(printf '%s\n' "$list" | while IFS="$TAB" read -r sig sec ssid; do
     # the bars all four wide (a low one where the signal is not)
-    if   [ "$sig" -ge -55 ]; then b="▂▄▆█"
+    if [ "$sec" = saved ]; then
+        printf '       %s  · saved\n' "$ssid"
+        continue
+    elif [ "$sig" -ge -55 ]; then b="▂▄▆█"
     elif [ "$sig" -ge -67 ]; then b="▂▄▆▁"
     elif [ "$sig" -ge -78 ]; then b="▂▄▁▁"
     else b="▂▁▁▁"; fi
@@ -369,28 +385,76 @@ menu=$(printf '%s\n' "$list" | while IFS="$TAB" read -r sig sec ssid; do
     printf '%s   %s%s\n' "$b" "$ssid" "$lock"
 done)
 [ -n "$cur" ] && menu=$(printf '%s\nDisconnect from %s' "$menu" "$cur")
-i=$(printf '%s\n' "$menu" | fuzzel --dmenu --index --minimal-lines --lines 10 --width 30 --prompt "Wi-Fi  ") || exit 0
+i=$(printf '%s\n' "$menu" | pick "Wi-Fi") || exit 0
 [ "$i" -ge 0 ] 2>/dev/null || exit 0
 n=$(printf '%s\n' "$list" | wc -l)
 if [ "$i" -ge "$n" ]; then
-    busy "Disconnecting…"; wifi down >/tmp/wifi-menu.log 2>&1; unbusy; exit 0
+    [ "$i" = "$n" ] && [ -n "$cur" ] || exit 0
+    busy "Disconnecting…"; wifi down >/dev/null 2>&1; unbusy; exit 0
 fi
 line=$(printf '%s\n' "$list" | sed -n "$((i + 1))p")
 sec=$(printf '%s' "$line" | cut -f2)
 ssid=$(printf '%s' "$line" | cut -f3-)
-[ "$ssid" = "$cur" ] && exit 0
-pass=
-if [ "$sec" != open ] && [ ! -f "$NETS/$(hexof "$ssid").conf" ]; then
-    pkill -USR2 -x wvkbd-mobintl            # the keyboard up for it
-    pass=$(fuzzel --dmenu --password --prompt-only "Password for $ssid:  " </dev/null)
+ask=0
+if [ -f "$NETS/$(hexof "$ssid").conf" ]; then
+    first=Join
+    [ "$ssid" = "$cur" ] && first=Disconnect
+    action=$(printf '%s\nChange Password\nForget Network\n' "$first" | pick "$ssid") || exit 0
+    case "$action" in
+        0) if [ "$ssid" = "$cur" ]; then wifi down >/dev/null 2>&1; exit 0; fi ;;
+        1) ask=1 ;;
+        2)
+            confirm=$(printf 'Cancel\nForget Network\n' | pick "Forget $ssid?") || exit 0
+            [ "$confirm" = 1 ] || exit 0
+            if wifi forget "$ssid" >/dev/null 2>&1 && [ ! -e "$NETS/$(hexof "$ssid").conf" ]; then
+                now=$(iw dev wlan0 link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p')
+                [ "$ssid" != "$now" ] || wifi down >/dev/null 2>&1
+            else
+                say "Could not forget network"
+            fi
+            exit 0 ;;
+        *) exit 0 ;;
+    esac
+elif [ "$sec" = saved ]; then
+    say "Network no longer saved"; exit 0
+elif [ "$ssid" = "$cur" ]; then
+    exit 0
+elif [ "$sec" != open ]; then
+    ask=1
+fi
+if [ "$ask" = 1 ]; then
+    # A newer menu may be running with an older wifi from the boot image.
+    # Use a distinct verb. An option after 'connect SSID' could be saved as
+    # a literal password by the older helper.
+    if ! wifi supports-connect-secure </dev/null >/dev/null 2>&1; then
+        say "Update the Wi-Fi helper to enter a password."
+        exit 0
+    fi
+    pkill -USR2 -x wvkbd-mobintl
+    pass=$(fuzzel --dmenu --password --prompt-only "Password for $ssid:  " </dev/null 2>/dev/null) || pass=
     pkill -USR1 -x wvkbd-mobintl
     [ -n "$pass" ] || exit 0
+    case "$pass" in *'
+'*) say "Use a single line for the password."; exit 0 ;; esac
 fi
 busy "Joining $ssid…"
-if [ -n "$pass" ]; then wifi connect "$ssid" "$pass"; else wifi connect "$ssid"; fi >/tmp/wifi-menu.log 2>&1
+if [ "$ask" = 1 ]; then
+    result=$(printf '%s\n' "$pass" | wifi connect-secure "$ssid" 2>&1)
+else
+    result=$(wifi connect "$ssid" 2>&1)
+fi
 r=$?
+unset pass
 unbusy
-[ $r = 0 ] || say "Could not join $ssid"
+[ "$r" = 0 ] && exit 0
+case "$result" in
+    *"no address from DHCP"*) say "Joined. Waiting for an IP address." ;;
+    *"a WPA password"*) say "Use 8 to 63 bytes." ;;
+    *"cannot derive WPA key"*) say "Could not prepare the Wi-Fi password." ;;
+    *"not connected after"*4WAY_HANDSHAKE*) say "Check the saved password." ;;
+    *"Still trying"*) say "Still trying. Check the password or signal." ;;
+    *) say "Could not join. Check password and signal." ;;
+esac
 END
 chmod 755 /usr/local/bin/wifi-menu
 
