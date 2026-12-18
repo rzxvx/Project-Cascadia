@@ -1084,8 +1084,8 @@
         /* The ADT's arm-io/i2c2, the same block as i2c0, with the motion
          * sensors on it: accelerometer,ap3dsh at 0x1d (WHO_AM_I 0x3f, an ST
          * LIS3DSH), gyro,ap3gdl at 0x6a (WHO_AM_I 0xd5, which no st_gyro
-         * part has) and als,tsl2581 at 0x39 (ID 0x93).  Only the first has
-         * a driver here.  Its clock gate (PMGR 0x3f101120) is on from the
+         * part has) and als,tsl2581 at 0x39 (ID 0x93).  The gyro still has
+         * no driver.  The bus clock gate (PMGR 0x3f101120) is on from the
          * boot, its pins muxed as i2c0's are.  Interrupt 20 is the ADT's
          * 0x14, and it arrives (as i2c0's 18, the ADT's 0x12, does). */
         i2c2: i2c@3400000 {
@@ -1110,6 +1110,12 @@
                 mount-matrix = "1", "0", "0",
                                "0", "1", "0",
                                "0", "0", "1";
+            };
+
+            /* The tsl2583 driver reads the TSL2581 on demand, without IRQs. */
+            light-sensor@39 {
+                compatible = "amstaos,tsl2581";
+                reg = <0x39>;
             };
         };
 
