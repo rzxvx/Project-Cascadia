@@ -12,6 +12,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/dma-mapping.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
@@ -29,6 +30,40 @@
 #define FMI0_BASE		0x31200000
 #define FMI1_BASE		0x31300000
 #define FMI_WINDOW		0x100000
+
+/* CDMA engine (cdma-version 3 on S5L8942X; shared with s5l-audio, mapped without claiming). */
+#define CDMA_BASE		0x37000000
+#define CDMA_WINDOW		0x2d000
+#define CDMA_CLK_ON		0x00
+#define CDMA_CLK_OFF		0x08
+#define CDMA_CH(ch)		(0x1000u * (ch))
+#define CDMA_CSR		0x00
+#define CDMA_DCR		0x04
+#define CDMA_DAR		0x08
+#define CDMA_DBR		0x0c
+#define CDMA_MAR		0x10
+#define CDMA_CAR		0x14
+#define CDMA_ERR		0x18
+#define CDMA_CSR_RUN		BIT(0)
+#define CDMA_CSR_ABORT		BIT(1)
+#define CDMA_CSR_HALT_IE	BIT(3)
+#define CDMA_CSR_STATE		(BIT(16) | BIT(17))
+#define CDMA_CSR_RUNNING	BIT(16)
+#define CDMA_CSR_ERROR		BIT(18)
+#define CDMA_CSR_HALTED		BIT(19)
+#define CDMA_CSR_CLEAR		(BIT(18) | BIT(19) | BIT(20))
+#define CDMA_ATTR_CSR		0x02u
+#define CDMA_ATTR_RX		0x02u
+#define CDMA_CSR_START		((CDMA_ATTR_CSR << 24) | CDMA_CSR_CLEAR | \
+				 CDMA_CSR_HALT_IE | CDMA_CSR_RUN)
+#define CDMA_CMD_MEM		0x03u
+#define CDMA_CMD_LAST		BIT(8)
+#define CDMA_CMD_SIZE		32u
+#define CDMA_CMD_BYTES		(4u * CDMA_CMD_SIZE)
+#define FMI0_DMA_CH		5u
+#define FMI0_DMA_REQ		0u
+#define FMI1_DMA_CH		7u
+#define FMI1_DMA_REQ		2u
 
 /* FMI registers. */
 #define F_CONFIG		0x00
@@ -117,6 +152,7 @@
  */
 #define PPN_VERSION_1_5		0x010500
 #define RAW_UNIT_BYTES		4112u		/* 4096 data + 16 metadata */
+#define RAW_PAGE_MAX_BYTES	(SFTL_LBAS_PER_PAGE * RAW_UNIT_BYTES)
 #define UNIT_SECTOR_BYTES	1028u
 #define UNIT_SECTORS		4u
 #define RAW_UNIT_DATA1		1024u
@@ -135,6 +171,19 @@ MODULE_PARM_DESC(hold_probe, "Defer probing the hardware until cleared and bound
 static bool allow_write;
 module_param(allow_write, bool, 0444);
 MODULE_PARM_DESC(allow_write, "Permit program and erase operations");
+
+static bool use_dma;
+module_param_named(dma, use_dma, bool, 0644);
+MODULE_PARM_DESC(dma, "Read page data by CDMA instead of PIO (default 0; auto-verifies first 64 pages/bus)");
+
+static unsigned int dma_verify = 64;
+module_param(dma_verify, uint, 0444);
+MODULE_PARM_DESC(dma_verify, "CDMA pages per bus cross-checked against PIO");
+
+static unsigned long dma_verified;
+static unsigned long dma_fallbacks;
+module_param(dma_verified, ulong, 0444);
+module_param(dma_fallbacks, ulong, 0444);
 
 #if defined(CONFIG_APPLE_PPN_FAULT_INJECT) && !defined(SFTL_NO_WRITE)
 #define PPN_INJECT	1
@@ -181,11 +230,22 @@ static inline int inject_program_now(void)
 struct ppn_bus {
 	void __iomem *fmi;
 	u32 if_ctrl;			/* what a software reset writes back */
+	u32 fifo;			/* physical address of F_DATA */
+	u32 dma_ch;
+	u32 dma_req;
+	__le32 *cmds;			/* coherent CDMA command list */
+	dma_addr_t cmds_bus;
+	u8 *dma_buf;			/* RAW_PAGE_MAX_BYTES bounce buffer for CDMA */
+	u8 *vdata;			/* PIO verify data buffer */
+	u8 *vmeta;			/* PIO verify meta buffer */
+	unsigned int verify_left;
 };
 
 struct apple_ppn {
 	struct device *dev;
 	struct ppn_bus bus[NBUS];
+	void __iomem *cdma;		/* shared CDMA block, mapped without claiming */
+	bool dma_off;			/* latched true if any CDMA error/mismatch occurs */
 	struct mutex lock;
 	bool gone;
 	struct apple_ppn_geo geo;	/* from the device parameters at bring-up */
@@ -840,8 +900,127 @@ static void page_8k_order(u8 *data, u8 *meta)
 	memcpy(meta + SFTL_META_LBA, spare, SFTL_META_LBA);
 }
 
-static int read_page_once(struct apple_ppn *p, unsigned int bank, unsigned int block,
-			  unsigned int page, bool slc, u8 *data, u8 *meta, u8 *status)
+static void cdma_clock(const struct apple_ppn *p, u32 ch, bool on)
+{
+	writel(BIT(ch % 32), p->cdma + (on ? CDMA_CLK_ON : CDMA_CLK_OFF) + 4 * (ch / 32));
+}
+
+static int cdma_cancel(const struct apple_ppn *p, u32 ch_num)
+{
+	void __iomem *ch = p->cdma + CDMA_CH(ch_num);
+	u32 v;
+	int ret = 0;
+
+	cdma_clock(p, ch_num, true);
+	if ((readl(ch + CDMA_CSR) & CDMA_CSR_STATE) == CDMA_CSR_RUNNING) {
+		writel(CDMA_CSR_ABORT, ch + CDMA_CSR);
+		ret = readl_poll_timeout(ch + CDMA_CSR, v,
+					 (v & CDMA_CSR_STATE) != CDMA_CSR_RUNNING, 0, 10000);
+		if (ret)
+			dev_err(p->dev, "CDMA ch %u did not stop: CSR %08x\n", ch_num, v);
+	}
+	cdma_clock(p, ch_num, false);
+	return ret;
+}
+
+static int cdma_run(struct apple_ppn *p, const struct ppn_bus *b,
+		    u32 dst_bus, u32 len, u32 fmi_cfg, u32 fmi_pio, u32 burst_bits)
+{
+	void __iomem *ch = p->cdma + CDMA_CH(b->dma_ch);
+	u32 dcr = (b->dma_req << 16) | burst_bits | 0x08u; /* 4-byte word, dev->mem */
+	u32 csr = 0, v;
+	int ret;
+
+	memset(b->cmds, 0, CDMA_CMD_BYTES);
+	b->cmds[0] = cpu_to_le32((u32)b->cmds_bus + CDMA_CMD_SIZE);
+	b->cmds[1] = cpu_to_le32((CDMA_ATTR_RX << 24) | CDMA_CMD_LAST | CDMA_CMD_MEM);
+	b->cmds[2] = cpu_to_le32(dst_bus);
+	b->cmds[3] = cpu_to_le32(len);
+	b->cmds[8] = cpu_to_le32((u32)b->cmds_bus + 2 * CDMA_CMD_SIZE);
+	b->cmds[9] = 0;
+
+	cdma_clock(p, b->dma_ch, true);
+	writel(CDMA_CSR_CLEAR, ch + CDMA_CSR);
+	writel(CDMA_CSR_ABORT, ch + CDMA_CSR);
+	writel(dcr, ch + CDMA_DCR);
+	if ((readl(ch + CDMA_DCR) & 0x003f00feu) != dcr) {
+		dev_err(p->dev, "CDMA ch %u DCR locked (%08x != %08x)\n",
+			b->dma_ch, readl(ch + CDMA_DCR), dcr);
+		cdma_clock(p, b->dma_ch, false);
+		return -EBUSY;
+	}
+	writel(b->fifo & 0x00ffffffu, ch + CDMA_DAR);
+	writel(len, ch + CDMA_DBR);
+	dma_wmb();
+	writel((u32)b->cmds_bus, ch + CDMA_CAR);
+	writel(CDMA_CSR_START, ch + CDMA_CSR);
+
+	wr(b, F_STATUS, STATUS_DONE);
+	wr(b, F_CONFIG, fmi_cfg);
+	wr(b, F_PIO, fmi_pio);
+	wr(b, F_CONTROL, CONTROL_RX);
+
+	ret = readl_poll_timeout(b->fmi + F_STATUS, v, v & STATUS_DONE, 0, WAIT_PHASE_US);
+	if (!ret) {
+		wr(b, F_STATUS, STATUS_DONE);
+		ret = readl_poll_timeout(ch + CDMA_CSR, csr,
+					 csr & (CDMA_CSR_ERROR | CDMA_CSR_HALTED),
+					 0, WAIT_STATUS_US);
+	}
+	if (!ret && ((csr & CDMA_CSR_ERROR) || readl(ch + CDMA_DBR)))
+		ret = -EIO;
+	if (ret) {
+		dev_err(p->dev,
+			"CDMA ch %u len %u failed (%d): CSR=%08x DCR=%08x DBR=%08x MAR=%08x CAR=%08x ERR=%08x FMI_ST=%08x FIFO=%08x\n",
+			b->dma_ch, len, ret, readl(ch + CDMA_CSR), readl(ch + CDMA_DCR),
+			readl(ch + CDMA_DBR), readl(ch + CDMA_MAR), readl(ch + CDMA_CAR),
+			readl(ch + CDMA_ERR), rd(b, F_STATUS), rd(b, F_DMA_STATUS));
+		cdma_cancel(p, b->dma_ch);
+		return -EAGAIN;
+	}
+	writel(CDMA_CSR_HALTED, ch + CDMA_CSR);
+	cdma_clock(p, b->dma_ch, false);
+	return 0;
+}
+
+static int cdma_read_page(struct apple_ppn *p, const struct ppn_bus *b, u8 *data, u8 *meta)
+{
+	unsigned int body_bytes = p->geo.units * SFTL_LBA_SIZE;
+	unsigned int tail_bytes = p->geo.units * SFTL_META_LBA;
+	unsigned int raw_bytes = body_bytes + tail_bytes;
+	dma_addr_t addr;
+	unsigned int u;
+	int ret;
+
+	addr = dma_map_single(p->dev, b->dma_buf, raw_bytes, DMA_FROM_DEVICE);
+	if (dma_mapping_error(p->dev, addr))
+		return -EAGAIN;
+
+	/* Run 1: body_bytes/1024 x 1024-byte sectors (32-word bursts, burst_bits=0x50, F_CONFIG=5). */
+	ret = cdma_run(p, b, (u32)addr, body_bytes, PIO_CONFIG_DATA,
+		       (1024u << 8) | (body_bytes / 1024u), 0x50u);
+	/* Run 2: tail_bytes tail (1-word bursts, burst_bits=0x00, F_CONFIG=0). */
+	if (!ret)
+		ret = cdma_run(p, b, (u32)addr + body_bytes, tail_bytes,
+			       PIO_CONFIG_ID, (tail_bytes << 8) | 1u, 0x00u);
+
+	dma_unmap_single(p->dev, addr, raw_bytes, DMA_FROM_DEVICE);
+	if (ret)
+		return ret;
+
+	for (u = 0; u < p->geo.units; u++) {
+		const u8 *src = b->dma_buf + u * (RAW_UNIT_DATA1 + RAW_UNIT_META + RAW_UNIT_DATA2);
+
+		memcpy(data + u * SFTL_LBA_SIZE, src, RAW_UNIT_DATA1);
+		memcpy(meta + u * SFTL_META_LBA, src + RAW_UNIT_DATA1, RAW_UNIT_META);
+		memcpy(data + u * SFTL_LBA_SIZE + RAW_UNIT_DATA1,
+		       src + RAW_UNIT_DATA1 + RAW_UNIT_META, RAW_UNIT_DATA2);
+	}
+	return 0;
+}
+
+static int read_page_pio(struct apple_ppn *p, unsigned int bank, unsigned int block,
+			 unsigned int page, bool slc, u8 *data, u8 *meta, u8 *status)
 {
 	const struct ppn_bus *b = &p->bus[bank & 1];
 	u8 st;
@@ -873,6 +1052,92 @@ out:
 	ce_deselect(b);
 	bus_soft_reset(b);
 	return ret;
+}
+
+static int read_page_once(struct apple_ppn *p, unsigned int bank, unsigned int block,
+			  unsigned int page, bool slc, u8 *data, u8 *meta, u8 *status)
+{
+	struct ppn_bus *b = &p->bus[bank & 1];
+	bool want_dma = READ_ONCE(use_dma) && !p->dma_off && p->cdma && b->cmds;
+	u8 st;
+	int ret;
+
+	if (!want_dma)
+		return read_page_pio(p, bank, block, page, slc, data, meta, status);
+
+	bus_soft_reset(b);
+	ce_select(b);
+	clear_events(b);
+	ret = cmd_read_full(b, make_row(p, bank >> 1, block, page, slc), p->geo.units,
+			    p->geo.full_addr_bytes);
+	if (!ret)
+		ret = op_status(b, &st);
+	if (ret) {
+		ce_deselect(b);
+		bus_soft_reset(b);
+		return ret;
+	}
+	*status = st;
+	if (!(st & ST_GENERAL_ERR)) {
+		ret = cmd_only(b, OP_DATA_OUT);
+		if (!ret)
+			ret = cdma_read_page(p, b, data, meta);
+		wr(b, F_CONTROL, CONTROL_STOP);
+		if (!ret)
+			ret = cmd_only(b, OP_END);
+		else
+			cmd_only(b, OP_END);
+		if (!ret && p->geo.units == 2)
+			page_8k_order(data, meta);
+	}
+	ce_deselect(b);
+	bus_soft_reset(b);
+
+	if (ret == -EAGAIN || ret == -EBUSY) {
+		dev_warn(p->dev, "bus %u: CDMA read failed (%d); disabling CDMA and falling back to PIO\n",
+			 bank & 1, ret);
+		p->dma_off = true;
+		dma_fallbacks++;
+		return read_page_pio(p, bank, block, page, slc, data, meta, status);
+	}
+	if (ret)
+		return ret;
+
+	/* Cross-check first dma_verify good pages per bus against PIO. */
+	if (st == SFTL_ST_OK && b->verify_left > 0) {
+		unsigned int data_bytes = p->geo.units * SFTL_LBA_SIZE;
+		unsigned int meta_bytes = p->geo.units * SFTL_META_LBA;
+		u8 vst = 0;
+		int vr = read_page_pio(p, bank, block, page, slc, b->vdata, b->vmeta, &vst);
+
+		if (vr || vst != st ||
+		    memcmp(data, b->vdata, data_bytes) ||
+		    memcmp(meta, b->vmeta, meta_bytes)) {
+			unsigned int off;
+
+			for (off = 0; off < data_bytes && data[off] == b->vdata[off]; off++)
+				;
+			dev_err(p->dev,
+				"bus %u: CDMA verify mismatch on bank %u blk %u pg %u (vr=%d st=%#x vst=%#x first_data_diff=%u meta_diff=%d); disabling CDMA\n",
+				bank & 1, bank, block, page, vr, st, vst, off,
+				memcmp(meta, b->vmeta, meta_bytes) != 0);
+			p->dma_off = true;
+			dma_fallbacks++;
+			if (!vr && !(vst & ST_GENERAL_ERR)) {
+				memcpy(data, b->vdata, data_bytes);
+				memcpy(meta, b->vmeta, meta_bytes);
+				*status = vst;
+				return 0;
+			}
+			return vr ? vr : -EIO;
+		}
+		b->verify_left--;
+		dma_verified++;
+		if (b->verify_left == 0)
+			dev_info(p->dev, "bus %u: CDMA verified against PIO on %u pages\n",
+				 bank & 1, dma_verify);
+	}
+	return 0;
 }
 
 int apple_ppn_read_page(struct apple_ppn *p, unsigned int bank, unsigned int block,
@@ -1157,6 +1422,42 @@ static int apple_ppn_probe(struct platform_device *pdev)
 	p->bus[1].fmi = devm_ioremap(dev, FMI1_BASE, FMI_WINDOW);
 	if (!p->bus[0].fmi || !p->bus[1].fmi)
 		return -ENOMEM;
+
+	/* Optional CDMA read engine: shared with s5l-audio, so map without claiming. */
+	if (!dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32))) {
+		p->cdma = devm_ioremap(dev, CDMA_BASE, CDMA_WINDOW);
+		if (p->cdma) {
+			static const u32 chs[NBUS] = { FMI0_DMA_CH, FMI1_DMA_CH };
+			static const u32 reqs[NBUS] = { FMI0_DMA_REQ, FMI1_DMA_REQ };
+			static const u32 fifos[NBUS] = { FMI0_BASE + F_DATA, FMI1_BASE + F_DATA };
+			unsigned int i;
+
+			for (i = 0; i < NBUS; i++) {
+				struct ppn_bus *b = &p->bus[i];
+
+				b->fifo = fifos[i];
+				b->dma_ch = chs[i];
+				b->dma_req = reqs[i];
+				b->verify_left = dma_verify;
+				b->dma_buf = devm_kmalloc(dev, RAW_PAGE_MAX_BYTES, GFP_KERNEL);
+				b->vdata = devm_kmalloc(dev, SFTL_PAGE_SIZE, GFP_KERNEL);
+				b->vmeta = devm_kmalloc(dev, SFTL_META_PAGE, GFP_KERNEL);
+				b->cmds = dmam_alloc_coherent(dev, CDMA_CMD_BYTES,
+							      &b->cmds_bus, GFP_KERNEL);
+				if (!b->dma_buf || !b->vdata || !b->vmeta || !b->cmds) {
+					p->bus[0].cmds = NULL;
+					p->bus[1].cmds = NULL;
+					p->cdma = NULL;
+					dev_warn(dev, "CDMA alloc failed: PIO only\n");
+					break;
+				}
+			}
+			if (p->cdma)
+				dev_info(dev, "CDMA ready (bus0 ch%u/req%u, bus1 ch%u/req%u, dma=%d)\n",
+					 FMI0_DMA_CH, FMI0_DMA_REQ, FMI1_DMA_CH, FMI1_DMA_REQ,
+					 READ_ONCE(use_dma));
+		}
+	}
 
 	ret = ppn_bringup(p);
 	if (ret)
