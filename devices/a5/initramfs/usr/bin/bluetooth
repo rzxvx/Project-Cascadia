@@ -12,7 +12,7 @@
 #   bluetooth forget NAME|ADDR    unpair
 #   bluetooth auto on|off         start at boot, so paired devices come back
 #
-# NAME is any part of the name the device advertises, case ignored.  bluez and
+# NAME is a unique part of the advertised name, case ignored.  bluez and
 # dbus are in the image (scripts/add-base-packages.sh); on an NFS root seeded
 # before that, this installs them with apk.  Pairings live in
 # /var/lib/bluetooth -- on the NFS root for good, in a RAM boot until the next
@@ -37,7 +37,16 @@ need_tools() {
 # pidof, not pgrep -x: busybox's pgrep -x never matched bluetoothd
 running() { pidof bluetoothd >/dev/null 2>&1; }
 # Always with a timeout: without bluetoothd, bluetoothctl waits for it forever.
-ctl() { bluetoothctl --timeout "${T:-5}" "$@" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g'; }
+# Do not let sed hide a failed command or accept a partial list on timeout.
+ctl() {
+    # A scan can print a long stream of events. Both callers discard it.
+    if [ "$1" = scan ]; then
+        bluetoothctl --timeout "${T:-5}" "$@" 2>/dev/null
+        return
+    fi
+    reply=$(bluetoothctl --timeout "${T:-5}" "$@" 2>/dev/null) || return 1
+    printf '%s\n' "$reply" | sed 's/\x1b\[[0-9;]*m//g'
+}
 powered() { ctl show | grep -q 'Powered: yes'; }
 
 # The system bus first -- bluetoothd is nothing but a bus service -- then the
@@ -73,20 +82,42 @@ stop() {
     while running && [ $i -lt 20 ]; do sleep 0.25; i=$((i + 1)); done
 }
 
-is_addr() { echo "$1" | grep -qiE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'; }
+is_addr() { printf '%s\n' "$1" | grep -qiE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'; }
 
-# lookup NAME|ADDR -- the address; a name not seen yet sends it scanning once
+# An empty result is meaningful only if the controller still answers. Check
+# every row before using this list to select a device or verify a removal.
+device_list() {
+    rows=$(ctl devices) || return 1
+    if [ -z "$rows" ]; then
+        ctl show | grep -q '^Controller '
+        return
+    fi
+    printf '%s\n' "$rows" | LC_ALL=C awk '
+        $1 != "Device" || $2 !~ /^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$/ { exit 1 }
+        { a = toupper($2); sub(/^[[:space:]]*Device[[:space:]]+[^[:space:]]+[[:space:]]*/, "")
+          gsub(/[[:cntrl:]]/, " "); print a "\t" $0 }'
+}
+
+# Match the name only. ENVIRON preserves literal backslashes unlike awk -v.
+# Count distinct addresses rather than picking the first device in range.
 lookup() {
-    if is_addr "$1"; then echo "$1" | tr 'a-f' 'A-F'; return 0; fi
-    a=$(ctl devices | awk -v n="$1" 'BEGIN { n = tolower(n) }
-        $1 == "Device" && index(tolower(substr($0, index($0, $3))), n) { print $2; exit }')
+    if is_addr "$1"; then printf '%s\n' "$1" | tr 'a-f' 'A-F'; return 0; fi
+    list=$(device_list) || die "could not list Bluetooth devices"
+    a=$(printf '%s\n' "$list" | QUERY="$1" LC_ALL=C awk -F '\t' '
+        BEGIN { query = tolower(ENVIRON["QUERY"]) }
+        NF == 2 && index(tolower($2), query) && !seen[$1]++ { addr = $1; count++ }
+        END { if (count == 1) print addr; else if (count > 1) print "ambiguous" }') \
+        || die "could not search Bluetooth devices"
+    if [ "$a" = ambiguous ]; then
+        die "more than one device matches \"$1\". Use the address from 'bluetooth scan'."
+    fi
     if [ -z "$a" ] && [ -z "$2" ]; then
         say "Looking for \"$1\"..." >&2
         T=10 ctl scan on >/dev/null
         lookup "$1" again; return $?
     fi
-    [ -n "$a" ] || return 1
-    echo "$a"
+    [ -n "$a" ] || die "no device \"$1\" found. Check its name or pairing mode."
+    say "$a"
 }
 
 prop() { ctl info "$1" | sed -n "s/^[[:space:]]*$2: //p" | head -1; }
@@ -99,7 +130,7 @@ until_prop() {
         sleep 0.5; i=$((i + 1))
     done
 }
-name_of() { n=$(prop "$1" Name); echo "${n:-$1}"; }
+name_of() { n=$(prop "$1" Name | tr -d '[:cntrl:]'); say "${n:-$1}"; }
 
 # pair ADDR -- in a bluetoothctl that lives as long as the pairing does: the
 # agent has to be there to be asked.  NoInputNoOutput is "just works", which
@@ -169,6 +200,18 @@ status() {
     say "  bluetooth auto on|off           start at boot"
 }
 
+# Reject an empty or multiline selector before it can reach the radio.
+case "$1" in
+    pair|connect|disconnect|forget)
+        case "$2" in
+            *[[:cntrl:]]*) die "invalid device name" ;;
+            *[![:space:]]*) ;;
+            *) die "usage: bluetooth $1 NAME|ADDRESS" ;;
+        esac
+        [ "$#" = 2 ] || { [ "$1" = pair ] && [ "$#" = 3 ] && [ "$3" = code ]; } \
+            || die "quote names with spaces. Only pair accepts an extra 'code' argument." ;;
+esac
+
 case "$1" in
     ""|status)
         status ;;
@@ -181,27 +224,31 @@ case "$1" in
         t=${2:-10}
         say "Scanning for $t s..."
         T=$t ctl scan on >/dev/null
-        ctl devices | awk '$1 == "Device" {
-            addr = $2; name = substr($0, index($0, $3))
-            if (name == addr || name ~ /^([0-9A-F]{2}-){5}[0-9A-F]{2}$/) name = "(no name)"
+        list=$(device_list) || die "could not list Bluetooth devices"
+        printf '%s\n' "$list" | awk -F '\t' 'NF {
+            addr = $1; name = $2
+            if (!length(name) || name == addr || name ~ /^([0-9A-F]{2}-){5}[0-9A-F]{2}$/) name = "(no name)"
             printf "%s  %s\n", addr, name }' | sort -k2 ;;
     pair)
-        [ -n "$2" ] || die "usage: bluetooth pair NAME|ADDRESS [code]"
         start
-        a=$(lookup "$2") || die "\"$2\" is not in range -- is it in its pairing mode?"
+        a=$(lookup "$2") || exit 1
         say "Pairing with $(name_of "$a") ($a)..."
         if pair "$a" "$3"; then
-            [ "$(prop "$a" Connected)" = yes ] && say "Paired and connected." \
-                || say "Paired; 'bluetooth connect $2' connects it."
+            until_prop "$a" Paired yes 3 || die "could not verify pairing with $a"
+            [ "$(prop "$a" Trusted)" = yes ] || die "paired, but could not verify trust for $a"
+            case "$(prop "$a" Connected)" in
+                yes) say "Paired and connected." ;;
+                no)  say "Paired. To connect, use 'bluetooth connect $a'." ;;
+                *)   die "paired, but could not verify the connection to $a" ;;
+            esac
         else
             say "Pairing failed."
-            [ "$3" = code ] || say "If the device wants a code: bluetooth pair \"$2\" code"
+            [ "$3" = code ] || say "If the device wants a code: bluetooth pair $a code"
             exit 1
         fi ;;
     connect|disconnect|forget)
-        [ -n "$2" ] || die "usage: bluetooth $1 NAME|ADDRESS"
         start
-        a=$(lookup "$2" no-scan) || a=$(lookup "$2") || die "no device \"$2\" known"
+        a=$(lookup "$2") || exit 1
         n=$(name_of "$a")
         # A trusted device often reconnects by itself, and connect then
         # answers "In Progress": so the answer is the device's state, not
@@ -214,10 +261,12 @@ case "$1" in
             disconnect)
                 T=10 ctl disconnect "$a" >/dev/null
                 until_prop "$a" Connected no 10 && say "Disconnected: $n." \
-                    || die "$n is still connected" ;;
+                    || die "could not verify that $n disconnected" ;;
             forget)
-                T=10 ctl remove "$a" >/dev/null
-                ctl devices | grep -q "$a" && die "$n is still known" || say "Forgot $n." ;;
+                T=10 ctl remove "$a" >/dev/null || die "could not remove $n"
+                list=$(device_list) || die "could not verify removal of $n"
+                printf '%s\n' "$list" | awk -v a="$a" '$1 == a { exit 1 }' || die "$n is still known"
+                say "Forgot $n." ;;
         esac ;;
     auto)
         case "$2" in

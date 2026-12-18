@@ -347,10 +347,14 @@ firmware`, `ok: Bluetooth firmware from the IPSW`). On the iPad:
 ```sh
 bluetooth                     # where things stand, and what to type next
 bluetooth scan
-bluetooth pair "TH40"         # any part of the name; the device in pairing mode
+bluetooth pair "TH40"         # use a unique part of the name with the device in pairing mode
 bluetooth auto on             # start at boot, so paired devices reconnect
 bluetooth forget "TH40"
 ```
+
+A name can match any part of the device name, ignoring case. Quote names
+that contain spaces. If several devices match, use the full address shown
+by `bluetooth scan` for pairing, connecting, disconnecting or forgetting.
 
 A keyboard or a mouse pairs without a code, connects, and types into the
 console (and into X). If a device insists on a code, `bluetooth pair NAME
