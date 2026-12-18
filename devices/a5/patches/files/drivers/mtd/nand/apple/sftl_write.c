@@ -210,8 +210,8 @@ static u64 take_weave(struct sftl *fs)
 	return fs->next_weave++;
 }
 
-/* Start a page at the frontier; returns the batch index. */
-static unsigned int page_begin(struct sftl *fs)
+/* On success, return the new batch index through index. */
+static int page_begin(struct sftl *fs, unsigned int *index)
 {
 	struct sftl_writer *w = fs->wr;
 	unsigned int idx = w->npages;
@@ -219,7 +219,8 @@ static unsigned int page_begin(struct sftl *fs)
 	u32 vba = sftl_vba(w->fr.sb, w->fr.next);
 	u32 bank, page, slot;
 
-	sftl_locate(fs, vba, &bank, &page, &slot);
+	if (!sftl_locate(fs, vba, &bank, &page, &slot))
+		return fail_wedge(fs, "invalid frontier address", -EIO);
 	p->bank = (u8)bank;
 	p->slc = false;
 	p->block = (u16)w->fr.sb;
@@ -227,7 +228,8 @@ static unsigned int page_begin(struct sftl *fs)
 	p->data = w->pool + idx * SFTL_PAGE_SIZE;
 	p->meta = w->meta_pool + idx * SFTL_META_PAGE;
 	w->npages++;
-	return idx;
+	*index = idx;
+	return 0;
 }
 
 /* Fill slot of the current page.  src == NULL with lba == PAD writes zeros. */
@@ -301,7 +303,9 @@ static int frontier_close(struct sftl *fs)
 			if (ret)
 				return ret;
 		}
-		idx = page_begin(fs);
+		ret = page_begin(fs, &idx);
+		if (ret)
+			return ret;
 		for (s = 0; s < SFTL_LBAS_PER_PAGE; s++)
 			slot_fill(fs, idx, s, SFTL_TOKEN_PAD, NULL, SFTL_MT_USER, 0, false);
 	}
@@ -329,8 +333,9 @@ static int frontier_close(struct sftl *fs)
 	for (i = 0; i < np; i++) {
 		u32 bank, page, slot;
 
-		sftl_locate(fs, sftl_vba(sb, fr->capacity - nb + i * SFTL_LBAS_PER_PAGE),
-			    &bank, &page, &slot);
+		if (!sftl_locate(fs, sftl_vba(sb, fr->capacity - nb + i * SFTL_LBAS_PER_PAGE),
+				 &bank, &page, &slot))
+			return fail_wedge(fs, "invalid BTOC address", -EIO);
 		prog[i].bank = (u8)bank;
 		prog[i].slc = false;
 		prog[i].block = (u16)sb;
@@ -691,7 +696,9 @@ static int gc_move(struct sftl *fs, const u32 *list, u32 n)
 		ret = ensure_room(fs);
 		if (ret)
 			return ret;
-		idx = page_begin(fs);
+		ret = page_begin(fs, &idx);
+		if (ret)
+			return ret;
 		for (s = 0; s < SFTL_LBAS_PER_PAGE; s++) {
 			u32 lba;
 
@@ -774,7 +781,9 @@ static int frontier_fail(struct sftl *fs, const char *what, int err)
 		ret = ensure_room(fs);
 		if (ret)
 			goto out;
-		idx = page_begin(fs);
+		ret = page_begin(fs, &idx);
+		if (ret)
+			goto out;
 		for (s = 0; s < SFTL_LBAS_PER_PAGE; s++) {
 			const u8 *m = rm + (i + s) * SFTL_META_LBA;
 
@@ -941,7 +950,9 @@ int sftl_write(struct sftl *fs, u32 lba, u32 count, const u8 *src)
 		ret = ensure_room(fs);
 		if (ret)
 			return ret;
-		idx = page_begin(fs);
+		ret = page_begin(fs, &idx);
+		if (ret)
+			return ret;
 		for (s = 0; s < SFTL_LBAS_PER_PAGE; s++) {
 			u32 l = base + s;
 
