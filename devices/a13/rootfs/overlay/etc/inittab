@@ -1,4 +1,4 @@
-# /etc/inittab - BusyBox init for N104AP. The initramfs has done the boot
+# /etc/inittab - BusyBox init for the A13 boards (N104AP, J181AP). The initramfs has done the boot
 # (USB gadget, usb0, the NFS mount); a13-init starts the services.
 ::sysinit:/sbin/a13-init
 

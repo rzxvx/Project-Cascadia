@@ -59,6 +59,8 @@ GFXF_SHA256=77c16cca6606153d16b6c8c0770316b75d2d4b194262aabb45d0461ba8d5edf7   #
 PMPF_SHA256=a8ad613f68c8e0c12813c6bad7b604d77731f2968b34c2e52a4e6bde7ac55e67   # t8030pmp.im4p
 OSDMG=078-23869-318.dmg                 # the root filesystem ("OS" in BuildManifest)
 PHONE=${PHONE:-root@172.16.42.1}
+# the phone's ssh host key changes with every rebuilt image; this is a direct USB link
+PHONE_SSH="-o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 # the iPad 9 (j181)
 IPSW_J181_BT="https://updates.cdn-apple.com/2023WinterSeed/fullrestores/032-66018/78CFB965-1355-430C-A742-6300682CC2F7/iPad_10.2_2021_16.4_20E246_Restore.ipsw"
 OSDMG_J181_BT=078-24427-317.dmg         # its root filesystem (BlueTool)
@@ -310,6 +312,7 @@ else
             || fail "ipsw could not fetch the 27.2.1 root filesystem"
         aeafile=$(find "$aea" -name '*.dmg.aea' | head -n 1)
         [ -n "$aeafile" ] || fail "no .dmg.aea from ipsw"
+        mkdir -p "$aea/dec"
         ipsw fw aea "$aeafile" -o "$aea/dec" >/dev/null || fail "could not decrypt $aeafile"
         dec=$(find "$aea/dec" -name '*.dmg' | head -n 1)
         x7z "${dec#$CACHE/}" "'$wifi_dir'" || fail "could not read the firmware out of the 27.2.1 root filesystem"
@@ -387,7 +390,7 @@ if [ "$BOARD" = n104 ]; then
 say "this phone's calibration (syscfg)"
 if [ -s "$INPUTS/syscfg.bin" ]; then
     note "ok: syscfg.bin (already there)"
-elif ssh -o ConnectTimeout=5 -o BatchMode=yes "$PHONE" \
+elif ssh $PHONE_SSH "$PHONE" \
         'blockdev --setro /dev/nvme0n3 && dd if=/dev/nvme0n3 bs=4096 2>/dev/null' > "$tmp/syscfg" 2>/dev/null \
      && python3 -I "$A13/tools/syscfg.py" "$tmp/syscfg" keys >/dev/null 2>&1; then
     cp "$tmp/syscfg" "$INPUTS/syscfg.bin"
@@ -413,7 +416,7 @@ fi
 #      format, unpack Alpine (and the Wi-Fi networks the phone knows)
 
 say "internal storage (NVMe)"
-phone() { ssh -o ConnectTimeout=5 -o BatchMode=yes "$PHONE" "$@"; }
+phone() { ssh $PHONE_SSH "$PHONE" "$@"; }
 erase_ok() {
     ans=${NVME:-}
     if [ -z "$ans" ] && [ -t 0 ]; then

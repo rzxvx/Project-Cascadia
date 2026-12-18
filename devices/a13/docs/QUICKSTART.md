@@ -41,6 +41,8 @@ tree and the same steps: put `--device ipad9` after `a13` in every command
   device mode the way iOS does). m1n1's proxy mode (`boot proxy`) has USB too.
 - **RAM** is 3 GB: the Alpine in RAM is capped at 1900 MB. The internal storage
   (below) is a better home.
+- **Suspend is broken.** Do not suspend the iPad (desktop power menus included): it
+  hangs and needs a re-pwn. See `ipad9/README.md`.
 - **ipsw:** 3.1.714 or 3.1.739.
 
 ```bash

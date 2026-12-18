@@ -24,6 +24,8 @@ docker run --rm --platform linux/arm64 \
     apk add --root /r --initdb --keys-dir /etc/apk/keys \
         --repositories-file /overlay/etc/apk/repositories $PACKAGES
     cp -a /overlay/. /r/
+    [ \"${A13_BOARD:-n104}\" != j181 ] || echo j181 > /r/etc/hostname
+    if [ \"${A13_BOARD:-n104}\" = j181 ]; then mv /r/etc/motd.j181 /r/etc/motd; else rm /r/etc/motd.j181; fi
     # root logs in with a key only (ssh) or through the serial autologin
     sed -i "s/^root::/root:*:/" /r/etc/shadow
     chmod 755 /r/sbin/a13-init

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# make-initramfs.sh - tiny arm64 initramfs for the N104AP bring-up boots.
+# make-initramfs.sh - tiny arm64 initramfs for the A13 bring-up boots (iPhone 11 N104AP, iPad 9 J181AP).
 #
 # A static busybox and an /init that mounts the basics, prints a marker on the
 # console (the screen, via fbcon), then brings up a USB device-mode gadget
@@ -59,7 +59,7 @@ docker run --rm --platform linux/arm64 \
     echo "root:x:0:0:root:/root:/bin/sh" > "$root/etc/passwd"
     echo "root:x:0:" > "$root/etc/group"
     echo "/bin/sh" > "$root/etc/shells"
-    echo "n104" > "$root/etc/hostname"
+    if [ "$BOARD" = j181 ]; then echo j181; else echo n104; fi > "$root/etc/hostname"
     cat > "$root/etc/udhcpd.conf" <<"EOF2"
 start 172.16.42.2
 end 172.16.42.2
@@ -125,10 +125,10 @@ mount -t configfs none /sys/kernel/config
 mount -t tmpfs none /tmp
 mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
 IPAD9=0; grep -q j181 /proc/device-tree/compatible 2>/dev/null && IPAD9=1
-hostname n104
+if [ $IPAD9 = 1 ]; then hostname j181; BNAME=J181AP; PRODUCT="iPad 9 Linux"; else hostname n104; BNAME=N104AP; PRODUCT="iPhone 11 Linux"; fi
 echo
 echo "########################################"
-echo "##  N104AP: Linux reached userspace.  ##"
+echo "##  $BNAME: Linux reached userspace.  ##"
 echo "########################################"
 uname -a
 
@@ -279,9 +279,9 @@ else
     echo 0x02 > bDeviceSubClass
     echo 0x01 > bDeviceProtocol
     mkdir -p strings/0x409
-    echo "N104AP-linux" > strings/0x409/serialnumber
+    echo "$BNAME-linux" > strings/0x409/serialnumber
     echo "Linux" > strings/0x409/manufacturer
-    echo "iPhone 11 Linux" > strings/0x409/product
+    echo "$PRODUCT" > strings/0x409/product
     mkdir -p configs/c.1/strings/0x409
     echo "ACM + ECM" > configs/c.1/strings/0x409/configuration
     echo 250 > configs/c.1/MaxPower

@@ -71,6 +71,19 @@ board (`A13_BOARD=j181 ./cascadia a13 release a13-j181-TAG`).
 The GPU (no driver; the DTS reserves nothing for it), backlight, audio and the
 volume-down key.
 
+## Known broken: suspend
+
+**Suspend does not work. Do not suspend the iPad** (not from a desktop's power
+menu, not with `echo freeze > /sys/power/state`). `/sys/power/state` lists
+`freeze mem` (`mem_sleep` is `s2idle`), but a real suspend leaves the screen on
+and black and the iPad unusable until it is re-pwned. Staged with
+`/sys/power/pm_test` on a clean boot: `freezer` and `devices` pass (the touch
+controller reloads its firmware and comes back, in about 10 s), and
+`platform` (the late and no-IRQ device phases) hangs the iPad -- the USB link is
+gone and it never resumes. Which driver stalls is not known. On a root where
+`/run/cascadia/firmware` is hidden (for example by a second tmpfs on `/run`),
+touch also fails to resume (`apple_z2_resume returns -2`).
+
 ## Tested on an iPad12,1
 
 Booted with the iPadOS 16.4 chain: the internal NVMe probes (write gate closed

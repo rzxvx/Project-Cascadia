@@ -103,4 +103,5 @@ if [ -f out/alpine.rdsk.img4 ]; then
 fi
 irecovery -f out/m1n1-linux.rkrn.img4
 irecovery -c bootx
-echo 'bootx submitted. ~30 s later: ssh root@172.16.42.1  (or screen /dev/cu.usbmodemN104AP_linux1)'
+SERIAL=$(echo "$WANT_MODEL" | tr a-z A-Z)
+echo "bootx submitted. ~30 s later: ssh root@172.16.42.1  (or screen /dev/cu.usbmodem${SERIAL}_linux1)"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# wifi -- Wi-Fi on the iPhone 11 (BCM4378 on PCIe, wlan0), the short way.
+# wifi -- Wi-Fi on the iPhone 11 (BCM4378) and iPad 9 (BCM4355), on PCIe as wlan0, the short way.
 #
 #   wifi                        where things stand, and what to type next
 #   wifi scan                   the networks in range
