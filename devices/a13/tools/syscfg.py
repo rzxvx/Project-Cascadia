@@ -6,6 +6,7 @@ print what the device tree needs from it, for boot/package.sh.
 
   syscfg.py SYSCFG.bin keys            all keys and their sizes
   syscfg.py SYSCFG.bin get KEY OUT     write one key's data to OUT
+  syscfg.py OUT pack KEY=FILE...       make a syscfg from files (the iPad 9's, from iOS's IORegistry)
 
 Format (version 2): header "SCfg" (LE "gfCS"), size, max size, version,
 big size, key count; then entries: 4-byte key (reversed) + 16 bytes of data,
@@ -36,7 +37,27 @@ def parse(data):
     return keys
 
 
+def pack(items):
+    """items: [(key, data)]. Every key is a "CNTB" entry (data after the table), as
+    in the files the phone's NAND holds for long values; short ones are padded to 16."""
+    hdr, tab = 0x18, 20 * len(items)
+    off = hdr + tab
+    entries, blobs = b"", b""
+    for k, d in items:
+        entries += b"CNTB"[::-1] + k.encode("latin1")[::-1] + struct.pack("<III", len(d), off + len(blobs), 0xFFFFFFFF)
+        blobs += d
+    total = hdr + tab + len(blobs)
+    return struct.pack("<4sIIIII", b"gfCS", hdr + tab, total, 2, 0, len(items)) + entries + blobs
+
+
 def main():
+    if len(sys.argv) >= 3 and sys.argv[2] == "pack":
+        items = []
+        for a in sys.argv[3:]:
+            k, f = a.split("=", 1)
+            items.append((k, open(f, "rb").read()))
+        open(sys.argv[1], "wb").write(pack(items))
+        return
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
     keys = parse(open(sys.argv[1], "rb").read())

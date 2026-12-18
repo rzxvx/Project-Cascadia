@@ -108,8 +108,8 @@ cmd_doctor() {
     if have ipsw; then
         iv=$(ipsw version 2>/dev/null || echo "?")
         case "$iv" in
-            *3.1.714*) note "ok:      ipsw ($iv)" ;;
-            *)         note "WARNING: ipsw $iv -- tested with 3.1.714; other versions may differ"; rc=1 ;;
+            *3.1.714*|*3.1.739*) note "ok:      ipsw ($iv)" ;;
+            *)         note "WARNING: ipsw $iv -- tested with 3.1.714 and 3.1.739; other versions may differ"; rc=1 ;;
         esac
     else
         note "MISSING: ipsw -- pack needs it (https://github.com/blacktop/ipsw)"; rc=1
@@ -153,13 +153,13 @@ cmd_doctor() {
 
     say "inputs ($IN/)"
     inputs_ok=true
-    if [ "$A13_BOARD" = j181 ]; then inputs_list="iBSS.j181.24B156.sigpatched.raw IM4M DeviceTree.j181.rdtr.img4 empty.rtsc.img4"
+    if [ "$A13_BOARD" = j181 ]; then inputs_list="iBSS.j181.20E246.sigpatched.raw IM4M DeviceTree.j181.rdtr.img4 empty.rtsc.img4"
     else inputs_list="iBSS.n104.20E247.sigpatched.raw IM4M DeviceTree.n104.rdtr.img4 empty.rtsc.img4"; fi
     for f in $inputs_list; do
         if [ -f "$IN/$f" ]; then note "ok:      $f"
         else note "missing: $f"; inputs_ok=false; fi
     done
-    $inputs_ok || note "         run: ./cascadia a13 inputs  (iPad 9: see docs/ipad9/README.md)"
+    $inputs_ok || { [ "$A13_BOARD" = j181 ] && note "         run: IM4M=/path/to/IM4M ./cascadia a13 --device ipad9 inputs" || note "         run: ./cascadia a13 inputs"; }
 
     if [ "$A13_BOARD" = j181 ]; then say "firmware (yours, docs/ipad9/README.md; none of it is needed to boot)"
     else say "periphery (./cascadia a13 periphery; none of it is needed to boot)"; fi
@@ -250,7 +250,7 @@ cmd_boot() {
     # ios: the GPU bisect, iOS's kernel by this path (boot-from-recovery.sh)
     [ "${1:-}" = ios ] || [ -f "boot/out/$img" ] || fail "no boot/out/$img -- run: ./cascadia a13 pack"
 
-    if [ "$A13_BOARD" = j181 ]; then IBSS="${IBSS:-$IN/iBSS.j181.24B156.sigpatched.raw}"
+    if [ "$A13_BOARD" = j181 ]; then IBSS="${IBSS:-$IN/iBSS.j181.20E246.sigpatched.raw}"
     else IBSS="${IBSS:-$IN/iBSS.n104.20E247.sigpatched.raw}"; fi
     [ -f "$IBSS" ] || fail "no $IBSS -- run: ./cascadia a13 inputs"
 
@@ -265,7 +265,9 @@ cmd_boot() {
 
     say "pwned DFU → iBSS (usbliter8)"
     note "plug in the iPhone in DFU, then connect usbliter8"
-    "$U8" boot "$IBSS"
+    # the device re-enumerates as the iBSS takes over: pyusb often ends with "No such
+    # device" -- the wait for Recovery below is the real check
+    "$U8" boot "$IBSS" || note "usbliter8ctl ended with a USB error (expected: the device re-enumerates)"
 
     say "waiting for Recovery mode"
     tries=0
@@ -308,8 +310,7 @@ case "${1:-}" in
     doctor)  cmd_doctor ;;
     inputs)  if [ "$A13_BOARD" = j181 ]; then shift; bash "$A13/tools/make-inputs-j181.sh" "$@"
              else bash "$A13/tools/make-inputs.sh"; fi ;;
-    periphery) [ "$A13_BOARD" = n104 ] || fail "periphery is iPhone 11 only -- the iPad 9's firmware is in docs/ipad9/README.md"
-               bash "$A13/tools/make-periphery.sh" ;;
+    periphery) bash "$A13/tools/make-periphery.sh" ;;
     recalibrate) [ "$A13_BOARD" = n104 ] || fail "recalibrate is iPhone 11 only"
                  python3 -I "$A13/tools/touchcal.py" "${PHONE:-root@172.16.42.1}" \
                      "$A13/boot/inputs/touch-calibration" ;;
@@ -318,7 +319,6 @@ case "${1:-}" in
     boot)    shift; cmd_boot "$@" ;;
     nfs)     t=$(host_tool nfs-export);     shift; bash "$t" "$@" ;;
     net)     t=$(host_tool share-internet); shift; bash "$t" "$@" ;;
-    release) [ "$A13_BOARD" = n104 ] || fail "release is iPhone 11 only"
-             shift; cmd_release "$@" ;;
+    release) shift; cmd_release "$@" ;;
     *)       sed -n '2,28p' "$A13/cascadia" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

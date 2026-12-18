@@ -34,12 +34,15 @@ done
 [ -f "$IN/IM4M" ] || { echo "missing $IN/IM4M (see inputs/README.md)" >&2; exit 1; }
 
 case "$(ipsw version)" in
-    *3.1.714*) ;;
+    *3.1.714*|*3.1.739*) ;;
     *)
-        echo 'This script requires ipsw 3.1.714; inspect compression metadata for other versions.' >&2
+        echo 'This script requires ipsw 3.1.714 or 3.1.739; inspect compression metadata for other versions.' >&2
         exit 1
         ;;
 esac
+# 3.1.714 appends an invalid LZSS compression record that repair_lzss_img4.py
+# removes; 3.1.739 and later already write the plain four-field IM4P: copy it as is
+repair_img4() { python3 repair_lzss_img4.py "$1" "$2" 2>/dev/null || cp "$1" "$2"; }
 
 mkdir -p out
 tmp=$(mktemp -d)
@@ -147,8 +150,7 @@ printf '\000\000\000\000' >> out/m1n1-linux.macho
 
 ipsw img4 create --input out/m1n1-linux.macho --type rkrn --compress lzss \
     --im4m "$IN/IM4M" --output "$tmp/kernel.img4"
-# ipsw 3.1.714 appends a bad ASN.1 compression record; drop it
-python3 repair_lzss_img4.py "$tmp/kernel.img4" out/m1n1-linux.rkrn.img4
+repair_img4 "$tmp/kernel.img4" out/m1n1-linux.rkrn.img4
 echo "wrote out/m1n1-linux.rkrn.img4"
 
 # m1n1 alone: with nothing appended it stays in its proxy (USB + UART), for
@@ -156,7 +158,7 @@ echo "wrote out/m1n1-linux.rkrn.img4"
 { cat "$P/m1n1-idevice.macho"; printf '\000\000\000\000'; } > "$tmp/m1n1-proxy.macho"
 ipsw img4 create --input "$tmp/m1n1-proxy.macho" --type rkrn --compress lzss \
     --im4m "$IN/IM4M" --output "$tmp/proxy.img4" >/dev/null
-python3 repair_lzss_img4.py "$tmp/proxy.img4" out/m1n1-proxy.rkrn.img4
+repair_img4 "$tmp/proxy.img4" out/m1n1-proxy.rkrn.img4
 echo "wrote out/m1n1-proxy.rkrn.img4"
 
 # Alpine in RAM: the initramfs unpacks it into a tmpfs when there is no NFS
