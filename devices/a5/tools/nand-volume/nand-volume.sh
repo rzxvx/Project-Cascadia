@@ -186,7 +186,7 @@ fi
 dmesg -c >/dev/null
 insmod /tmp/ppn_lwvmw.ko from=/tmp/lwvm-from.bin to=/tmp/lwvm-plan.bin "$param" || exit 1
 result=$(cat /sys/module/ppn_lwvmw/parameters/result) || result=unavailable
-dmesg | grep lwvmw | sed 's/^\[[ 0-9.]*\] //'
+dmesg | grep -E 'lwvmw|sftl: (context sb |no usable FTL context )' | sed 's/^\[[ 0-9.]*\] //'
 rmmod ppn_lwvmw || exit 1
 if [ "$result" != 0 ]; then
     echo "header writer returned '$result'; expected 0" >&2
