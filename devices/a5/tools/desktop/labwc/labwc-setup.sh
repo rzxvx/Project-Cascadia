@@ -43,7 +43,7 @@ apk add --no-progress dropbear dropbear-scp nfs-utils libtirpc-conf busybox-stat
 
 apk add --no-progress labwc seatd xwayland waybar wvkbd fuzzel foot swaybg \
     wlr-randr grim font-dejavu font-awesome dbus adwaita-icon-theme py3-cairo \
-    pcmanfm hicolor-icon-theme
+    pcmanfm hicolor-icon-theme py3-gobject3 gtk+3.0
 
 mkdir -p /etc/xdg/labwc /etc/xdg/waybar-cascadia /etc/xdg/fuzzel /usr/local/bin \
          /usr/local/share/applications /usr/share/backgrounds/cascadia
@@ -394,43 +394,105 @@ unbusy
 END
 chmod 755 /usr/local/bin/wifi-menu
 
-# Bluetooth from the panel: on and off, the paired devices connected or
-# not, new ones found and paired; `bluetooth` does the work
+# The Bluetooth panel uses the command-line helper for radio changes.
 cat > /usr/local/bin/bt-menu <<'END'
 #!/bin/sh
-# bt-menu -- Bluetooth from the panel (waybar's Bluetooth icon, or the
-# desktop's menu): on and off, the paired devices (a tap connects or
-# disconnects), new ones looked for and paired.
 pkill -x fuzzel && exit 0
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+AUTO=/etc/bluetooth/auto
 TAB=$(printf '\t')
 busy() { fuzzel --dmenu --prompt-only "$1" </dev/null >/dev/null 2>&1 & BUSY=$!; }
 unbusy() { kill "$BUSY" 2>/dev/null; wait "$BUSY" 2>/dev/null; }
 say() { printf 'OK\n' | fuzzel --dmenu --lines 1 --prompt "$1  " >/dev/null 2>&1; }
-pick() { fuzzel --dmenu --index --minimal-lines --lines 10 --width 30 --prompt "Bluetooth  "; }
+pick() {
+    index=$(fuzzel --dmenu --index --minimal-lines --lines 10 --width 36 --prompt "${1:-Bluetooth}  ") || return 1
+    case "$index" in ''|*[!0-9]*|0?*|??????*) return 1 ;; esac
+    printf '%s\n' "$index"
+}
 ctl() { timeout 6 bluetoothctl "$@" 2>/dev/null; }
-connected() { ctl info "$1" | grep -q "Connected: yes"; }
-if ! pidof bluetoothd >/dev/null; then
-    printf 'Turn Bluetooth on\n' | pick >/dev/null || exit 0
-    busy "Starting Bluetooth…"; bluetooth on >/tmp/bt-menu.log 2>&1; unbusy
-    exec "$0"
+connected() { ctl info "$1" | grep -q '^[[:space:]]*Connected: yes$'; }
+
+# Only hand the helper a complete address. Its other argument form does
+# substring matching by device name, which can select a different device.
+paired_devices() {
+    devices=$(ctl devices Paired) || return 1
+    # Confirm that an empty list really means no pairings, especially
+    # when verifying that the last saved device was removed.
+    if [ -z "$devices" ]; then
+        ctl show | grep -q '^Controller '
+        return
+    fi
+    printf '%s\n' "$devices" | awk '
+        $1 != "Device" || $2 !~ /^([0-9A-F][0-9A-F]:){5}[0-9A-F][0-9A-F]$/ { exit 1 }
+        { a = $2; sub(/^Device[[:space:]]+[^[:space:]]+[[:space:]]*/, "")
+          gsub(/[[:cntrl:]]/, " "); print a "\t" $0 }'
+}
+has_device() { printf '%s\n' "$1" | cut -f1 | grep -Fxq "$2"; }
+
+# "bluetooth auto" only changes the file read at boot. Check it because
+# the helper can return success even when the filesystem is read-only.
+if [ -e "$AUTO" ]; then
+    auto=off; startup_label="Disable at startup"
+else
+    auto=on; startup_label="Enable at startup"
 fi
-paired=$(ctl devices Paired | awk -v OFS='\t' '$1 == "Device" { a = $2; $1 = $2 = ""; sub(/^ +/, ""); print a, $0 }')
+startup() {
+    if bluetooth auto "$auto" >/dev/null 2>&1; then
+        case "$auto" in
+            on)  [ -e "$AUTO" ] && return ;;
+            off) [ ! -e "$AUTO" ] && return ;;
+        esac
+    fi
+    say "Could not change startup setting"
+}
+if ! pidof bluetoothd >/dev/null; then
+    i=$(printf 'Turn Bluetooth on\n%s\n' "$startup_label" | pick) || exit 0
+    case "$i" in
+        0) busy "Starting Bluetooth…"; bluetooth on >/dev/null 2>&1; r=$?; unbusy
+           [ "$r" = 0 ] || { say "Could not start Bluetooth"; exit 0; }
+           exec "$0" ;;
+        1) startup ;;
+    esac
+    exit 0
+fi
+paired=$(paired_devices) || { say "Could not read paired devices"; exit 0; }
 menu=$(printf '%s\n' "$paired" | while IFS="$TAB" read -r a name; do
     [ -n "$a" ] || continue
-    if connected "$a"; then printf '● %s  · connected\n' "$name"; else printf '○ %s\n' "$name"; fi
+    if connected "$a"; then
+        printf '● %s  %s  · connected\n' "$a" "$name"
+    else
+        printf '○ %s  %s\n' "$a" "$name"
+    fi
 done)
 np=0; [ -n "$menu" ] && np=$(printf '%s\n' "$menu" | wc -l)
-i=$({ [ -n "$menu" ] && printf '%s\n' "$menu"; printf 'Look for new devices\nTurn Bluetooth off\n'; } | pick) || exit 0
-[ "$i" -ge 0 ] 2>/dev/null || exit 0
+i=$({
+    [ -n "$menu" ] && printf '%s\n' "$menu"
+    printf 'Look for new devices\nTurn Bluetooth off\n%s\n' "$startup_label"
+} | pick) || exit 0
 if [ "$i" -lt "$np" ]; then
     a=$(printf '%s\n' "$paired" | sed -n "$((i + 1))p" | cut -f1)
-    if connected "$a"; then
-        busy "Disconnecting…"; bluetooth disconnect "$a" >/tmp/bt-menu.log 2>&1; unbusy
-    else
-        busy "Connecting…"; bluetooth connect "$a" >/tmp/bt-menu.log 2>&1; r=$?; unbusy
-        [ $r = 0 ] || say "Could not connect"
+    if connected "$a"; then action=disconnect; label=Disconnect; else action=connect; label=Connect; fi
+    choice=$(printf '%s\nForget Device\n' "$label" | pick "$a") || exit 0
+    case "$choice" in
+        0) ;;
+        1) confirm=$(printf 'Cancel\nForget Device\n' | pick "Forget $a?") || exit 0
+           [ "$confirm" = 1 ] || exit 0
+           action=forget ;;
+        *) exit 0 ;;
+    esac
+    # The list may have changed while the menu was open. Keep the original
+    # address and the action shown to the user, even if the link changed.
+    if ! latest=$(paired_devices) || ! has_device "$latest" "$a"; then
+        say "Device no longer listed"
+        exit 0
     fi
+    busy "Updating Bluetooth…"
+    bluetooth "$action" "$a" >/dev/null 2>&1; r=$?
+    if [ "$action" = forget ] && [ "$r" = 0 ]; then
+        if ! latest=$(paired_devices) || has_device "$latest" "$a"; then r=1; fi
+    fi
+    unbusy
+    [ "$r" = 0 ] || say "Could not $action device"
 elif [ "$i" -eq "$np" ]; then
     busy "Looking for devices (yours in its pairing mode)…"
     found=$(bluetooth scan 8 2>/dev/null | awk '$1 ~ /^([0-9A-F][0-9A-F]:){5}[0-9A-F][0-9A-F]$/')
@@ -438,10 +500,23 @@ elif [ "$i" -eq "$np" ]; then
     [ -n "$found" ] || { say "Nothing found"; exit 0; }
     j=$(printf '%s\n' "$found" | awk '{ a = $1; $1 = ""; sub(/^ +/, ""); print $0 "  · " a }' | pick) || exit 0
     a=$(printf '%s\n' "$found" | sed -n "$((j + 1))p" | cut -d' ' -f1)
-    busy "Pairing…"; bluetooth pair "$a" >/tmp/bt-menu.log 2>&1; r=$?; unbusy
-    [ $r = 0 ] || say "Pairing failed"
-else
-    busy "Turning Bluetooth off…"; bluetooth off >/tmp/bt-menu.log 2>&1; unbusy
+    [ -n "$a" ] || exit 0
+    # Own the BlueZ agent only for this request. Keep codes off disk.
+    bt-pair "$a"
+    case $? in
+        0)
+            if ! connected "$a"; then
+                busy "Connecting…"; bluetooth connect "$a" >/dev/null 2>&1; r=$?; unbusy
+                [ "$r" = 0 ] || say "Paired. Tap the device to reconnect."
+            fi ;;
+        2) exit 0 ;;
+        *) say "Pairing failed. Check pairing mode." ;;
+    esac
+elif [ "$i" -eq "$((np + 1))" ]; then
+    busy "Turning Bluetooth off…"; bluetooth off >/dev/null 2>&1; r=$?; unbusy
+    [ "$r" = 0 ] || say "Could not stop Bluetooth"
+elif [ "$i" -eq "$((np + 2))" ]; then
+    startup
 fi
 END
 chmod 755 /usr/local/bin/bt-menu

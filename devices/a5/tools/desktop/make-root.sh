@@ -147,7 +147,7 @@ if [ "${BOARD:-p105}" = k93 ]; then
     must_files="usr/local/bin/desktop-xfce usr/bin/xrandr usr/bin/xinput"
 else
     must_have="cascadia-gl labwc waybar wvkbd fuzzel foot seatd xwayland pcmanfm eudev supertux supertux-data py3-gobject3"
-    must_files="usr/local/bin/desktop-labwc usr/local/bin/task-killer usr/share/backgrounds/cascadia/stars.png"
+    must_files="usr/local/bin/desktop-labwc usr/local/bin/bt-pair usr/local/bin/task-killer usr/share/backgrounds/cascadia/stars.png"
 fi
 inroot "chroot /target apk info -e $must_have >/dev/null" \
     || fail "a package is missing from the root (apk info above)"
