@@ -1,0 +1,44 @@
+--- a/sound/soc/apple/Kconfig
++++ b/sound/soc/apple/Kconfig
+@@ -13,6 +13,7 @@
+ 	depends on COMMON_CLK && I2C
+ 	select SND_SOC_CS35L19
+ 	select SND_SOC_CS42L63
++	select SND_SOC_CS42L81 if SPI_MASTER && GPIOLIB
+ 	default ARCH_APPLE_S5L
+ 	help
+ 	  The iPad mini 1 (A5, S5L8942X) speakers: the MCA audio port, its
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -779,6 +779,13 @@
+ 	  with the register sequences iOS uses: the speaker, and where the
+ 	  board has them (the iPad 2) the headphones, microphones and jack.
+ 
++config SND_SOC_CS42L81
++	tristate "Cirrus Logic CS42L81 (iPad mini microphone)"
++	depends on SPI_MASTER && GPIOLIB
++	help
++	  Enable the digital microphone and capture port of the CS42L81
++	  codec on the first-generation iPad mini.
++
+ config SND_SOC_CS35L33
+ 	tristate "Cirrus Logic CS35L33 CODEC"
+ 	depends on I2C
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -65,6 +65,7 @@
+ snd-soc-cs35l32-y := cs35l32.o
+ snd-soc-cs35l19-y := cs35l19.o
+ snd-soc-cs42l63-y := cs42l63.o
++snd-soc-cs42l81-y := cs42l81.o
+ snd-soc-cs35l33-y := cs35l33.o
+ snd-soc-cs35l34-y := cs35l34.o
+ snd-soc-cs35l35-y := cs35l35.o
+@@ -474,6 +475,7 @@
+ obj-$(CONFIG_SND_SOC_CS35L32)	+= snd-soc-cs35l32.o
+ obj-$(CONFIG_SND_SOC_CS35L19)	+= snd-soc-cs35l19.o
+ obj-$(CONFIG_SND_SOC_CS42L63)	+= snd-soc-cs42l63.o
++obj-$(CONFIG_SND_SOC_CS42L81)	+= snd-soc-cs42l81.o
+ obj-$(CONFIG_SND_SOC_CS35L33)	+= snd-soc-cs35l33.o
+ obj-$(CONFIG_SND_SOC_CS35L34)	+= snd-soc-cs35l34.o
+ obj-$(CONFIG_SND_SOC_CS35L35)	+= snd-soc-cs35l35.o
