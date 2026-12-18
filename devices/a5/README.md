@@ -102,7 +102,7 @@ see [K93 bring-up and limitations](docs/k93-bringup.md).
 - [x] **Wi-Fi** — BCM4334 on HSIC behind EHCI (not SDIO, as first assumed),
       firmware and NVRAM out of the user's IPSW; `wlan0` joins 2.4 and 5 GHz
       networks, DHCP and all (`iw` and `wpa_supplicant` are in the image, so
-      it works from a RAM boot too; `wifi connect SSID PASSWORD`). WPA2 and open networks; 38 Mbit/s in, 21 out,
+      it works from a RAM boot too; `wifi connect-secure SSID`). WPA2 and open networks; 38 Mbit/s in, 21 out,
       10 minutes of ping without a loss. A chip that does not come back on
       the bus at boot is power-cycled by itself (`wifi reset` by hand). See
       *The Wi-Fi problem* below. The CLM blob does not load (this firmware
