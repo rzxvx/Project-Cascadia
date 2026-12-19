@@ -138,6 +138,7 @@ p105_refresh_root() {
     p105_put /etc/resolv.conf /newroot/etc/resolv.conf
     p105_put /etc/build-date  /newroot/etc/build-date
     p105_put /etc/localtime   /newroot/etc/localtime
+    p105_put /etc/timezone    /newroot/etc/timezone
     # Stage 2 is part of the boot, not of the root filesystem, so the
     # one from this build replaces whatever the NFS root holds.  The
     # root is seeded once and never overwritten, which froze its stage 2
