@@ -1225,8 +1225,7 @@ case "${1:-}" in
     rootfs) cmd_rootfs ;;
     build)  cmd_build ;;
     firmware) cmd_firmware ;;
-    mtcal)  if [ "$BOARD" = k93 ]; then cmd_firmware      # it fetches the calibration with the rest
-            else bash "$ROOT/tools/mtcal.sh"; fi ;;
+    mtcal)  bash "$ROOT/tools/mtcal.sh" ;;
     flash)  shift; bash "$ROOT/tools/flash.sh" "$@" ;;
     link)   bash "$ROOT/tools/host-link.sh" ;;
     image)  ensure_image; say "$IMAGE is current" ;;

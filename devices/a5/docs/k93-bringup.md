@@ -13,6 +13,10 @@ word changed:
 ./cascadia k93 flash --kdfu   # from the jailbroken iOS: kloader, iBEC, the bundle
 ```
 
+To refresh only the panel's calibration, run `./cascadia k93 mtcal` with
+the iPad running iOS and reachable over SSH. It updates
+`build/k93/keep/lib/firmware/mtcal.bin` without using Docker or an IPSW.
+
 `./cascadia k93 ...` is `./cascadia a5 ...` with `CASCADIA_BOARD=k93`: one
 kernel source and one Alpine base for both iPads; the board picks the device
 tree, an extra config fragment, the loader's framebuffer geometry, Apple's
