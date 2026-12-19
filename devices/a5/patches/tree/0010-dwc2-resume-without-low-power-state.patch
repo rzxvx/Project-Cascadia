@@ -1,0 +1,46 @@
+dwc2 gadget: back to L0 on resume when the suspend entered no low-power state.
+
+In device mode the wakeup handler leaves L2 only through partial power
+down or clock gating, and the A5 uses neither (power_down NONE,
+no_clock_gating; see dwc2_set_s5l8940x_params).  So after the host
+suspends the bus and resumes it, the driver stays in L2 with the core
+awake: dwc2_hsotg_ep_queue() returns -EAGAIN for every request, the
+reply to the host's GET_STATUS fails ('dwc2_hsotg_send_reply: cannot
+queue req', then 'dwc2_hsotg_enqueue_setup: failed queue (-11)'), and
+the gadget's resume is never called, so u_ether keeps its tx queue
+stopped.  A Linux host answers the stalled GET_STATUS with a
+reset-resume, and the A5's 'USB reset out of L0' path then restarts the
+session; without that reset the link stays dead until the cable is
+replugged.  The iPad's network was found dead after the PC had suspended
+overnight, with 'cannot queue req' logged at the resume and the iPad's
+tx frozen.  Reproduced on the iPad mini 2026-12-05 by runtime-suspending
+its USB device from the PC for 5 s (stage4/dwc2-suspend-test.sh): the
+same errors at the resume, then the host's reset and a new session.
+Mainline (2026-12) has the same handler.  Fix: if the driver is still in
+L2 after those two, set L0 and call the gadget's resume, in that order.
+
+diff --git a/drivers/usb/dwc2/core_intr.c b/drivers/usb/dwc2/core_intr.c
+--- a/drivers/usb/dwc2/core_intr.c
++++ b/drivers/usb/dwc2/core_intr.c
+@@ -462,6 +462,21 @@
+ 			    DWC2_POWER_DOWN_PARAM_NONE && hsotg->bus_suspended &&
+ 			    !hsotg->params.no_clock_gating)
+ 				dwc2_gadget_exit_clock_gating(hsotg, 0);
++
++			/*
++			 * Neither of the above when the suspend entered no
++			 * low-power state (power_down NONE with no_clock_gating):
++			 * the core is awake and only the driver still says L2, in
++			 * which dwc2_hsotg_ep_queue() refuses every request -- the
++			 * reply to the host's GET_STATUS after the resume, the next
++			 * SETUP, and u_ether's queue stays stopped because the
++			 * gadget's resume is never called.  L0 first, then resume,
++			 * so that the resume callback can queue requests.
++			 */
++			if (hsotg->lx_state == DWC2_L2 && !hsotg->in_ppd) {
++				hsotg->lx_state = DWC2_L0;
++				call_gadget(hsotg, resume);
++			}
+ 		} else {
+ 			/* Change to L0 state */
+ 			hsotg->lx_state = DWC2_L0;
