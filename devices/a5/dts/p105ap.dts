@@ -845,6 +845,22 @@
             clock-output-names = "isp_ps";
         };
 
+        hperf_nrt_ps: hperf-nrt-ps@f10102c {
+            compatible = "apple,s5l8940x-pmgr-clk-gate";
+            #clock-cells = <0>;
+            reg = <0xf10102c 0x4>;
+            clocks = <&refclk24mhz>;
+            clock-output-names = "hperf_nrt_ps";
+        };
+
+        scaler0_ps: scaler0-ps@f101034 {
+            compatible = "apple,s5l8940x-pmgr-clk-gate";
+            #clock-cells = <0>;
+            reg = <0xf101034 0x4>;
+            clocks = <&hperf_nrt_ps>;
+            clock-output-names = "scaler0_ps";
+        };
+
         /* The speakers' power states: MCA (device-clocks id 47, index 0x50)
          * and I2S1 (id 116, index 0x29).  s5l-audio enables them. */
         mca_ps: mca-ps@f101140 {
@@ -899,6 +915,20 @@
             clocks = <&gfx_sys_ps>, <&gfx_ps>;
             clock-names = "gfx_sys", "gfx";
             apple,brn-31195;
+        };
+
+        /* Apple A5 M2Scaler hardware CSC & polyphase scaler (ADT /arm-io/scaler0,
+         * "scaler,s5l8940x", IRQ 9, hwver 0x00070000). Shares HPERF-NRT with VXD390. */
+        scaler0: video-scaler@8300000 {
+            compatible = "apple,s5l8940x-m2scaler", "apple,s5l8720x-m2scaler";
+            reg = <0x8300000 0x1000>,
+                  <0x8b00000 0x1000>,
+                  <0x8c00000 0x1000>;
+            reg-names = "scaler", "dart", "bridge";
+            interrupts = <9>;
+            clocks = <&hperf_nrt_ps>, <&scaler0_ps>;
+            clock-names = "hperf_nrt", "ps";
+            status = "okay";
         };
 
         i2c0: i2c@3200000 {
