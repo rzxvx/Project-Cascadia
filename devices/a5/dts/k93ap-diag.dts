@@ -12,7 +12,8 @@
 
     aliases { serial0 = &uart0; };
     chosen {
-        bootargs = "earlycon=s3c6400,0x32500000 keep_bootcon console=tty0 maxcpus=1 root=/dev/ram0 rw panic=0 loglevel=8 g_cdc.host_addr=02:93:00:00:00:01 g_cdc.dev_addr=02:93:00:00:00:02";
+        // Keep the reset deadline already armed for a bounded diagnostic boot.
+        bootargs = "earlycon=s3c6400,0x32500000 keep_bootcon console=tty0 maxcpus=1 root=/dev/ram0 rw panic=0 loglevel=8 g_cdc.host_addr=02:93:00:00:00:01 g_cdc.dev_addr=02:93:00:00:00:02 watchdog.handle_boot_enabled=0";
     };
 
     memory@80000000 {
