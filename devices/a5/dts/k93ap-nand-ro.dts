@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0 OR MIT
+// Read-only PPN profile for the iPad 2 (K93): the PPN controller node, the RAM
+// root and no write gate.  The controller is the SoC's (same FMI windows as
+// p105ap-nand-rw.dts); the package is 010900P, 2064 blocks x 256 pages of
+// 8 KiB, which apple_ppn probes read-only.  apple_ftl has no profile for it.
+/include/ "k93ap.dts"
+
+/ {
+	nand_fmi_clk: nand-fmi-clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <300000000>;
+	};
+};
+
+&{/soc@30000000} {
+	ppn@1200000 {
+		compatible = "apple,s5l8940x-ppn";
+		reg = <0x1200000 0x100000>, <0x1300000 0x100000>, <0x7000000 0x2d000>;
+		reg-names = "fmi0", "fmi1", "cdma";
+		clocks = <&nand_fmi_clk>;
+		clock-names = "fmi";
+	};
+};

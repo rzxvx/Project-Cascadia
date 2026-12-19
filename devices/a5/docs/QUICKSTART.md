@@ -284,7 +284,13 @@ There are two consoles besides ssh, and both are useful when ssh is not:
   *(Standard terminal Readline shortcuts like `Ctrl+P`/`Ctrl+N` and `Ctrl+B`/`Ctrl+F` also work).*
 - **the cable**: CDC ACM, no credentials at all —
   `screen /dev/cu.usbmodem* 115200` on macOS, `sudo picocom -b 115200
-  /dev/ttyACM0` on Linux (picocom exits with `C-a C-x`).
+  /dev/ttyACM0` on Linux (picocom exits with `C-a C-x`), then Enter: the
+  console stays silent until it gets one.  On a root from RAM
+  or NFS.  A root installed on the NAND (ext4 or UBI) keeps it off, because
+  whatever the iPad is plugged into would have root through it:
+  `p105.acm_console=on` on the kernel command line turns it on for one boot,
+  `touch /etc/cascadia/acm-console` for every boot of that root
+  (`p105.acm_console=off` turns it off anywhere).
 
 ## What you get
 
@@ -327,6 +333,12 @@ with no cable network at all. Networks are remembered in `/etc/wifi/networks/`, 
 as its PSK -- on the NAND or NFS root for good, in a RAM boot until the next reboot. Once Wi-Fi is up, ssh works over it too, at the
 address `wifi` prints.
 
+Linux starts with the image build date and tries to set the clock over
+Wi-Fi or shared USB internet for about ten minutes. A Wi-Fi lease or renewal
+can also set it later. A recent successful sync suppresses duplicate queries
+for five minutes. These checks run in the background. If HTTPS certificates
+appear invalid after an offline boot, check the date and internet access.
+
 - WPA2 and open networks work on 2.4 and 5 GHz, DHCP and all.
 - The MAC address is not the iPad's own (Linux cannot read it from iOS's
   syscfg): it is `02:10:5a:05:00:03` unless you build the firmware with
@@ -341,10 +353,14 @@ firmware`, `ok: Bluetooth firmware from the IPSW`). On the iPad:
 ```sh
 bluetooth                     # where things stand, and what to type next
 bluetooth scan
-bluetooth pair "TH40"         # any part of the name; the device in pairing mode
+bluetooth pair "TH40"         # use a unique part of the name with the device in pairing mode
 bluetooth auto on             # start at boot, so paired devices reconnect
 bluetooth forget "TH40"
 ```
+
+A name can match any part of the device name, ignoring case. Quote names
+that contain spaces. If several devices match, use the full address shown
+by `bluetooth scan` for pairing, connecting, disconnecting or forgetting.
 
 A keyboard or a mouse pairs without a code, connects, and types into the
 console (and into X). If a device insists on a code, `bluetooth pair NAME
@@ -415,7 +431,8 @@ again from the current image).
 - **Touch.** The programs get touches as touches: GTK scrolls with a swipe and
   opens a menu on a long press. The title bars and the background take a tap
   as a click; a tap on the background opens the desktop's menu (Apps, Wi-Fi,
-  Bluetooth, Terminal, Files, Log out).
+  Bluetooth, Terminal, Files, Log out). To turn off the iPad, tap **Shut Down…**
+  in that menu, then **Shut Down** to confirm. **Cancel** keeps the desktop open.
 - **Keyboard.** The panel's keyboard button shows and hides wvkbd; it comes up
   by itself for a Wi-Fi password.
 - **Wi-Fi and Bluetooth.** Their panel icons open menus: the networks in range
@@ -531,7 +548,7 @@ gpu`).
 | What you see | What it is |
 |---|---|
 | A program fills the screen and will not go away (a game hung, no close button, the desktop not answering) | Press Home three times, quickly: [task-killer](#a-way-out-task-killer)'s window kills it, or everything but the basic system; then `desktop`. |
-| `ssh` says `Permission denied (publickey)` | The image does not carry the key ssh offered — `ssh -v` shows which one that was, and `dmesg` on the ACM console shows dropbear's side. `./cascadia a5 build` adds the building machine's key every time; from any other machine, `PUBKEY=that.pub ./cascadia a5 build`, or append the key to `/root/.ssh/authorized_keys` on the ACM console for this boot. |
+| `ssh` says `Permission denied (publickey)` | The image does not carry the key ssh offered — `ssh -v` shows which one that was, and `dmesg` on the ACM console shows dropbear's side. `./cascadia a5 build` adds the building machine's key every time; from any other machine, `PUBKEY=that.pub ./cascadia a5 build`, or append the key to `/root/.ssh/authorized_keys` on the ACM console for this boot (a RAM or NFS root; on a NAND root, from the shell on the glass). |
 | `ssh` asks for a **passphrase** and then gives up | That is your own key on this host, not the device: ssh could not decrypt it, so it never offered it. `ssh-add ~/.ssh/id_ed25519` once, or keep a passphrase-less `~/.ssh/cascadia` (`./cascadia a5 setup` makes one). Nothing is wrong with the image — rebuilding will not help. |
 | `ssh` hangs, no error | This host has no address on the link. `./cascadia a5 link`. |
 | `ssh` hangs, but `ping 10.55.0.2` answers and the glass says `nfs: server ... not responding, still trying` | The NFS root lost its server, and a hard-mounted root blocks everything that touches it until the server returns — the kernel is fine, the cursor still blinks, and the console over the cable still works (it runs from RAM). This is the host's side, not the iPad's: seen with macOS's nfsd and on an Ubuntu host, never on the Arch one. On a NetworkManager host it was NM taking 10.55.0.1 off the link; `./cascadia a5 link` (and so `flash`) now gives NM a profile that keeps it. Otherwise only a reboot gets out of it today; `./cascadia a5 nfs off` and a rebuild boot from RAM instead. |

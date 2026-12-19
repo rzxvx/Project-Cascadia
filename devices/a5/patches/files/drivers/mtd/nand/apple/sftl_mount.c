@@ -6,18 +6,129 @@
 #include "sftl.h"
 #include "sftl_port.h"
 
-#define VFL_BLOCK_A		1062
-#define VFL_BLOCK_B		1063
+#define VFL_BLOCK_A		(sftl_geo.vfl_a)
+#define VFL_BLOCK_B		(sftl_geo.vfl_b)
 #define VFL_HDR_SECTION		0xffff
 #define VFL_MAX_LOG		256
 #define CTX_SECTIONS		6
 
-static const struct {
-	u8 flag;
-	u8 lbas;
-} ctx_layout[CTX_SECTIONS] = {
-	{ 1, 4 }, { 2, 4 }, { 3, 4 }, { 5, 8 }, { 6, 4 }, { 4, 32 },
-};
+/* Section flags in context order; the tree (4) is last. */
+static const u8 ctx_flag[CTX_SECTIONS] = { 1, 2, 3, 5, 6, 4 };
+
+struct sftl_geo sftl_geo;
+
+/* A section of n bytes takes whole LBAs, padded to whole pages. */
+static u32 sec_lbas(u32 bytes)
+{
+	u32 l = (bytes + SFTL_LBA_SIZE - 1) / SFTL_LBA_SIZE;
+
+	return (l + SFTL_LBAS_PER_PAGE - 1) / SFTL_LBAS_PER_PAGE * SFTL_LBAS_PER_PAGE;
+}
+
+/*
+ * The profile of a known package, else -ENODEV.  The 030800P layout was read
+ * off a dump of iOS 8.4.1's own media on that package (2026-11-21): VFL
+ * header 2079 SBs and 3906250 LBAs, context blocks 2086/2087, iOS's context
+ * of 48 LBAs (sections 4, 4, 8, 12, 4, then a 16-LBA tree), signature word
+ * 12 = 18; 4000 random LBAs of its tree land on pages naming them.
+ */
+int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
+{
+	struct sftl_geo *g = &sftl_geo;
+
+	memset(g, 0, sizeof(*g));
+	if (blocks == 1064 && mlc_pages == 256 && slc_pages == 128) {
+		g->name = "040472P_HYNIX_B_ 1064x256";
+		g->num_sb = 1055;
+		g->vfl_a = 1062;
+		g->vfl_b = 1063;
+		/*
+		 * iOS writes 32-LBA trees here once the disk is in use, but
+		 * 16-LBA ones on a freshly restored disk (#59: a 40-LBA context
+		 * in sb 188, then sb 344).  The writer keeps 32, which iOS reads.
+		 */
+		g->tree_min = 16;
+		g->tree_pad = 32;
+		g->sig_word12 = 16;
+	} else if (blocks == 1056 && mlc_pages == 256 && slc_pages == 128) {
+		/*
+		 * 040471P_SNDSK_19, read off iOS 8.4.1's own media (#58,
+		 * 2026-11-27, a targeted read-only capture, not a full dump):
+		 * VFL blocks 1054/1055, a header of 1047 SBs, iOS's context of
+		 * 40 LBAs (sections 4, 4, 4, 8, 4, then a 16-LBA tree), signature
+		 * word 12 = 16.  Read-only: apple_ppn does not write this package.
+		 */
+		g->name = "040471P_SNDSK_19 1056x256";
+		g->num_sb = 1047;
+		g->vfl_a = 1054;
+		g->vfl_b = 1055;
+		g->tree_min = 16;
+		g->tree_pad = 16;
+		g->sig_word12 = 16;
+	} else if (blocks == 2088 && mlc_pages == 128 && slc_pages == 64) {
+		g->name = "030800P 2088x128";
+		g->num_sb = 2079;
+		g->vfl_a = 2086;
+		g->vfl_b = 2087;
+		g->tree_min = 16;
+		g->tree_pad = 16;
+		g->sig_word12 = 18;
+	} else {
+		return -ENODEV;
+	}
+	g->blocks = blocks;
+	g->mlc_pages = mlc_pages;
+	g->slc_pages = slc_pages;
+	g->lbas_per_sb = SFTL_BANKS * mlc_pages * SFTL_LBAS_PER_PAGE;
+	g->total_lbas = 3906266u;
+	if (g->blocks > SFTL_MAX_BLOCKS || g->mlc_pages > SFTL_MAX_PAGES)
+		return -EINVAL;
+	return sftl_geo_set_num_sb(g->num_sb);
+}
+
+/*
+ * The superblock count, and the context layout that follows from it.  The
+ * profile's count is what one unit's VFL header said; other units of the
+ * same package carry other counts, and the header is what iOS sized its
+ * context by, so sftl_load_vfl() sets it from there.
+ * Superblock n is block n of every bank, below the VFL blocks.
+ */
+int sftl_geo_set_num_sb(u32 num_sb)
+{
+	struct sftl_geo *g = &sftl_geo;
+	struct sftl_geo t = *g;
+
+	if (!num_sb || num_sb > SFTL_MAX_SB || num_sb > g->vfl_a)
+		return -EINVAL;
+	t.num_sb = num_sb;
+	t.sec_lbas[0] = SFTL_LBAS_PER_PAGE;			/* base */
+	t.sec_lbas[1] = SFTL_LBAS_PER_PAGE;			/* stats */
+	t.sec_lbas[2] = sec_lbas(num_sb * 8);			/* SB array */
+	t.sec_lbas[3] = sec_lbas(num_sb * 16);			/* user sequences */
+	t.sec_lbas[4] = sec_lbas(num_sb * 4);			/* read counts */
+	t.ctx_tree_vba = t.sec_lbas[0] + t.sec_lbas[1] + t.sec_lbas[2] +
+			 t.sec_lbas[3] + t.sec_lbas[4];
+	if (t.ctx_tree_vba > SFTL_MAX_CTX_TREE_VBA)
+		return -EINVAL;
+	*g = t;
+	return 0;
+}
+
+/* LBAs of section idx (0..5, ctx_flag order) in a context with the smallest tree. */
+static u32 ctx_sec_lbas(unsigned int idx)
+{
+	return idx < 5 ? sftl_geo.sec_lbas[idx] : SFTL_TREE_LBAS;
+}
+
+/* Context LBA where section idx starts. */
+static u32 ctx_sec_start(unsigned int idx)
+{
+	u32 o = 0, i;
+
+	for (i = 0; i < idx; i++)
+		o += ctx_sec_lbas(i);
+	return o;
+}
 
 int sftl_init(struct sftl *fs, const struct sftl_ops *ops, void *hw)
 {
@@ -31,9 +142,9 @@ int sftl_init(struct sftl *fs, const struct sftl_ops *ops, void *hw)
 		if (!fs->usage[i])
 			return -ENOMEM;
 	}
-	fs->rec = sftl_alloc(SFTL_NUM_SB * sizeof(*fs->rec));
-	fs->useq = sftl_alloc(SFTL_NUM_SB * sizeof(*fs->useq));
-	fs->reads = sftl_alloc(SFTL_NUM_SB * sizeof(*fs->reads));
+	fs->rec = sftl_alloc(SFTL_MAX_SB * sizeof(*fs->rec));
+	fs->useq = sftl_alloc(SFTL_MAX_SB * sizeof(*fs->useq));
+	fs->reads = sftl_alloc(SFTL_MAX_SB * sizeof(*fs->reads));
 	fs->stats = sftl_alloc(SFTL_PAGE_SIZE);
 	fs->io_data = sftl_alloc(SFTL_PAGE_SIZE);
 	fs->io_meta = sftl_alloc(SFTL_META_PAGE);
@@ -128,7 +239,7 @@ static int vfl_scan_log(struct sftl *fs, u32 bank, struct vfl_entry *log,
 }
 
 static int vfl_read_tables(struct sftl *fs, u32 bank, struct vfl_entry *log,
-			   u32 hdr_pos)
+			   u32 hdr_pos, u32 *num_sb)
 {
 	u32 positions[SFTL_BANKS];
 	u32 n;
@@ -142,8 +253,11 @@ static int vfl_read_tables(struct sftl *fs, u32 bank, struct vfl_entry *log,
 		return ret;
 	if (!status_ok(st))
 		return -EIO;
+	/* The superblock count twice (u16 at 12 and 14), up to the VFL blocks. */
+	*num_sb = sftl_get16(fs->io_data + 12);
 	if (sftl_get32(fs->io_data) != 0xffffffffu ||
-	    sftl_get16(fs->io_data + 12) != SFTL_NUM_SB)
+	    sftl_get16(fs->io_data + 14) != *num_sb ||
+	    !*num_sb || *num_sb > SFTL_MAX_SB || *num_sb > VFL_BLOCK_A)
 		return -EIO;
 	fs->reported_lbas = sftl_get32(fs->io_data + 4);
 	for (n = 0; n < SFTL_BANKS; n++)
@@ -173,7 +287,7 @@ static int vfl_read_tables(struct sftl *fs, u32 bank, struct vfl_entry *log,
 int sftl_load_vfl(struct sftl *fs)
 {
 	struct vfl_entry *log;
-	u32 bank, n, sb;
+	u32 bank, n, sb, num_sb = 0;
 	int ret = -ENOENT;
 
 	log = sftl_alloc(VFL_MAX_LOG * sizeof(*log));
@@ -186,7 +300,7 @@ int sftl_load_vfl(struct sftl *fs)
 		ret = vfl_scan_log(fs, bank, log, &hdr, &pages_b);
 		if (ret)
 			continue;
-		ret = vfl_read_tables(fs, bank, log, hdr);
+		ret = vfl_read_tables(fs, bank, log, hdr, &num_sb);
 		if (ret)
 			continue;
 		fs->vfl_block = pages_b ? VFL_BLOCK_B : VFL_BLOCK_A;
@@ -196,6 +310,13 @@ int sftl_load_vfl(struct sftl *fs)
 	sftl_free(log);
 	if (ret)
 		return ret;
+	if (num_sb != SFTL_NUM_SB) {
+		sftl_info("VFL header: %u superblocks (the profile's unit had %u)",
+			  num_sb, SFTL_NUM_SB);
+		ret = sftl_geo_set_num_sb(num_sb);
+		if (ret)
+			return ret;
+	}
 
 	fs->sig_bank = SFTL_BANKS;
 	for (n = 0; n < SFTL_BANKS; n++) {
@@ -310,9 +431,12 @@ static int context_try(struct sftl *fs, u32 sb)
 				false, pagebuf + i * SFTL_PAGE_SIZE,
 				pagebuf + SFTL_CTX_PAGES * SFTL_PAGE_SIZE +
 				i * SFTL_META_PAGE, &st);
-		if (ret)
+		if (ret) {
+			sftl_warn("context sb %u page %u: read error %d", sb, row, ret);
 			goto out;
+		}
 		if (!status_ok(st)) {
+			sftl_warn("context sb %u page %u: status %#x", sb, row, st);
 			ret = -EIO;
 			goto out;
 		}
@@ -322,24 +446,25 @@ static int context_try(struct sftl *fs, u32 sb)
 		const u8 *meta = pagebuf + SFTL_CTX_PAGES * SFTL_PAGE_SIZE +
 				 (i / 4) * SFTL_META_PAGE + (i % 4) * SFTL_META_LBA;
 
-		if (sec_idx == ctx_layout[sec].lbas) {
+		if (sec_idx == ctx_sec_lbas(sec)) {
 			sec++;
 			sec_idx = 0;
 		}
-		if (meta[0] != SFTL_MT_CONTEXT || meta[1] != ctx_layout[sec].flag ||
+		if (meta[0] != SFTL_MT_CONTEXT || meta[1] != ctx_flag[sec] ||
 		    sftl_get48(meta + 2) != base + i) {
+			sftl_warn("context sb %u LBA %u: metadata mismatch", sb, i);
 			ret = -EIO;
 			goto out;
 		}
 		sec_idx++;
 	}
 
-	/* Stats section is LBAs 4..7 = page 1. */
-	memcpy(fs->stats, pagebuf + 1 * SFTL_PAGE_SIZE, SFTL_PAGE_SIZE);
+	/* Stats: one page, after the base. */
+	memcpy(fs->stats, pagebuf + ctx_sec_start(1) * SFTL_LBA_SIZE, SFTL_PAGE_SIZE);
 
-	/* SB array, page 2. */
+	/* SB array: 512 entries per LBA, contiguous. */
 	{
-		const u8 *p = pagebuf + 2 * SFTL_PAGE_SIZE;
+		const u8 *p = pagebuf + ctx_sec_start(2) * SFTL_LBA_SIZE;
 
 		for (i = 0; i < SFTL_NUM_SB; i++) {
 			const u8 *e = p + 8 * i;
@@ -350,22 +475,22 @@ static int context_try(struct sftl *fs, u32 sb)
 			fs->rec[i].reserved = sftl_get16(e + 4);
 			fs->rec[i].erases = sftl_get16(e + 6);
 		}
-		/* User sequences, pages 3-4. */
-		p = pagebuf + 3 * SFTL_PAGE_SIZE;
+		/* User sequences: 256 per LBA. */
+		p = pagebuf + ctx_sec_start(3) * SFTL_LBA_SIZE;
 		for (i = 0; i < SFTL_NUM_SB; i++) {
 			fs->useq[i].min = sftl_get32(p + 16 * i);
 			fs->useq[i].max = sftl_get32(p + 16 * i + 4);
 			fs->useq[i].avg = sftl_get32(p + 16 * i + 8);
 			fs->useq[i].count = sftl_get32(p + 16 * i + 12);
 		}
-		/* Read counts, page 5. */
-		p = pagebuf + 5 * SFTL_PAGE_SIZE;
+		/* Read counts: 1024 per LBA. */
+		p = pagebuf + ctx_sec_start(4) * SFTL_LBA_SIZE;
 		for (i = 0; i < SFTL_NUM_SB; i++)
 			fs->reads[i] = sftl_get32(p + 4 * i);
 	}
 
 	/*
-	 * Tree: from page 6, 32 LBAs in the contexts iOS writes, and for as long
+	 * Tree: after the fixed sections, SFTL_TREE_LBAS in the smallest contexts iOS writes, and for as long
 	 * as the metadata continues the section in contexts with a longer one.
 	 */
 	sftl_map_free(&fs->map);
@@ -381,9 +506,9 @@ static int context_try(struct sftl *fs, u32 sb)
 			const u8 *img;
 
 			if (t < SFTL_TREE_LBAS) {
-				img = pagebuf + 6 * SFTL_PAGE_SIZE + t * SFTL_LBA_SIZE;
+				img = pagebuf + (SFTL_CTX_TREE_VBA + t) * SFTL_LBA_SIZE;
 			} else {
-				u32 o = 24 + t, bank, page, slot;
+				u32 o = SFTL_CTX_TREE_VBA + t, bank, page, slot;
 				u8 st;
 				const u8 *m;
 
@@ -392,8 +517,11 @@ static int context_try(struct sftl *fs, u32 sb)
 				if (slot == 0) {
 					ret = read_page(fs, bank, sb, page, false, fs->io_data,
 							fs->io_meta, &st);
-					if (ret)
+					if (ret) {
+						sftl_warn("context sb %u page %u: read error %d",
+							  sb, o / SFTL_LBAS_PER_PAGE, ret);
 						goto out;
+					}
 					if (!status_ok(st))
 						break;
 				}
@@ -410,17 +538,34 @@ static int context_try(struct sftl *fs, u32 sb)
 			if (ended)
 				continue;
 			ret = tree_ingest(fs, img, &cursor, &runs);
-			if (ret)
+			if (ret) {
+				sftl_warn("context sb %u tree LBA %u: ingest failed (%d)", sb, t, ret);
 				goto out;
+			}
 			used++;
 		}
 		fs->ctx_lbas = SFTL_CTX_TREE_VBA + t;
 	}
-	if (used > SFTL_TREE_LBAS)
+	if (used > SFTL_TREE_PAD)
 		sftl_warn("context sb %u: tree of %u LBAs, longer than the usual %u",
-			  sb, used, SFTL_TREE_LBAS);
-	if (cursor != fs->total_lbas)
+			  sb, used, SFTL_TREE_PAD);
+	if (cursor != fs->total_lbas) {
+		/*
+		 * A tree section shorter than this package's usual one (iOS's
+		 * fresh-disk context) is taken only when it maps every LBA;
+		 * otherwise the next older context is tried.
+		 */
+		if (fs->ctx_lbas - SFTL_CTX_TREE_VBA < SFTL_TREE_PAD) {
+			sftl_warn("context sb %u: a %u-LBA tree covers %u LBAs of %u",
+				  sb, fs->ctx_lbas - SFTL_CTX_TREE_VBA, cursor, fs->total_lbas);
+			ret = -EIO;
+			goto out;
+		}
 		sftl_info("context sb %u: tree covers %u LBAs of %u", sb, cursor, fs->total_lbas);
+	}
+	if (fs->ctx_lbas - SFTL_CTX_TREE_VBA < SFTL_TREE_PAD)
+		sftl_info("context sb %u: %u LBAs, tree section %u (short)", sb,
+			  fs->ctx_lbas, fs->ctx_lbas - SFTL_CTX_TREE_VBA);
 
 	fs->ctx_sb = sb;
 	fs->ctx_weave = base;

@@ -210,8 +210,8 @@ static u64 take_weave(struct sftl *fs)
 	return fs->next_weave++;
 }
 
-/* Start a page at the frontier; returns the batch index. */
-static unsigned int page_begin(struct sftl *fs)
+/* On success, return the new batch index through index. */
+static int page_begin(struct sftl *fs, unsigned int *index)
 {
 	struct sftl_writer *w = fs->wr;
 	unsigned int idx = w->npages;
@@ -219,7 +219,8 @@ static unsigned int page_begin(struct sftl *fs)
 	u32 vba = sftl_vba(w->fr.sb, w->fr.next);
 	u32 bank, page, slot;
 
-	sftl_locate(fs, vba, &bank, &page, &slot);
+	if (!sftl_locate(fs, vba, &bank, &page, &slot))
+		return fail_wedge(fs, "invalid frontier address", -EIO);
 	p->bank = (u8)bank;
 	p->slc = false;
 	p->block = (u16)w->fr.sb;
@@ -227,7 +228,8 @@ static unsigned int page_begin(struct sftl *fs)
 	p->data = w->pool + idx * SFTL_PAGE_SIZE;
 	p->meta = w->meta_pool + idx * SFTL_META_PAGE;
 	w->npages++;
-	return idx;
+	*index = idx;
+	return 0;
 }
 
 /* Fill slot of the current page.  src == NULL with lba == PAD writes zeros. */
@@ -301,7 +303,9 @@ static int frontier_close(struct sftl *fs)
 			if (ret)
 				return ret;
 		}
-		idx = page_begin(fs);
+		ret = page_begin(fs, &idx);
+		if (ret)
+			return ret;
 		for (s = 0; s < SFTL_LBAS_PER_PAGE; s++)
 			slot_fill(fs, idx, s, SFTL_TOKEN_PAD, NULL, SFTL_MT_USER, 0, false);
 	}
@@ -329,8 +333,9 @@ static int frontier_close(struct sftl *fs)
 	for (i = 0; i < np; i++) {
 		u32 bank, page, slot;
 
-		sftl_locate(fs, sftl_vba(sb, fr->capacity - nb + i * SFTL_LBAS_PER_PAGE),
-			    &bank, &page, &slot);
+		if (!sftl_locate(fs, sftl_vba(sb, fr->capacity - nb + i * SFTL_LBAS_PER_PAGE),
+				 &bank, &page, &slot))
+			return fail_wedge(fs, "invalid BTOC address", -EIO);
 		prog[i].bank = (u8)bank;
 		prog[i].slc = false;
 		prog[i].block = (u16)sb;
@@ -691,7 +696,9 @@ static int gc_move(struct sftl *fs, const u32 *list, u32 n)
 		ret = ensure_room(fs);
 		if (ret)
 			return ret;
-		idx = page_begin(fs);
+		ret = page_begin(fs, &idx);
+		if (ret)
+			return ret;
 		for (s = 0; s < SFTL_LBAS_PER_PAGE; s++) {
 			u32 lba;
 
@@ -774,7 +781,9 @@ static int frontier_fail(struct sftl *fs, const char *what, int err)
 		ret = ensure_room(fs);
 		if (ret)
 			goto out;
-		idx = page_begin(fs);
+		ret = page_begin(fs, &idx);
+		if (ret)
+			goto out;
 		for (s = 0; s < SFTL_LBAS_PER_PAGE; s++) {
 			const u8 *m = rm + (i + s) * SFTL_META_LBA;
 
@@ -830,7 +839,7 @@ static u32 pick_victims(struct sftl *fs, u32 *victims, u32 *count_out, u32 *live
 		}
 		if (best == SFTL_NUM_SB)
 			break;
-		if (nv && live + fs->rec[best].valid > 2048)
+		if (nv && live + fs->rec[best].valid > SFTL_LBAS_PER_SB / 2)
 			break;
 		live += fs->rec[best].valid;
 		w->victim_map[best / 8] |= 1 << (best % 8);
@@ -838,7 +847,7 @@ static u32 pick_victims(struct sftl *fs, u32 *victims, u32 *count_out, u32 *live
 		if (nv == SFTL_MAX_VICTIMS)
 			break;
 	}
-	for (lba = 0; nv && lba < fs->total_lbas && count < SFTL_MAX_VICTIMS * 4096; lba++) {
+	for (lba = 0; nv && lba < fs->total_lbas && count < SFTL_MAX_VICTIMS * SFTL_LBAS_PER_SB; lba++) {
 		u32 vba = sftl_map_get(&fs->map, lba);
 
 		if (vba == SFTL_UNMAPPED)
@@ -941,7 +950,9 @@ int sftl_write(struct sftl *fs, u32 lba, u32 count, const u8 *src)
 		ret = ensure_room(fs);
 		if (ret)
 			return ret;
-		idx = page_begin(fs);
+		ret = page_begin(fs, &idx);
+		if (ret)
+			return ret;
 		for (s = 0; s < SFTL_LBAS_PER_PAGE; s++) {
 			u32 l = base + s;
 
@@ -1056,7 +1067,7 @@ int sftl_writer_start(struct sftl *fs, unsigned int verify_every)
 		return -ENOMEM;
 	{
 		static const u32 expected[] = {
-			0x776d7278, 0, 6, 1, 1, 0, 2, 2, 0x20000, 0, 1, 0, 16, 2,
+			0x776d7278, 0, 6, 1, 1, 0, 2, 2, 0x20000, 0, 1, 0, 0 /* sig_word12 */, 2,
 		};
 		u8 st;
 		unsigned int i;
@@ -1069,7 +1080,8 @@ int sftl_writer_start(struct sftl *fs, unsigned int verify_every)
 			     sftl_get32(sig + 36) != 0x600))
 			ret = -EPERM;
 		for (i = 0; !ret && i < 14; i++)
-			if (sftl_get32(sig + 128 + 4 * i) != expected[i])
+			if (sftl_get32(sig + 128 + 4 * i) !=
+			    (i == 12 ? sftl_geo.sig_word12 : expected[i]))
 				ret = -EPERM;
 	}
 	sftl_free(sig);
@@ -1093,7 +1105,7 @@ int sftl_writer_start(struct sftl *fs, unsigned int verify_every)
 	w->btoc_img = sftl_alloc(2 * SFTL_PAGE_SIZE);
 	w->ctx_pages = sftl_alloc(SFTL_CTX_MAX_PAGES * (SFTL_PAGE_SIZE + SFTL_META_PAGE));
 	w->ctx_prog = sftl_alloc(SFTL_CTX_MAX_PAGES * sizeof(*w->ctx_prog));
-	w->gc_list = sftl_alloc(SFTL_MAX_VICTIMS * 4096 * sizeof(u32));
+	w->gc_list = sftl_alloc(SFTL_MAX_VICTIMS * SFTL_LBAS_PER_SB * sizeof(u32));
 	w->victim_map = sftl_alloc((SFTL_NUM_SB + 7) / 8);
 	w->bad_map = sftl_alloc((SFTL_NUM_SB + 7) / 8);
 	w->rescue_data = sftl_alloc((size_t)SFTL_FAIL_DEPTH * SFTL_RESCUE_LBAS * SFTL_LBA_SIZE);

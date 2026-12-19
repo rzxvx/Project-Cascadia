@@ -7,10 +7,15 @@ word changed:
 ```bash
 ./cascadia k93 firmware   # the boot chain out of iPad2,1_8.4.1_12H321_Restore.ipsw,
                           # touch/Wi-Fi/BT files and the panel's calibration out of
-                          # the iPad's own jailbroken iOS (tools/k93-firmware.sh)
+                          # the iPad's own jailbroken iOS (tools/k93-firmware.sh);
+                          # without it, all but the calibration out of the IPSW
 ./cascadia k93 build      # the A5 kernel + config/k93ap.config, dts/k93ap.dts
 ./cascadia k93 flash --kdfu   # from the jailbroken iOS: kloader, iBEC, the bundle
 ```
+
+To refresh only the panel's calibration, run `./cascadia k93 mtcal` with
+the iPad running iOS and reachable over SSH. It updates
+`build/k93/keep/lib/firmware/mtcal.bin` without using Docker or an IPSW.
 
 `./cascadia k93 ...` is `./cascadia a5 ...` with `CASCADIA_BOARD=k93`: one
 kernel source and one Alpine base for both iPads; the board picks the device
@@ -223,9 +228,10 @@ an NFS root came up, with every Apple file from the 12H321 IPSW
 - **The GPU pack from the K93's own IPSW**: IMGSGX543 loads at `0x80a34000`
   in the K93's 12H321 kernelcache, `0x1bd000` below where it sits in the
   mini's.  `KC841=<the K93's kernelcache> RT_KEXT_SLIDE=-0x1bd000` for
-  `tools/sgx/mkpack.py` (the slide is `tools/iosgpu/rtemu.py`'s, 0 by
-  default); the event template is the mini's 168 bytes, at `0x46dbd8` in the
-  K93's dyld cache.  `gltri` then passes 11 of 11 and the desktop draws.
+  `tools/sgx/mkpack.py`, or for `./cascadia a5 dev gpu` and the desktop
+  root's `gpu` step, which pass both into the build image (the slide is
+  `tools/iosgpu/rtemu.py`'s, 0 by default); the event template is the
+  mini's 168 bytes, at `0x46dbd8` in the K93's dyld cache.  `gltri` then passes 11 of 11 and the desktop draws.
   Without a pack, glamor starts and X copies black frames, with no error
   anywhere.
 - The 12H321 touch firmware sends 30-byte touch records, the mini's;

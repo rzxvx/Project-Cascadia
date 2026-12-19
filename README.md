@@ -7,18 +7,17 @@ starts from an app on the home screen, no computer needed.
 
 ![Discord](https://img.shields.io/discord/1564063823336579072?logo=discord)
 
-![iPhone 11](imgs/i11xfcechromium.png)
-![iPhone XR running Debian XFCE from a Kali NetHunter NFS host](imgs/iphone-xr-debian-nethunter.png)
-![Boot](imgs/dualcoreboot.png)
+Photos and screenshots of every device: [gallery/](gallery/README.md).
 
 ## Devices
 
 | Device | Model | Chip | What works | Start here |
 |---|---|---|---|---|
-| iPad mini 1 (Wi-Fi) | iPad2,5 / A1432 / p105ap | Apple A5 (S5L8942X) | Linux 6.12: both cores, touch, Wi-Fi, Bluetooth, speakers, battery, the GPU (OpenGL ES 2.0 / GL 2.1), a Wayland desktop (labwc); on the iPad's own NAND next to iOS 8.4.1 (the only version checked), started from the Cascadia app without a computer (or over the cable from an NFS root); iOS's files readable | [devices/a5](devices/a5/README.md) · [quickstart](devices/a5/docs/QUICKSTART.md) |
-| iPad 2 (Wi-Fi) *(experimental)* | iPad2,1 / A1395 / k93ap | Apple A5 (S5L8940X) | Linux 6.12: both cores, touch, Wi-Fi, Bluetooth, the speaker, headphones, the built-in and a headset's microphone, both cameras, the volume buttons, battery and charging, sensors (autorotate), the GPU, XFCE over NFS; boots from its jailbroken iOS without a computer | [K93 bring-up](devices/a5/docs/k93-bringup.md) |
-| iPhone XR *(experimental, contributed)* | iPhone11,8 / N841AP | Apple A12 (T8020) | as its author reports it: Linux 7.3, framebuffer, touch, USB networking/SSH, Wi-Fi, UART Bluetooth, Debian/XFCE over NFS -- not built or tested by the maintainer | [devices/a12](devices/a12/README.md) · [Debian/XFCE](devices/a12/DEBIAN_XFCE_NFS.md) |
-| iPad 8 (Wi-Fi) *(experimental, contributed)* | iPad11,6 / A2270 / J171aAP | Apple A12 (T8020) | Contributor-tested Linux 7.3: native display/brightness, touch, USB networking/SSH, Wi-Fi, UART Bluetooth and G11 GPU-accelerated Omarchy over NFS. Internal-speaker audio and volume controls contributor-tested; sustained-rendering fix awaits hardware retest | [devices/a12](devices/a12/README.md) (`--device ipad8`) · [display](devices/a12/DISPLAY.md) · [GPU](devices/a12/GPU.md) · [audio](devices/a12/AUDIO.md) |
+| iPad mini 1 (Wi-Fi) | iPad2,5 / A1432 / p105ap | Apple A5 (S5L8942X) | Linux 6.12: both cores, both cameras, usb-host, touch, Wi-Fi, Bluetooth, speakers, battery, the GPU (OpenGL ES 2.0 / GL 2.1), a Wayland desktop (labwc); on the iPad's own NAND next to iOS 8.4.1 (the only version checked), started from the Cascadia app without a computer (or over the cable from an NFS root); iOS's files readable | [devices/a5](devices/a5/README.md) · [quickstart](devices/a5/docs/QUICKSTART.md) |
+| iPad 2 (Wi-Fi) | iPad2,1 / A1395 / k93ap | Apple A5 (S5L8940X) | Linux 6.12: both cores, touch, Wi-Fi, Bluetooth, the speaker, headphones, the built-in and a headset's microphone, both cameras, the volume buttons, battery and charging, sensors (autorotate), the GPU, XFCE over NFS; boots from its jailbroken iOS without a computer | [K93 bring-up](devices/a5/docs/k93-bringup.md) |
+| iPhone XR | iPhone11,8 / N841AP | Apple A12 (T8020) | as its author reports it: Linux 7.3, framebuffer, touch, USB networking/SSH, Wi-Fi, UART Bluetooth, Debian/XFCE over NFS -- not built or tested by the maintainer | [devices/a12](devices/a12/README.md) · [Debian/XFCE](devices/a12/DEBIAN_XFCE_NFS.md) |
+| iPad 7 (Wi-Fi) | iPad7,11 / J171AP | Apple A10 (T8010) | an open boot chain (checkm8 by gaster, patched iBSS, m1n1, no checkra1n); Linux 7.2 over USB (shell, network, SSH), the internal NVMe (read-only), battery, multi-touch with the on-screen keyboard, Alpine on its own 10 GB partition next to iPadOS (APFS shrunk by iPadOS itself), the Mac's internet over USB, labwc (Wayland) drawn by the CPU, GPU, Wi-Fi and Bluetooth; sound and rotation in progress | [devices/a10](devices/a10/README.md) |
+| iPad 8 (Wi-Fi)  | iPad11,6 / A2270 / J171aAP | Apple A12 (T8020) | Contributor-tested Linux 7.3: native display/brightness, touch, USB networking/SSH, Wi-Fi, UART Bluetooth and G11 GPU-accelerated Omarchy over NFS. Internal-speaker audio and volume controls contributor-tested; sustained-rendering fix awaits hardware retest | [devices/a12](devices/a12/README.md) (`--device ipad8`) · [display](devices/a12/DISPLAY.md) · [GPU](devices/a12/GPU.md) · [audio](devices/a12/AUDIO.md) |
 | iPhone XS Max | iPhone11,6 / D331pAP | Apple A12 (T8020) | Linux 7.3: all six cores, display, touch, USB networking, Wi-Fi, Bluetooth. On [badapple](https://forgejo.toe.quest/kiki/badapple) also the internal storage as ext4, cpufreq and the GPU (OpenCL, OpenGL ES 2/3 and Vulkan, in progress) | [devices/a12](devices/a12/README.md#xs-max) (`A12_BOARD=d331p`) · [badapple](https://forgejo.toe.quest/kiki/badapple) |
 | iPhone 11 | iPhone12,1 / n104ap | Apple A13 (T8030) | Linux 7.2: all six cores, touch, Wi-Fi, Bluetooth, XFCE, the internal storage as Linux's disk, no cable after the boot | [devices/a13](devices/a13/README.md) · [quickstart](devices/a13/docs/QUICKSTART.md) |
 
@@ -70,7 +69,7 @@ devices/a12/    the A12 tree (iPhone XR, XS Max, iPad 8 Wi-Fi): shared
                 kernel, board-specific boot/DT/firmware, NFS roots, G11 GPU
 devices/a13/    the A13 tree (iPhone 11): m1n1 and kernel patches, boot,
                 initramfs, Alpine root, tools, docs, research
-imgs/           pictures for the READMEs
+gallery/        photos and screenshots, by device
 ```
 
 Each device's directory is self-contained, with its own README, quickstart,
@@ -81,13 +80,16 @@ IPSW (or Apple's CDN) on your machine.
 ## Roadmap
 
 - **iPad mini 1 (A5)** — phases 1 to 3 done: Linux on the iPad's own NAND
-  beside iOS, booted from an iOS app. Next: a write cache for the NAND, USB
-  host mode, the headphone jack.
+  beside iOS, booted from an iOS app. Next: a write cache for the NAND
   [devices/a5/README.md](devices/a5/README.md#roadmap)
 - **iPad 2 (A5)** — experimental, the A5 tree's second board: phases 1 and
   2 done, phase 3 but for the NAND as Linux's storage -- headphones, the
   built-in and a headset's microphone and both cameras included.
   [devices/a5/docs/k93-bringup.md](devices/a5/docs/k93-bringup.md)
+- **iPad 7 (A10)** — bring-up started 2026-11-22: Linux over USB with the
+  NVMe, touch, Alpine on its own partition, Wi-Fi & Bluetooth, labwc and GPU up
+  on an iPad7,11; Sound and more next
+  [devices/a10/README.md](devices/a10/README.md#plan)
 - **iPhone XR (A12)** — contributed (#31), experimental: tethered Linux with
   framebuffer/touch, USB, Wi-Fi, Bluetooth and Debian/XFCE over NFS as its
   author reports; it builds on devices/a13's m1n1 patches, which still
@@ -115,7 +117,6 @@ IPSW (or Apple's CDN) on your machine.
 
 In no particular order:
 - iPad 6 - A10 (2Gb ram)
-- iPad 7 - A10 (3Gb ram)
 - iPad Air 2 — A8X
 - iPad 4 - A6X
 - iPad mini 4 — A8
@@ -127,10 +128,6 @@ In no particular order:
 - iPad mini 5 — A12 (requires additional hardware for booting)
 - iPad 5 — A9
 - iPad 9 - A13 (same T8030 as the iPhone 11; notes in `devices/a13/docs/ipad9/`)
-
-![FastFetch written using screen keyboard](imgs/IMG_1196.jpg)
-
-![The iPad mini's desktop: labwc, the apps' list open](imgs/labwc-desktop.png)
 
 ## Support the Research
 
@@ -179,4 +176,14 @@ The A13 track's own credits (m1n1, Hoolock, Asahi Linux, usbliter8) are in
 
 ## License
 
-GPL-2.0
+GPL-2.0 ([LICENSE](LICENSE)) for every file that does not name a licence of
+its own. A file's `SPDX-License-Identifier` header takes precedence over it.
+
+- **The Mesa drivers are MIT**, like Mesa itself: the SGX543 driver
+  (`devices/a5/mesa/files/`) and the G9P driver (`devices/a10/mesa/files/`),
+  together with Cascadia's changes to Mesa's own files in each track's
+  `mesa.patch`. Mesa builds that link LLVM (Apache-2.0) can ship them.
+- Kernel files and patches carry the licence their headers name: mostly
+  GPL-2.0-only, some dual GPL-2.0 or MIT. The SGX DRM UAPI header
+  (`apple_sgx_drm.h`) is MIT, so that Mesa can carry the same file.
+- Many GPU tools under `devices/*/tools/` are MIT by their headers.

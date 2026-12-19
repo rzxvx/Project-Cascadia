@@ -1,24 +1,35 @@
 #!/usr/bin/env python3
-"""The iPad 2's camera ISP firmware and its sensors' set-files, out of the IPSW.
+"""The A5 iPads' camera ISP firmware and their sensors' set-files, out of the IPSW.
 
-    extract-h4isp-firmware.py IPSW OUTDIR
+    extract-h4isp-firmware.py [--board k93|p105] IPSW OUTDIR
 
 Writes, into OUTDIR (what drivers/media/platform/apple/apple-h4isp.c asks
 for under /lib/firmware/apple/):
 
     h4isp-firmware.bin        the ISP CPU's firmware ("HERA-APPLE",
                               H4ISP-12.50.00): H4ISPServices' H4ISPFIRMWARE
-                              section
+                              section, the same image for both iPads
+
+and the board's set-files, from the H4ISPSETFILE section --
+
+  k93 (the iPad 2, iPad2,1):
     h4isp-setfile-9726.bin    the rear sensor's tuning (set-file 1011_04XX)
     h4isp-setfile-7739.bin    the front sensor's (0011_01XX)
+  p105 (the iPad mini 1, iPad2,5):
+    h4isp-setfile-5690-1.bin  the rear sensor's, module 1 (6521_01XX)
+    h4isp-setfile-5690.bin    the rear sensor's, any other module (6522_01XX)
+    h4isp-setfile-9760-3.bin  the front sensor's, module 3 (4413_02XX)
+    h4isp-setfile-9760.bin    the front sensor's, any other module (4441_02XX)
 
-Both come from iOS 8.4.1 (12H321) for the iPad2,1, the IPSW the K93 build
-already uses: its root filesystem (the public 12H321 key) holds the dyld
-shared cache, the cache holds the H4ISPServices framework, and that has the
-firmware and the set-files as sections of their own.  docs/research/
-k93-camera.md has how iOS picks a set-file (by the sensor's ID, the ADT's
-sensor-type and two module IDs, 1 and 1 on the K93's); the two here are the
-ones iOS loads on this iPad.  Every file is checked against its SHA-1.
+All from iOS 8.4.1 (12H321), the IPSW each board's build already uses: its
+root filesystem (the public 12H321 key) holds the dyld shared cache, the
+cache holds the H4ISPServices framework, and that has the firmware and the
+set-files as sections of their own.  iOS picks a set-file by the sensor's
+ID, the ADT's sensor-type and the module IDs the firmware reads from the
+sensor (H4ISPServices' chooser: docs/research/k93-camera.md for the iPad 2,
+docs/research/p105-camera.md for the mini, whose two modules per sensor the
+driver tells apart by the -<module> name).  Every file is checked against
+its SHA-1.
 
 Reads the root filesystem through scripts/rootfs-extract.py's layers -- only
 the chunks it needs, without mounting anything -- so it runs in the build
@@ -39,19 +50,36 @@ _spec = importlib.util.spec_from_file_location("rootfs_extract",
 rx = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rx)
 
-DMG = "058-24482-024.dmg"
-KEY = "d33bfc10cc397ae008d2e56685acb172b74f0eccbe652ecd52e234ab12705980b6483b60"
+BOARDS = {
+    "k93": ("058-24482-024.dmg",
+            "d33bfc10cc397ae008d2e56685acb172b74f0eccbe652ecd52e234ab12705980b6483b60"),
+    "p105": ("058-24036-023.dmg",
+             "21862ddcc49a861ffda17f7c6eca65355d2d1e762026cca60aabc726cd48b9e4cff214ff"),
+}
 CACHE = "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7"
 IMAGE = b"/System/Library/PrivateFrameworks/H4ISPServices.framework/H4ISPServices"
 
 FIRMWARE_SHA1 = "f653f9a294d95c5f32ee618a30598512d667005f"
-# sensor ID: (offset in H4ISPSETFILE, size, first bytes -- the set-file's own
-# name, 1011_04 and 0011_01 -- and SHA-1)
+# per board, the file's name after h4isp-setfile-: (offset in H4ISPSETFILE,
+# size, first bytes -- the set-file's own name, 1011_04 for 1011_04XX -- and
+# SHA-1)
 SETFILES = {
-    0x9726: (0x88000, 0x4efc, bytes.fromhex("101104"),
-             "21fe1c7bf43dea39a0ed12c28f8a8a8840a11f8f"),
-    0x7739: (0x97000, 0x4840, bytes.fromhex("001101"),
-             "034617a87f2913f9f77c390cf81f162af77d3e3a"),
+    "k93": {
+        "9726": (0x88000, 0x4efc, bytes.fromhex("101104"),
+                 "21fe1c7bf43dea39a0ed12c28f8a8a8840a11f8f"),
+        "7739": (0x97000, 0x4840, bytes.fromhex("001101"),
+                 "034617a87f2913f9f77c390cf81f162af77d3e3a"),
+    },
+    "p105": {
+        "5690-1": (0x78000, 0x7764, bytes.fromhex("652101"),
+                   "af8cedeb86cf311c24d166c9cbb5f780a604d030"),
+        "5690": (0x80000, 0x7764, bytes.fromhex("652201"),
+                 "ccbeb688dca0d1bda66f4133efdba4184a510777"),
+        "9760-3": (0xba000, 0x583c, bytes.fromhex("441302"),
+                   "141959004a889e1f2d98823a75426f09720b4263"),
+        "9760": (0xc0000, 0x583c, bytes.fromhex("444102"),
+                 "051118bc7c76992c6d6805afce44378ec6877d87"),
+    },
 }
 
 
@@ -114,22 +142,28 @@ class Cache:
 def check(name, data, sha1):
     got = hashlib.sha1(data).hexdigest()
     if got != sha1:
-        fail("%s: SHA-1 %s, not %s -- not 12H321's iPad2,1 files?" % (name, got, sha1))
+        fail("%s: SHA-1 %s, not %s -- not 12H321's files?" % (name, got, sha1))
 
 
 def main():
-    if len(sys.argv) != 3:
+    args = sys.argv[1:]
+    board = "k93"
+    if args[:1] == ["--board"] and len(args) > 1:
+        board = args[1]
+        args = args[2:]
+    if len(args) != 2 or board not in BOARDS:
         sys.exit(__doc__)
-    ipsw, outdir = sys.argv[1:]
+    ipsw, outdir = args
+    dmg, key = BOARDS[board]
     os.makedirs(outdir, exist_ok=True)
     # The DMG is deflated inside the zip, so it goes to a file of its own to
     # be read at random, and away again at the end (about 1 GB, for a minute).
     with tempfile.TemporaryDirectory(dir=outdir) as tmpdir:
         tmp = os.path.join(tmpdir, "rootfs.dmg")
-        with zipfile.ZipFile(ipsw) as z, z.open(DMG) as src, open(tmp, "wb") as dst:
+        with zipfile.ZipFile(ipsw) as z, z.open(dmg) as src, open(tmp, "wb") as dst:
             shutil.copyfileobj(src, dst, 1 << 20)
         with open(tmp, "rb") as f:
-            src = rx.Encrcdsa(f, bytes.fromhex(KEY)) if f.read(8) == b"encrcdsa" else rx.Plain(f)
+            src = rx.Encrcdsa(f, bytes.fromhex(key)) if f.read(8) == b"encrcdsa" else rx.Plain(f)
             hfs = rx.Hfs(rx.Udif(src))
             rec = hfs.lookup(CACHE)
             if rec[41] & 0x20:
@@ -143,12 +177,12 @@ def main():
             firmware = cache.read(addr, size)
             setbase, setsize = sects["H4ISPSETFILE"]
             setfiles = {}
-            for sensor, (off, n, head, sha1) in SETFILES.items():
+            for sensor, (off, n, head, sha1) in SETFILES[board].items():
                 if off + n > setsize:
-                    fail("set-file %04x lies past H4ISPSETFILE's end" % sensor)
+                    fail("set-file %s lies past H4ISPSETFILE's end" % sensor)
                 data = cache.read(setbase + off, n)
                 if not data.startswith(head):
-                    fail("set-file %04x starts %s, not %s" % (sensor, data[:3].hex(), head.hex()))
+                    fail("set-file %s starts %s, not %s" % (sensor, data[:3].hex(), head.hex()))
                 setfiles[sensor] = (data, sha1)
 
     check("h4isp-firmware.bin", firmware, FIRMWARE_SHA1)
@@ -156,7 +190,7 @@ def main():
         fail("the firmware has no 'adc' at 0x1040")
     out = [("h4isp-firmware.bin", firmware)]
     for sensor, (data, sha1) in setfiles.items():
-        name = "h4isp-setfile-%04x.bin" % sensor
+        name = "h4isp-setfile-%s.bin" % sensor
         check(name, data, sha1)
         out.append((name, data))
     for name, data in out:

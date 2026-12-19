@@ -9,6 +9,7 @@
  * on the same overlay, as the kernel test modules run them on the device.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -30,6 +31,7 @@
 #define OVERLAY_PAGES (1u << 20)
 
 static int checks_failed;
+static bool reference = true;	/* the w0c dump of the reference package */
 static int checks_passed;
 
 #define CHECK(cond, fmt, ...) do {					\
@@ -45,17 +47,27 @@ static int checks_passed;
 /* ---- dump + overlay device ------------------------------------------- */
 
 struct block_overlay {
-	u8 *pages[SFTL_MLC_PAGES];	/* 16448-byte images, NULL if erased */
-	u8 bad_status[SFTL_MLC_PAGES];	/* non-zero: a failed program, read with this status */
+	u8 *pages[SFTL_MAX_PAGES];	/* 16448-byte images, NULL if erased */
+	u8 bad_status[SFTL_MAX_PAGES];	/* non-zero: a failed program, read with this status */
 	int last;			/* highest programmed page, -1 if none */
 	unsigned int programmed;
 	unsigned int gaps;
 };
 
+/* One file of the dump: blocks first..first+n-1 of one bus and CAU. */
+struct dump_seg {
+	unsigned int first, n, pages;	/* pages per block in the file (MLC or SLC rows) */
+	int fd, st;
+};
+
+#define MAX_SEGS 16
+
 struct device {
-	int fd[2][2][3];
-	int st[2][2][3];
-	struct block_overlay *ov[SFTL_BANKS][SFTL_BLOCKS];
+	struct dump_seg seg[2][2][MAX_SEGS];	/* MLC-row files */
+	unsigned int nseg[2][2];
+	struct dump_seg slc[2][2][MAX_SEGS];	/* SLC-row files (dir/slc), if any */
+	unsigned int nslc[2][2];
+	struct block_overlay *ov[SFTL_BANKS][SFTL_MAX_BLOCKS];
 	unsigned long reads, progs, erases, pages_gapped;
 	bool writes_enabled;
 	const u16 *usage[SFTL_BANKS];	/* for the write gate */
@@ -67,16 +79,20 @@ struct device {
 	unsigned int fail_count;	/* how many failures to inject in a row */
 	long fail_erase_nth;		/* the Nth block erase from now fails */
 	bool fail_erase_all;		/* every erase fails (a dead controller) */
+
+	/* VFL header superblock counts (u16 at 12, 14) read back instead: -1 = off. */
+	int vfl_hdr_sb[2];
 };
 
-static int seg_index(unsigned int block)
+static const struct dump_seg *seg_find(const struct dump_seg *segs, unsigned int n,
+				       unsigned int block)
 {
-	return block < 500 ? 0 : block < 1000 ? 1 : 2;
-}
+	unsigned int i;
 
-static unsigned int seg_base(unsigned int block)
-{
-	return block < 500 ? 0 : block < 1000 ? 500 : 1000;
+	for (i = 0; i < n; i++)
+		if (block >= segs[i].first && block < segs[i].first + segs[i].n)
+			return &segs[i];
+	return NULL;
 }
 
 /* SLC page k as it appears in an MLC-row dump. */
@@ -139,18 +155,35 @@ static int dev_read(void *hw, unsigned int bank, unsigned int block, unsigned in
 		return 0;
 	}
 	{
-		unsigned int mp = slc ? slc_to_mlc(page) : page;
-		off_t off = (off_t)((block - seg_base(block)) * 256 + mp);
-		int s = seg_index(block);
+		/*
+		 * An SLC read comes from an SLC-row dump when there is one; else from
+		 * the MLC-row dump at the MLC index the reference package puts it at.
+		 */
+		const struct dump_seg *sg = slc ? seg_find(d->slc[bus][cau], d->nslc[bus][cau], block) : NULL;
+		unsigned int mp = page;
+		off_t off;
 
-		if (pread(d->fd[bus][cau][s], raw, RAW_PAGE, off * RAW_PAGE) != RAW_PAGE)
+		if (!sg) {
+			sg = seg_find(d->seg[bus][cau], d->nseg[bus][cau], block);
+			if (slc)
+				mp = slc_to_mlc(page);
+		}
+		if (!sg)
 			return -EIO;
-		if (pread(d->st[bus][cau][s], &st, 1, off) != 1)
+		off = (off_t)(block - sg->first) * sg->pages + mp;
+		if (pread(sg->fd, raw, RAW_PAGE, off * RAW_PAGE) != RAW_PAGE)
+			return -EIO;
+		if (pread(sg->st, &st, 1, off) != 1)
 			return -EIO;
 	}
 	raw_to_data_meta(raw, data, meta);
 	if (slc && st == 0x61)
 		st = SFTL_ST_OK;
+	if (slc && data && meta && d->vfl_hdr_sb[0] >= 0 &&
+	    meta[0] == SFTL_MT_VFL && sftl_get16(meta + 1) == 0xffff) {
+		sftl_put16(data + 12, (u16)d->vfl_hdr_sb[0]);
+		sftl_put16(data + 14, (u16)d->vfl_hdr_sb[1]);
+	}
 	*status = st;
 	return 0;
 }
@@ -259,35 +292,72 @@ static const struct sftl_ops dev_ops = {
 	.program = dev_program,
 };
 
+/* Every bus{B}-cau{C}.b{FIRST}.bin (+ .st) in dir; pages per block from the size. */
+static int dev_scan(const char *dir, struct dump_seg segs[2][2][MAX_SEGS],
+		    unsigned int nseg[2][2], unsigned int pages)
+{
+	DIR *dd = opendir(dir);
+	struct dirent *e;
+	char path[1024];
+
+	if (!dd)
+		return -1;
+	while ((e = readdir(dd))) {
+		unsigned int b, c, first;
+		char tail[8];
+		struct dump_seg *sg;
+		off_t len;
+
+		if (sscanf(e->d_name, "bus%u-cau%u.b%u.bi%1s", &b, &c, &first, tail) != 4 ||
+		    strcmp(tail, "n") || b > 1 || c > 1 || nseg[b][c] == MAX_SEGS ||
+		    strlen(e->d_name) < 4 || strcmp(e->d_name + strlen(e->d_name) - 4, ".bin"))
+			continue;
+		sg = &segs[b][c][nseg[b][c]++];
+		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+		sg->fd = open(path, O_RDONLY);
+		snprintf(path, sizeof(path), "%s/%s.st", dir, e->d_name);
+		sg->st = open(path, O_RDONLY);
+		if (sg->fd < 0 || sg->st < 0) {
+			perror(path);
+			closedir(dd);
+			return -1;
+		}
+		len = lseek(sg->fd, 0, SEEK_END);
+		sg->first = first;
+		sg->pages = pages;
+		sg->n = (unsigned int)(len / ((off_t)RAW_PAGE * pages));
+	}
+	closedir(dd);
+	return 0;
+}
+
 static int dev_open(struct device *d, const char *dir)
 {
-	static const int bases[3] = { 0, 500, 1000 };
-	int b, c, s;
 	char path[1024];
+	int b, c;
 
 	memset(d, 0, sizeof(*d));
 	d->fail_prog_nth = -1;
 	d->fail_prog_type = -1;
 	d->fail_erase_nth = -1;
 	d->fail_erase_all = false;
+	d->vfl_hdr_sb[0] = d->vfl_hdr_sb[1] = -1;
+	if (dev_scan(dir, d->seg, d->nseg, SFTL_MLC_PAGES))
+		return -1;
+	snprintf(path, sizeof(path), "%s/slc", dir);
+	dev_scan(path, d->slc, d->nslc, SFTL_SLC_PAGES);	/* optional */
 	for (b = 0; b < 2; b++)
-		for (c = 0; c < 2; c++)
-			for (s = 0; s < 3; s++) {
-				snprintf(path, sizeof(path), "%s/bus%d-cau%d.b%d.bin",
-					 dir, b, c, bases[s]);
-				d->fd[b][c][s] = open(path, O_RDONLY);
-				if (d->fd[b][c][s] < 0) {
-					perror(path);
-					return -1;
-				}
-				snprintf(path, sizeof(path), "%s/bus%d-cau%d.b%d.bin.st",
-					 dir, b, c, bases[s]);
-				d->st[b][c][s] = open(path, O_RDONLY);
-				if (d->st[b][c][s] < 0) {
-					perror(path);
-					return -1;
-				}
+		for (c = 0; c < 2; c++) {
+			unsigned int i, have = 0;
+
+			for (i = 0; i < d->nseg[b][c]; i++)
+				have += d->seg[b][c][i].n;
+			if (have < SFTL_BLOCKS) {
+				fprintf(stderr, "%s: bus %d cau %d has %u of %u blocks\n",
+					dir, b, c, have, SFTL_BLOCKS);
+				return -1;
 			}
+		}
 	return 0;
 }
 
@@ -303,7 +373,7 @@ static u32 tree_flatten(const u8 *img, u32 *vba, u32 *span)
 {
 	u32 n = 0, t, r;
 
-	for (t = 0; t < SFTL_TREE_LBAS; t++) {
+	for (t = 0; t < SFTL_TREE_PAD; t++) {
 		const u8 *p = img + t * SFTL_LBA_SIZE;
 
 		if (sftl_get32(p + 4) != 0xfffffff0u)
@@ -349,67 +419,79 @@ static int compare_trees(const u8 *a, const u8 *b)
 	return 0;
 }
 
-/* Golden context: rebuild sb519's 14 pages from the loaded tables and compare. */
+/*
+ * Golden context: rebuild the loaded context (sb519's 14 pages on the
+ * reference dump) from the loaded tables and compare it with the media.
+ * Section offsets come from the package profile.
+ */
 static void golden_context(struct sftl *fs)
 {
 	u32 sb = fs->ctx_sb;
 	u8 *ours = malloc(SFTL_CTX_MAX_PAGES * (SFTL_PAGE_SIZE + SFTL_META_PAGE));
 	u8 *ours_meta = ours + SFTL_CTX_MAX_PAGES * SFTL_PAGE_SIZE;
+	/* the length Linux writes: the fixed part and the padded tree */
+	const u32 want = SFTL_CTX_TREE_VBA + SFTL_TREE_PAD, pages = want / SFTL_LBAS_PER_PAGE;
+	u8 *media = malloc(pages * SFTL_PAGE_SIZE);
 	u32 nlbas = 0;
-	u8 data[SFTL_PAGE_SIZE], meta[SFTL_META_PAGE];
+	u8 meta[SFTL_META_PAGE];
 	u32 i, used_runs = 0, used_lbas = 0;
-	static u8 dump_tree[8 * SFTL_PAGE_SIZE];
+	const u32 *sec = sftl_geo.sec_lbas;
+	u32 o_sbarr = sec[0] + sec[1], o_useq = o_sbarr + sec[2], o_reads = o_useq + sec[3];
 	int bad_meta = 0, bad_base = 0, bad_sbarr = 0, bad_useq = 0, bad_reads = 0, bad_tree = 0;
 
 	assert(!sftl_ctx_build(fs, sb, fs->ctx_weave, ours, ours_meta, &nlbas));
-	CHECK(nlbas == SFTL_CTX_LBAS, "context of a 26-LBA tree is %u LBAs (want 56)", nlbas);
+	CHECK(nlbas == want, "context of a %u-LBA tree is %u LBAs (want %u)",
+	      fs->tree_used, nlbas, want);
 	{
 		static u8 tree_tmp[SFTL_TREE_MAX_LBAS * SFTL_LBA_SIZE];
 
 		sftl_tree_serialize(fs, tree_tmp, SFTL_TREE_MAX_LBAS, &used_runs, &used_lbas);
 	}
-	for (i = 0; i < SFTL_CTX_PAGES; i++) {
+	for (i = 0; i < pages; i++) {
 		u8 st;
 		u32 bank = fs->shape[sb].bank[i % 4];
 
-		assert(!fs->ops->read_page(fs->hw, bank, sb, i / 4, false, data, meta, &st));
+		assert(!fs->ops->read_page(fs->hw, bank, sb, i / 4, false,
+					   media + i * SFTL_PAGE_SIZE, meta, &st));
 		if (st != SFTL_ST_OK)
 			printf("  page %u status %02x\n", i, st);
 		if (memcmp(meta, ours_meta + i * SFTL_META_PAGE, SFTL_META_PAGE)) {
 			printf("  metadata differs on context page %u\n", i);
 			bad_meta++;
 		}
-		if (i == 0 && memcmp(data, page_of(ours, i), SFTL_PAGE_SIZE)) {
-			u32 w;
-
-			for (w = 0; w < SFTL_PAGE_SIZE / 4; w++)
-				if (sftl_get32(data + w * 4) != sftl_get32(page_of(ours, i) + w * 4)) {
-					printf("  base differs at word %u: dump %#x ours %#x\n", w,
-					       sftl_get32(data + w * 4),
-					       sftl_get32(page_of(ours, i) + w * 4));
-					bad_base++;
-				}
-		}
-		if (i == 1 && memcmp(data, page_of(ours, i), SFTL_PAGE_SIZE))
-			printf("  stats page differs\n");
-		if (i == 2 && memcmp(data, page_of(ours, i), 8 * SFTL_NUM_SB))
-			bad_sbarr++;
-		if ((i == 3 || i == 4) &&
-		    memcmp(data, page_of(ours, i), i == 3 ? SFTL_PAGE_SIZE :
-			   16 * SFTL_NUM_SB - SFTL_PAGE_SIZE))
-			bad_useq++;
-		if (i == 5 && memcmp(data, page_of(ours, i), 4 * SFTL_NUM_SB))
-			bad_reads++;
-		if (i >= 6)
-			memcpy(dump_tree + (i - 6) * SFTL_PAGE_SIZE, data, SFTL_PAGE_SIZE);
 	}
-	bad_tree = compare_trees(dump_tree, ours + 6 * SFTL_PAGE_SIZE);
-	CHECK(!bad_meta, "golden context metadata identical (14 pages)");
+	for (i = 0; i < SFTL_PAGE_SIZE / 4; i++)
+		if (sftl_get32(media + i * 4) != sftl_get32(ours + i * 4)) {
+			/*
+			 * 030800P: iOS lists its next context SB too ([2, this, next]);
+			 * a Linux context lists itself ([1, this]), as on the reference.
+			 */
+			if (!reference && (i == 0 || i == 2)) {
+				printf("  base word %u: iOS %#x, Linux %#x (context list; expected)\n", i,
+				       sftl_get32(media + i * 4), sftl_get32(ours + i * 4));
+				continue;
+			}
+			printf("  base differs at word %u: dump %#x ours %#x\n", i,
+			       sftl_get32(media + i * 4), sftl_get32(ours + i * 4));
+			bad_base++;
+		}
+	if (memcmp(media + SFTL_PAGE_SIZE, ours + SFTL_PAGE_SIZE, SFTL_PAGE_SIZE))
+		printf("  stats page differs\n");
+	bad_sbarr = !!memcmp(media + o_sbarr * SFTL_LBA_SIZE, ours + o_sbarr * SFTL_LBA_SIZE,
+			     8 * SFTL_NUM_SB);
+	bad_useq = !!memcmp(media + o_useq * SFTL_LBA_SIZE, ours + o_useq * SFTL_LBA_SIZE,
+			    16 * SFTL_NUM_SB);
+	bad_reads = !!memcmp(media + o_reads * SFTL_LBA_SIZE, ours + o_reads * SFTL_LBA_SIZE,
+			     4 * SFTL_NUM_SB);
+	bad_tree = compare_trees(media + SFTL_CTX_TREE_VBA * SFTL_LBA_SIZE,
+				 ours + SFTL_CTX_TREE_VBA * SFTL_LBA_SIZE);
+	CHECK(!bad_meta, "golden context metadata identical (%u pages)", pages);
 	CHECK(!bad_base, "golden context base section identical");
 	CHECK(!bad_sbarr, "golden SB array identical");
 	CHECK(!bad_useq, "golden user sequences identical");
 	CHECK(!bad_reads, "golden read counts identical");
 	CHECK(!bad_tree, "golden tree identical (%u runs serialized, %u LBAs)", used_runs, used_lbas);
+	free(media);
 	free(ours);
 }
 
@@ -543,14 +625,21 @@ static void golden_btoc_and_stats(struct sftl *fs, int *closed_out)
 			valid_bad++;
 	}
 	*closed_out = closed;
-	CHECK(closed == 1033, "closed SBs = %d (want 1033)", closed);
-	CHECK(flag8 == 487 && flag16 == 390 && flag9 == 156 && !flag_other,
-	      "BTOC flags 8:%d 16:%d 9:%d other:%d (want 487/390/156/0)", flag8, flag16,
-	      flag9, flag_other);
+	if (reference) {
+		CHECK(closed == 1033, "closed SBs = %d (want 1033)", closed);
+		CHECK(flag8 == 487 && flag16 == 390 && flag9 == 156 && !flag_other,
+		      "BTOC flags 8:%d 16:%d 9:%d other:%d (want 487/390/156/0)", flag8, flag16,
+		      flag9, flag_other);
+	} else {
+		printf("  closed SBs %d, BTOC flags 8:%d 16:%d 9:%d other:%d\n", closed, flag8, flag16, flag9, flag_other);
+	}
 	CHECK(!btoc_bad, "golden BTOC: %d identical, %d differ only in user fields (%d entries), %d differ otherwise",
 	      btoc_ok, user_diff_sbs, user_diff_ents, btoc_bad);
 	CHECK(!useq_bad, "user sequence summaries match on all closed SBs (%d differ)", useq_bad);
-	CHECK(deletes == 339 && pads == 32, "tokens DELETE=%ld PAD=%ld (want 339/32)", deletes, pads);
+	if (reference)
+		CHECK(deletes == 339 && pads == 32, "tokens DELETE=%ld PAD=%ld (want 339/32)", deletes, pads);
+	else
+		printf("  tokens DELETE=%ld PAD=%ld\n", deletes, pads);
 	CHECK(!valid_bad, "btoc_flags in SB array match BTOCs (%d differ)", valid_bad);
 	printf("  note closed SBs with entry total != capacity - nb: %d (iOS always fills)\n", short_sb);
 	printf("  note PAD entries with count > 1: %d\n", multi_pad);
@@ -607,6 +696,10 @@ static void lwvm_check(struct sftl *fs)
 	CHECK(!ret, "LwVM header parses, CRC valid, primary = backup");
 	if (ret)
 		return;
+	if (!reference)
+		printf("  System %llu..%llu, Data ..%llu (%u parts)\n", (unsigned long long)lv.part[0].start,
+		       (unsigned long long)lv.part[0].end, (unsigned long long)lv.part[1].end, lv.nparts);
+	else
 	CHECK(lv.nparts == 2 && lv.part[0].start == 24576 && lv.part[0].end == 2224152576ull,
 	      "System %llu..%llu (%u parts)", (unsigned long long)lv.part[0].start,
 	      (unsigned long long)lv.part[0].end, lv.nparts);
@@ -661,6 +754,77 @@ static void header_check(const char *prefix)
 	CHECK(lv.nparts == 3 && !strcmp(lv.part[2].name, "Linux"), "third volume is Linux");
 }
 
+/* ---- superblock count from the VFL header ---------------------------- */
+
+static int vfl_with_count(struct device *d, int a, int b)
+{
+	struct sftl *fs = calloc(1, sizeof(*fs));
+	int ret;
+
+	d->vfl_hdr_sb[0] = a;
+	d->vfl_hdr_sb[1] = b;
+	assert(fs && !sftl_init(fs, &dev_ops, d));
+	ret = sftl_load_vfl(fs);
+	d->vfl_hdr_sb[0] = d->vfl_hdr_sb[1] = -1;
+	sftl_exit(fs);
+	free(fs);
+	return ret;
+}
+
+/*
+ * Units of one package differ in their superblock count (the VFL header's
+ * u16 at 12 and 14), and iOS sizes its context sections by it.  The layouts
+ * checked here are the ones read off iOS's own media: 040471P with 1047 SBs
+ * (sections 4, 4, 4, 8, 4, then a 16-LBA tree) and 030800P with 2079
+ * (4, 4, 8, 12, 4).
+ */
+static void vfl_count_tests(struct device *d)
+{
+	struct sftl_geo saved = sftl_geo;
+	u32 n = SFTL_NUM_SB;
+	int ret;
+
+	printf("== superblock count from the VFL header\n");
+	assert(!sftl_geo_select(1064, 256, 128));
+	CHECK(SFTL_TREE_LBAS == 16 && SFTL_TREE_PAD == 32 && sftl_ctx_tree_lbas(7) == 32 &&
+	      sftl_ctx_tree_lbas(33) == 48,
+	      "040472P_HYNIX_B_: the reader takes a 16-LBA tree, the writer pads to 32");
+	CHECK(!sftl_geo_set_num_sb(1047) && SFTL_CTX_TREE_VBA == 24 &&
+	      sftl_geo.sec_lbas[2] == 4 && sftl_geo.sec_lbas[3] == 8,
+	      "1047 SBs: fixed context of 24 LBAs (%u)", SFTL_CTX_TREE_VBA);
+	CHECK(!sftl_geo_set_num_sb(500) && SFTL_CTX_TREE_VBA == 20,
+	      "500 SBs: fixed context of 20 LBAs (%u)", SFTL_CTX_TREE_VBA);
+	CHECK(sftl_geo_set_num_sb(1063) == -EINVAL && SFTL_NUM_SB == 500,
+	      "1063 SBs refused (the VFL blocks are 1062, 1063), count kept");
+	CHECK(sftl_geo_set_num_sb(0) == -EINVAL, "0 SBs refused");
+	assert(!sftl_geo_select(2088, 128, 64));
+	CHECK(SFTL_CTX_TREE_VBA == 32 && !sftl_geo_set_num_sb(2070) && SFTL_CTX_TREE_VBA == 32,
+	      "030800P: fixed context of 32 LBAs for 2079 and 2070 SBs");
+	assert(!sftl_geo_select(1056, 256, 128));
+	CHECK(SFTL_NUM_SB == 1047 && SFTL_CTX_TREE_VBA == 24 && SFTL_TREE_LBAS == 16 &&
+	      SFTL_CTX_LBAS == 40 && sftl_geo.vfl_a == 1054 && sftl_geo.vfl_b == 1055,
+	      "040471P: 1047 SBs, context of 24 + 16 LBAs, VFL blocks 1054/1055 (as on #58's media)");
+	CHECK(sftl_geo_set_num_sb(1055) == -EINVAL && SFTL_NUM_SB == 1047,
+	      "040471P: 1055 SBs refused (its VFL blocks are 1054, 1055)");
+	sftl_geo = saved;
+
+	ret = vfl_with_count(d, n, n);
+	CHECK(!ret && SFTL_NUM_SB == n, "header saying %u, as the media: loads (%d)", n, ret);
+	ret = vfl_with_count(d, n - 1, n - 1);
+	CHECK(!ret && SFTL_NUM_SB == n - 1, "header saying %u: loads with %u SBs (%d)",
+	      n - 1, SFTL_NUM_SB, ret);
+	sftl_geo = saved;
+	ret = vfl_with_count(d, n - 1, n);
+	CHECK(ret == -EIO && SFTL_NUM_SB == n, "header fields %u and %u disagree: refused (%d)",
+	      n - 1, n, ret);
+	ret = vfl_with_count(d, saved.vfl_a + 1, saved.vfl_a + 1);
+	CHECK(ret == -EIO && SFTL_NUM_SB == n, "header saying %u, into the VFL blocks: refused (%d)",
+	      saved.vfl_a + 1, ret);
+	ret = vfl_with_count(d, 0, 0);
+	CHECK(ret == -EIO && SFTL_NUM_SB == n, "header saying 0: refused (%d)", ret);
+	sftl_geo = saved;
+}
+
 /* ---- writer tests (overlay only) ------------------------------------- */
 
 static u32 xr = 0x4a3b2c1d;
@@ -710,7 +874,7 @@ static void fault_case_run(const char *dir, const struct fault_case *c, unsigned
 	struct sftl *fs;
 	u8 buf[SFTL_LBA_SIZE], want[SFTL_LBA_SIZE], *src;
 	u32 base = 300000 + nr * 20000, n = 3000, lba, done = 0, bad_lbas = 0, nbad = 0, sb;
-	u8 bad[(SFTL_NUM_SB + 7) / 8];
+	u8 bad[(SFTL_MAX_SB + 7) / 8];
 	unsigned int failures, b;
 	int ret = 0, rbad = 0;
 
@@ -747,7 +911,7 @@ static void fault_case_run(const char *dir, const struct fault_case *c, unsigned
 		CHECK(!ret, "checkpoint after it (%d)", ret);
 	}
 	failures = fs->wr->failures;
-	memcpy(bad, fs->wr->bad_map, sizeof(bad));
+	memcpy(bad, fs->wr->bad_map, (SFTL_NUM_SB + 7) / 8);
 	for (sb = 0; sb < SFTL_NUM_SB; sb++)
 		if ((bad[sb / 8] >> (sb % 8)) & 1)
 			nbad++;
@@ -1130,6 +1294,134 @@ static void writer_tests(struct device *d, const char *dir)
 	d->writes_enabled = false;
 }
 
+/*
+ * A context with a 16-LBA tree, as iOS writes on a freshly restored disk
+ * (#59), on an overlay of this dump: the writer's padding is forced to 16 for
+ * one commit, and the reader has to take that context back with the same map.
+ * A dump whose tree needs more than 16 LBAs gets the top of its LBA space
+ * unmapped in memory first (valid counts kept in step), so the test runs on
+ * any dump.  Then the same context with its tree cut short, which the reader
+ * must refuse (when this package pads past 16) in favour of an older one.
+ */
+static void short_context_tests(const char *dir)
+{
+	struct device *d = malloc(sizeof(*d));
+	struct sftl *fs = calloc(1, sizeof(*fs));
+	static u8 tree[SFTL_TREE_MAX_LBAS * SFTL_LBA_SIZE];
+	u32 used = 0, runs = 0, cut, i, ctx_sb, unmapped = 0, *snapshot;
+	u64 ctx_w;
+	int ret;
+
+	printf("== short context (16-LBA tree) through the reader\n");
+	assert(!dev_open(d, dir));
+	assert(!sftl_init(fs, &dev_ops, d));
+	assert(!sftl_mount(fs));
+	for (i = 0; i < SFTL_BANKS; i++)
+		d->usage[i] = fs->usage[i];
+	d->writes_enabled = true;
+	ret = sftl_writer_start(fs, 1);
+	CHECK(!ret, "writer start (%d)", ret);
+	if (ret)
+		goto out;
+
+	/* Fit the tree in 16 LBAs; the 16 hidden LBAs at the top stay. */
+	cut = fs->total_lbas - 16;
+	for (;;) {
+		u32 step = fs->total_lbas / 16;
+
+		assert(!sftl_tree_serialize(fs, tree, SFTL_TREE_MAX_LBAS, &runs, &used));
+		if (used <= 12 || !cut)
+			break;
+		cut = cut > step ? cut - step : 0;
+		for (i = cut; i < fs->total_lbas - 16; i++) {
+			u32 v = sftl_map_get(&fs->map, i);
+
+			if (v == SFTL_UNMAPPED)
+				continue;
+			fs->rec[sftl_sb_of(v)].valid--;
+			sftl_map_set(&fs->map, i, SFTL_UNMAPPED);
+			unmapped++;
+		}
+	}
+	printf("  tree: %u runs in %u LBAs (%u LBAs unmapped in memory to fit)\n", runs, used,
+	       unmapped);
+	CHECK(used <= 16, "the tree fits a 16-LBA section (%u)", used);
+	if (used > 16)
+		goto out;
+
+	{
+		u32 pad = sftl_geo.tree_pad;
+
+		sftl_geo.tree_pad = 16;
+		ret = sftl_checkpoint(fs);
+		sftl_geo.tree_pad = pad;
+	}
+	CHECK(!ret && fs->ctx_lbas == SFTL_CTX_TREE_VBA + 16,
+	      "commit with the padding at 16: a context of %u LBAs (%d)", fs->ctx_lbas, ret);
+	if (ret)
+		goto out;
+	ctx_sb = fs->ctx_sb;
+	ctx_w = fs->ctx_weave;
+	snapshot = malloc(fs->total_lbas * sizeof(u32));
+	for (i = 0; i < fs->total_lbas; i++)
+		snapshot[i] = sftl_map_get(&fs->map, i);
+
+	{
+		struct sftl *fs2 = calloc(1, sizeof(*fs2));
+		unsigned int diffs = 0;
+
+		assert(!sftl_init(fs2, &dev_ops, d));
+		ret = sftl_mount(fs2);
+		CHECK(!ret, "remount (%d)", ret);
+		if (!ret) {
+			CHECK(fs2->ctx_sb == ctx_sb && fs2->ctx_weave == ctx_w &&
+			      fs2->ctx_lbas == SFTL_CTX_TREE_VBA + 16,
+			      "the reader takes the short context: sb %u weave %llu, %u LBAs",
+			      fs2->ctx_sb, (unsigned long long)fs2->ctx_weave, fs2->ctx_lbas);
+			for (i = 0; i < fs->total_lbas; i++)
+				if (sftl_map_get(&fs2->map, i) != snapshot[i])
+					diffs++;
+			CHECK(!diffs, "map after remount equals the one written (%u differ)", diffs);
+		}
+		sftl_exit(fs2);
+		free(fs2);
+	}
+
+	/*
+	 * Cut the tree short: its last LBA made empty in the overlay, metadata
+	 * kept.  The section still reads, but no longer maps every LBA.
+	 */
+	if (SFTL_TREE_PAD > 16) {
+		u32 bank, page, slot;
+		u8 data[SFTL_PAGE_SIZE], meta[SFTL_META_PAGE], *raw;
+		struct sftl *fs3 = calloc(1, sizeof(*fs3));
+
+		assert(sftl_locate(fs, sftl_vba(ctx_sb, SFTL_CTX_TREE_VBA + used - 1), &bank, &page,
+				   &slot));
+		raw = d->ov[bank][ctx_sb]->pages[page];
+		assert(raw);
+		raw_to_data_meta(raw, data, meta);
+		memset(data + slot * SFTL_LBA_SIZE, 0xff, 8);
+		data_meta_to_raw(data, meta, raw);
+		assert(!sftl_init(fs3, &dev_ops, d));
+		ret = sftl_mount(fs3);
+		CHECK(!ret && fs3->ctx_sb != ctx_sb,
+		      "a short tree that stops before the last LBA is refused: context sb %u, not %u (%d)",
+		      fs3->ctx_sb, ctx_sb, ret);
+		sftl_exit(fs3);
+		free(fs3);
+	} else {
+		printf("  note: this package pads to %u, so a 16-LBA tree is its usual length\n",
+		       SFTL_TREE_PAD);
+	}
+	free(snapshot);
+out:
+	sftl_writer_stop(fs);
+	sftl_exit(fs);
+	free(fs);
+	d->writes_enabled = false;
+}
+
 int main(int argc, char **argv)
 {
 	struct device *d;
@@ -1144,6 +1436,23 @@ int main(int argc, char **argv)
 	}
 	if (argc > 2 && !strcmp(argv[2], "--write"))
 		do_write = true;
+	{
+		unsigned int gb = 1064, gm = 256, gs = 128;
+		const char *g = getenv("NANDTEST_GEO");	/* blocks,mlc,slc */
+
+		if (g && sscanf(g, "%u,%u,%u", &gb, &gm, &gs) != 3) {
+			fprintf(stderr, "NANDTEST_GEO=blocks,mlc_pages,slc_pages\n");
+			return 2;
+		}
+		if (sftl_geo_select(gb, gm, gs)) {
+			fprintf(stderr, "no FTL profile for %u x %u (SLC %u)\n", gb, gm, gs);
+			return 2;
+		}
+		reference = gb == 1064;
+		printf("package profile %s: %u SBs of %u LBAs, context fixed %u LBAs, tree min %u, padded to %u\n",
+		       sftl_geo.name, SFTL_NUM_SB, SFTL_LBAS_PER_SB, SFTL_CTX_TREE_VBA, SFTL_TREE_LBAS,
+		       SFTL_TREE_PAD);
+	}
 	d = malloc(sizeof(*d));
 	if (dev_open(d, argv[1]))
 		return 1;
@@ -1161,8 +1470,11 @@ int main(int argc, char **argv)
 		for (i = 0; i < SFTL_BANKS; i++)
 			d->usage[i] = m->usage[i];
 		d->writes_enabled = true;
+		/* Spares in the context that nothing was written to since. */
 		for (sb = SFTL_NUM_SB; sb-- > 0 && ar.nerase < 2;)
-			if (m->rec[sb].type == SFTL_SB_ERASED && m->shape[sb].width == SFTL_BANKS)
+			if (m->rec[sb].type == SFTL_SB_ERASED && m->shape[sb].width == SFTL_BANKS &&
+			    (m->probe[sb].first_type == SFTL_MT_ERASED ||
+			     m->probe[sb].first_weave <= m->ctx_weave))
 				ar.erase[ar.nerase++] = sb;
 		ar.erase[ar.nerase++] = m->ctx_sb;
 		ret = recover_run(&ar);
@@ -1187,8 +1499,13 @@ int main(int argc, char **argv)
 			struct recover_args ag = { .ops = &dev_ops, .hw = d };
 
 			assert(!sftl_init(w, &dev_ops, d) && !sftl_mount(w));
-			for (i = 0; i < SFTL_BANKS; i++)
-				d->usage[i] = w->usage[i];
+			/* the device keeps its own copy: w is freed before recover_run erases */
+			for (i = 0; i < SFTL_BANKS; i++) {
+				static u16 own[SFTL_BANKS][4096];
+
+				memcpy(own[i], w->usage[i], SFTL_BLOCKS * sizeof(u16));
+				d->usage[i] = own[i];
+			}
 			assert(!sftl_writer_start(w, 1));
 			w->wr->hold_commit = true;
 			for (i = 0; i < 48; i++)
@@ -1204,6 +1521,15 @@ int main(int argc, char **argv)
 			sftl_exit(w);
 			free(w);
 			d->fail_erase_all = false;
+			{
+				/* A spare in the context, programmed since: refused as a spare. */
+				struct recover_args ae = { .ops = &dev_ops, .hw = d, .dry_run = true };
+
+				ae.erase[ae.nerase++] = open_sb;
+				ret = recover_run(&ae);
+				CHECK(ret == -EINVAL, "recovery refuses to erase open sb %u, written after the context (%d)",
+				      open_sb, ret);
+			}
 			ag.give_up[ag.ngive++] = open_sb;
 			ag.dry_run = true;
 			ret = recover_run(&ag);
@@ -1354,16 +1680,19 @@ int main(int argc, char **argv)
 		       d->reads, d->progs, d->erases, d->pages_gapped);
 		goto done;
 	}
+	vfl_count_tests(d);
 	fs = calloc(1, sizeof(*fs));
 	assert(!sftl_init(fs, &dev_ops, d));
 
 	printf("== VFL\n");
 	ret = sftl_load_vfl(fs);
 	CHECK(!ret, "VFL context loads (%d)", ret);
-	CHECK(fs->vfl_block == 1063, "live VFL block %u (want 1063)", fs->vfl_block);
-	CHECK(fs->vfl_log_pages == 59, "%u log pages (want 59)", fs->vfl_log_pages);
+	CHECK(fs->vfl_block == sftl_geo.vfl_b || fs->vfl_block == sftl_geo.vfl_a,
+	      "live VFL block %u", fs->vfl_block);
+	if (reference)
+		CHECK(fs->vfl_log_pages == 59, "%u log pages (want 59)", fs->vfl_log_pages);
 	CHECK(fs->reported_lbas == 3906250, "reported LBAs %u", fs->reported_lbas);
-	{
+	if (reference) {
 		static const u32 want[SFTL_BANKS] = { 1053, 1053, 1051, 1054 };
 		u32 b, n;
 
@@ -1376,7 +1705,7 @@ int main(int argc, char **argv)
 			CHECK(c == want[b], "bank %u usable %u (want %u)", b, c, want[b]);
 		}
 	}
-	CHECK(fs->sig_bank == 2, "signature block on bank %u block %u", fs->sig_bank, fs->sig_block);
+	CHECK(fs->sig_bank < SFTL_BANKS, "signature block on bank %u block %u", fs->sig_bank, fs->sig_block);
 
 	printf("== scan + context\n");
 	ret = sftl_scan(fs);
@@ -1385,19 +1714,28 @@ int main(int argc, char **argv)
 	CHECK(!ret, "context loads (%d)", ret);
 	if (ret)
 		goto done;
-	CHECK(fs->ctx_sb == 519 && fs->ctx_weave == 372052037ull, "context sb %u weave %llu",
-	      fs->ctx_sb, (unsigned long long)fs->ctx_weave);
-	CHECK(fs->tree_runs == expected_tree_runs && fs->total_lbas == 3906266 &&
-	      fs->tree_used == 26, "tree: %u runs over %u LBAs, %u used", fs->tree_runs,
-	      fs->total_lbas, fs->tree_used);
-	CHECK(fs->mapped_before == 747503, "mapped before replay: %u", fs->mapped_before);
+	if (reference) {
+		CHECK(fs->ctx_sb == 519 && fs->ctx_weave == 372052037ull, "context sb %u weave %llu",
+		      fs->ctx_sb, (unsigned long long)fs->ctx_weave);
+		CHECK(fs->tree_runs == expected_tree_runs && fs->total_lbas == 3906266 &&
+		      fs->tree_used == 26, "tree: %u runs over %u LBAs, %u used", fs->tree_runs,
+		      fs->total_lbas, fs->tree_used);
+		CHECK(fs->mapped_before == 747503, "mapped before replay: %u", fs->mapped_before);
+	} else {
+		printf("  context sb %u weave %llu, ctx LBAs %u\n", fs->ctx_sb,
+		       (unsigned long long)fs->ctx_weave, fs->ctx_lbas);
+		CHECK(fs->total_lbas == 3906266, "tree: %u runs over %u LBAs, %u used, %u mapped",
+		      fs->tree_runs, fs->total_lbas, fs->tree_used, fs->mapped_before);
+	}
 
 	check_valid_counts(fs);
 
 	printf("== golden context\n");
 	golden_context(fs);
 
-	if (sftl_map_get(&fs->map, 3906265) != 0x9157b)
+	if (!reference)
+		printf("  hidden LBA 3906265 at %#x before replay\n", sftl_map_get(&fs->map, 3906265));
+	else if (sftl_map_get(&fs->map, 3906265) != 0x9157b)
 		CHECK(0, "hidden LBA at %#x (want 0x9157b)", sftl_map_get(&fs->map, 3906265));
 	else
 		CHECK(1, "hidden LBA 3906265 at 0x9157b before replay");
@@ -1414,9 +1752,14 @@ int main(int argc, char **argv)
 	{
 		u32 m = sftl_map_count_mapped(&fs->map, fs->total_lbas);
 
-		CHECK(m == 743683, "mapped after replay: %u (want 743683)", m);
-		CHECK(sftl_map_get(&fs->map, 3906265) == 0xa6513, "hidden LBA at %#x after replay",
-		      sftl_map_get(&fs->map, 3906265));
+		if (reference) {
+			CHECK(m == 743683, "mapped after replay: %u (want 743683)", m);
+			CHECK(sftl_map_get(&fs->map, 3906265) == 0xa6513, "hidden LBA at %#x after replay",
+			      sftl_map_get(&fs->map, 3906265));
+		} else {
+			printf("  mapped after replay: %u, hidden LBA at %#x\n", m,
+			       sftl_map_get(&fs->map, 3906265));
+		}
 	}
 
 	printf("== whole-map check\n");
@@ -1428,8 +1771,10 @@ int main(int argc, char **argv)
 	if (argc > 3)
 		header_check(argv[3]);
 
-	if (do_write)
+	if (do_write) {
+		short_context_tests(argv[1]);
 		writer_tests(d, argv[1]);
+	}
 
 done:
 	printf("\n%d checks passed, %d failed\n", checks_passed, checks_failed);

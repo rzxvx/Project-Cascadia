@@ -580,6 +580,13 @@ Header page (latest `0xffff` page of the log):
 | 0x100 | (u16 block, u16 bank)×8 | context copies: 0x427 ×4 banks, 0x426 ×4 banks | `[W0C]` |
 | 0x200 + 32·n | u32 | log position of bank table `n` (the latest copy) | `[W0C]` |
 
+The superblock count is a property of the unit, not of the package: other
+units carry other counts in these two fields (reported: 1054 on an 080100P
+unit with the reference geometry, 1047 on a 040471P unit with 1056 blocks).
+The context's SB array, user sequences and read counts are sized by it, so a
+reader takes it from this header, both fields equal and below the VFL blocks,
+rather than from the package.
+
 Bank table page: u16[1064] = per-block usage, then `0xffff` to the end of the page:
 
 | value | meaning | evidence |
@@ -723,6 +730,13 @@ exactly that: iOS leaves no hole before a BTOC `[THIS: all 1033]`.
 One context copy occupies an all-4-bank superblock from its first VBA: 24 LBAs of fixed
 sections, then the tree. With a 32-LBA tree that is 56 LBAs in 14 pages, written at weaves
 +0..+55 from a base weave `W` `[W0C sb519]`. A longer tree makes the context longer (§4.5).
+A shorter one makes it shorter: iOS 8.4.1 on a freshly restored, nearly empty disk wrote a
+16-LBA tree (7 LBAs used), so a 40-LBA context in 10 pages with pages 10..13 erased
+`[iPad2,5 12H321 fresh restore: sb188, then sb344 at a later boot]` (#59). So on this package
+too the reader's minimum is 16 tree LBAs (`tree_min`), the tree runs on past it for as long
+as the metadata continues the section, and a section shorter than the writer's padding
+(`tree_pad`, 32 here) is taken only when its runs cover every LBA; otherwise the next older
+context is tried. The writer still pads to 32, which iOS reads (rung 6, and #59's round trip).
 The order is:
 
 | section | flag byte | layout | pages | evidence |

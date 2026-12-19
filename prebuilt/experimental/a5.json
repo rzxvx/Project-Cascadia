@@ -1,66 +1,66 @@
 {
- "version": "a5-2026.11.19.1005-619afd6",
- "commit": "619afd6",
+ "version": "a5-2026.12.06.1241-8a0544fe",
+ "commit": "8a0544fe",
  "files": [
   {
    "name": "NOTES.md",
-   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.11.19.1005-619afd6/NOTES.md",
-   "size": 1346,
-   "sha256": "084d006e1ae19fea6eb3cd2fabb1d19171c42629fe7ef1aec149dbec2c3173d4"
+   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.12.06.1241-8a0544fe/NOTES.md",
+   "size": 1351,
+   "sha256": "27c48b191fee9f3e89af69b8c4d2a261c03581427e1e50483279f6aba02dd93a"
   },
   {
    "name": "cascadia-hfs",
-   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.11.19.1005-619afd6/cascadia-hfs",
+   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.12.06.1241-8a0544fe/cascadia-hfs",
    "size": 50880,
    "sha256": "1168652d424b93b0f21ff9608cebc118a481a77d79f1edaa3ccdd0fc1d2a3728"
   },
   {
    "name": "cascadia.deb",
-   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.11.19.1005-619afd6/cascadia.deb",
-   "size": 135922,
-   "sha256": "603b33034ac043b54f56ef70e0d4e0db9d443040091645d2c4e374a76c59eb27"
+   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.12.06.1241-8a0544fe/cascadia.deb",
+   "size": 135934,
+   "sha256": "47f1c7547f8cc6dd71f4043e434381aa1818a1177835d0215a36178347277527"
   },
   {
    "name": "desktop-root.tar.xz",
-   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.11.19.1005-619afd6/desktop-root.tar.xz",
-   "size": 334737164,
-   "sha256": "4b3934b2d2ebc7249615331b0a42c2cd7447f52e660c096d1ca394552e6df128"
+   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.12.06.1241-8a0544fe/desktop-root.tar.xz",
+   "size": 335906304,
+   "sha256": "1cd6d753b7a7a1067f1463a958a3e392144582033c6950e68514f7e827a40cd6"
   },
   {
    "name": "linux-boot.bin",
-   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.11.19.1005-619afd6/linux-boot.bin",
+   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.12.06.1241-8a0544fe/linux-boot.bin",
    "size": 2080,
-   "sha256": "9d7f6f829261171ab7a842ac28bf47dabcf9f30407a3d0aaef7607ccf349bc06"
+   "sha256": "fd5480be486e9088ce4757a42f064eab1b9f7876667742279649dd03551af3d9"
   },
   {
    "name": "nand-linux-boot.bin",
-   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.11.19.1005-619afd6/nand-linux-boot.bin",
+   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.12.06.1241-8a0544fe/nand-linux-boot.bin",
    "size": 2080,
-   "sha256": "9d7f6f829261171ab7a842ac28bf47dabcf9f30407a3d0aaef7607ccf349bc06"
+   "sha256": "fd5480be486e9088ce4757a42f064eab1b9f7876667742279649dd03551af3d9"
   },
   {
    "name": "nand-zImage-dtb",
-   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.11.19.1005-619afd6/nand-zImage-dtb",
-   "size": 28626195,
-   "sha256": "b885784cf80e7ef69fbed1a437576de5125198efa6f52dd9a6457fb1343d33bb"
+   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.12.06.1241-8a0544fe/nand-zImage-dtb",
+   "size": 28926336,
+   "sha256": "4ae2f1d6731e8083f3ecd3299a7e45cf32b35ff077fb09fe39c3aa753473c947"
   },
   {
    "name": "packages.txt",
-   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.11.19.1005-619afd6/packages.txt",
-   "size": 5738,
-   "sha256": "2948afd53b334122274893f253eb3d41632dfafe3cbfeb9c4d919c7db35eeb66"
+   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.12.06.1241-8a0544fe/packages.txt",
+   "size": 5764,
+   "sha256": "a03904b6dc8d6b3399a3fa630cb8ae7b247d5b655a9392f5d53336c6068e2f3e"
   },
   {
    "name": "ppn_lwvmw.ko",
-   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.11.19.1005-619afd6/ppn_lwvmw.ko",
-   "size": 47352,
-   "sha256": "a4cb3c9bea1842d69d5815e81dd317148bf9a3517c7bd37f0fc2fd75eecd58ab"
+   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.12.06.1241-8a0544fe/ppn_lwvmw.ko",
+   "size": 51096,
+   "sha256": "9252270645010050a6cd16ae52af7ef2f311089f244b3fe925f5e8cf217219b3"
   },
   {
    "name": "zImage-dtb",
-   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.11.19.1005-619afd6/zImage-dtb",
-   "size": 28625835,
-   "sha256": "353e0b9c17a51c93d81158ede2c952326fca1dcf77b76618258935b69f0a02cc"
+   "url": "https://github.com/rzxvx/Project-Cascadia/releases/download/a5-2026.12.06.1241-8a0544fe/zImage-dtb",
+   "size": 28925976,
+   "sha256": "4f023ab886bbe06719ccd2867e3c8cb9a18b38ae4e58d1bb23cd877bef7635c9"
   }
  ]
 }

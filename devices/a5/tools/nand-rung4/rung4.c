@@ -143,9 +143,9 @@ int rung4_run(const struct rung4_args *a)
 
 	buf = sftl_alloc(SFTL_PAGE_SIZE);
 	meta = sftl_alloc(SFTL_META_PAGE);
-	rec = sftl_alloc(SFTL_NUM_SB * sizeof(*rec));
-	useq = sftl_alloc(SFTL_NUM_SB * sizeof(*useq));
-	reads = sftl_alloc(SFTL_NUM_SB * sizeof(*reads));
+	rec = sftl_alloc(SFTL_MAX_SB * sizeof(*rec));
+	useq = sftl_alloc(SFTL_MAX_SB * sizeof(*useq));
+	reads = sftl_alloc(SFTL_MAX_SB * sizeof(*reads));
 	stats = sftl_alloc(SFTL_PAGE_SIZE);
 	if (!buf || !meta || !rec || !useq || !reads || !stats) {
 		ret = -ENOMEM;
