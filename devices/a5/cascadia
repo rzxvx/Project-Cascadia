@@ -678,10 +678,24 @@ make_overlay_common() {
     note "ok: build date $(cat "$OVL/etc/build-date") UTC"
     # The time zone: this machine's, the iPad's owner's (stage 2 sets the
     # clock by NTP once there is a network).  A zoneinfo file is the same on
-    # every architecture; musl reads /etc/localtime.
+    # every architecture; musl reads /etc/localtime.  C++'s std::chrono --
+    # waybar's clock -- finds a zone only by its name, in a link into
+    # zoneinfo or in /etc/timezone, and took the copy for UTC; so the name
+    # goes in /etc/timezone too: the one this machine's link gives, or its
+    # own /etc/timezone.
     if [ -r /etc/localtime ]; then
+        local tz
         cp -L /etc/localtime "$OVL/etc/localtime"
-        note "ok: time zone $(readlink /etc/localtime 2>/dev/null | sed 's|.*zoneinfo/||' || echo "(this machine's)")"
+        tz=$(readlink /etc/localtime 2>/dev/null | sed -n -E 's#.*zoneinfo/((posix|right)/)?##p' || true)
+        [ -n "$tz" ] || tz=$(head -n 1 /etc/timezone 2>/dev/null || true)
+        if [ -n "$tz" ]; then
+            printf '%s\n' "$tz" > "$OVL/etc/timezone"
+            note "ok: time zone $tz"
+        else
+            # Clear the previous build's zone name on an existing root.
+            : > "$OVL/etc/timezone"
+            note "ok: time zone (this machine's, with no name found: waybar's clock shows UTC)"
+        fi
     fi
     # dropbear's host key, made once and kept in build/keep so it outlives a
     # rootfs rebuild.  Without it dropbear -R made a new one at every boot of the
