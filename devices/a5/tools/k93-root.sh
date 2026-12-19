@@ -5,9 +5,11 @@
 #
 #   tools/k93-root.sh tree      build/k93/root.tar: the desktop root (labwc
 #                               with touch, the task killer, Mesa on the GPU,
-#                               the GPU's pack, screenpad), built on this
-#                               machine by tools/desktop/make-root.sh, without
-#                               SuperTux
+#                               the GPU's pack, screenpad, YouTube, Games --
+#                               RetroArch and PPSSPP by touch -- and Web, the
+#                               browser whose videos play in mpv), built on
+#                               this machine by tools/desktop/make-root.sh,
+#                               without SuperTux
 #   tools/k93-root.sh build     build/k93/root.sqfs from build/k93/root.tar
 #   tools/k93-root.sh install   build, then put it on the iPad's iOS as
 #                               /cascadia/root.sqfs (jailbroken, on the cable,
@@ -38,7 +40,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TAR="$ROOT/build/k93/root.tar"
 IMG="$ROOT/build/k93/root.sqfs"
 RESERVE_KB=$((40 * 1024))
-STEPS="gl labwc taskkiller autorotate mesa gpu screenpad"
+STEPS="gl labwc taskkiller autorotate mesa gpu screenpad youtube games web"
 
 say()  { printf '==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -135,5 +137,5 @@ case "${1:-}" in
     build) build ;;
     install) install ;;
     remove) remove ;;
-    *) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '3,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
