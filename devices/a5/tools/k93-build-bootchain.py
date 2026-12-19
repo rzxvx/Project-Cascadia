@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Build K93/12H321 RAM boot images. Offline only: no USB or storage writes."""
+"""Build K93/12H321 RAM boot images. Offline only: no USB or storage writes.
+
+BOARD_MODEL=iPad2,2 builds the iPad 2 GSM's (K94AP): the same iBoot build
+(2261.30.37) with the same layout, so every offset and guard below is the
+K93's and only the stock images and their pins differ."""
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -11,15 +16,25 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 FW = ROOT / 'build/k93/firmware-12H321'
 OUT = ROOT / 'build/k93/bootchain-v2'
-PINS = {
-    'iBSS': '5f28aa43dba148c1a8ee77fb0d3f065751e3c86139c5ce802b4cb5239389de28',
-    'iBEC': '8c033bd9a90ab80329ae205152337052ca95d87266c2c75fce65fe980b440c4d',
+MODELS = {
+    'iPad2,1': ('k93', {
+        'iBSS': '5f28aa43dba148c1a8ee77fb0d3f065751e3c86139c5ce802b4cb5239389de28',
+        'iBEC': '8c033bd9a90ab80329ae205152337052ca95d87266c2c75fce65fe980b440c4d',
+    }),
+    'iPad2,2': ('k94', {
+        'iBSS': '9d30c291c0b8fca156f3ade63b4b22b78e5cbb866d3cb485cea4104ba7e1c1a8',
+        'iBEC': '89017d6b1489cf0cfa1b555021c7b36fcf30ced1d0c73c47c1137cf6f74abdb9',
+    }),
 }
+MODEL = os.environ.get('BOARD_MODEL') or 'iPad2,1'
+if MODEL not in MODELS:
+    raise SystemExit(f'BOARD_MODEL={MODEL}: iPad2,1 or iPad2,2')
+BOARD, PINS = MODELS[MODEL]
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     for name, pin in PINS.items():
-        src = FW / f'{name}.k93.RELEASE.dfu.dec'
+        src = FW / f'{name}.{BOARD}.RELEASE.dfu.dec'
         data = src.read_bytes()
         if hashlib.sha256(data).hexdigest() != pin:
             raise SystemExit(f'{name}: incorrect stock firmware')
@@ -33,7 +48,7 @@ def main():
     patch.DONE_FLAG = 0x9ff4b2b0
     patch.USB_CONTINUE = 0x9ff200e0
     data = bytearray((OUT / 'iBEC.sigpatched').read_bytes())
-    stock = (FW / 'iBEC.k93.RELEASE.dfu.dec').read_bytes()
+    stock = (FW / f'iBEC.{BOARD}.RELEASE.dfu.dec').read_bytes()
     # Startup's ARM code copies [base, image_end), then clears [bss_start,
     # bss_end). File-tail zeros are NOT a code cave: the first experiment put
     # the trampoline exactly at BSS start and startup erased it. Use only the
@@ -75,7 +90,7 @@ def main():
     (OUT / 'iBEC.autogo').write_bytes(data)
     sys.path.insert(0, str(ROOT / 'scripts'))
     from img3pack import pack_plain, parse_tags
-    packed = pack_plain((FW / 'iBEC.k93.RELEASE.dfu').read_bytes(), bytes(data))
+    packed = pack_plain((FW / f'iBEC.{BOARD}.RELEASE.dfu').read_bytes(), bytes(data))
     if any(tag == b'GABK' for _,tag,_,_ in parse_tags(packed)):
         raise SystemExit('kDFU iBEC must not contain a KBAG')
     for off,tag,total,size in parse_tags(packed):
@@ -84,7 +99,7 @@ def main():
     (OUT / 'iBEC.autogo.plain.dfu').write_bytes(packed)
     manifest = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in OUT.iterdir() if p.is_file() and p.name != 'manifest.json'}
     (OUT / 'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
-    print('K93 bootchain built and verified offline; hardware boot NOT yet tested')
+    print(f'{BOARD.upper()} bootchain built and verified offline; hardware boot NOT yet tested')
 
 if __name__ == '__main__':
     main()
