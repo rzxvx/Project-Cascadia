@@ -48,6 +48,7 @@
 #include <linux/printk.h>
 #include <linux/reboot.h>
 #include <linux/sched_clock.h>
+#include <linux/watchdog.h>
 
 #include <asm/delay.h>
 #include <linux/processor.h>
@@ -225,12 +226,92 @@ static struct notifier_block apple_wdt_reboot_nb = {
 	.priority = INT_MAX,		/* before anything else gets to hang */
 };
 
+#if IS_REACHABLE(CONFIG_WATCHDOG_CORE)
+/*
+ * /dev/watchdog on the same bite.  CUR_TIME is the clocksource, so a ping
+ * moves BITE_TIME ahead of it instead of restarting the count.  The counter
+ * wraps every 2^32 / 24 MHz = 178.9 s, which bounds the timeout.
+ */
+static int apple_wdt_ping(struct watchdog_device *wdd)
+{
+	writel(readl_relaxed(wdt_base + WDT_CUR_TIME) + wdd->timeout * APPLE_WDT_REF_HZ,
+	       wdt_base + WDT_BITE_TIME);
+	return 0;
+}
+
+static int apple_wdt_start(struct watchdog_device *wdd)
+{
+	apple_wdt_ping(wdd);
+	writel(WDT_CTRL_RESET_EN, wdt_base + WDT_CTRL);
+	return 0;
+}
+
+static int apple_wdt_stop(struct watchdog_device *wdd)
+{
+	writel(0, wdt_base + WDT_CTRL);
+	return 0;
+}
+
+static int apple_wdt_set_timeout(struct watchdog_device *wdd, unsigned int timeout)
+{
+	wdd->timeout = timeout;
+	if (watchdog_active(wdd))
+		apple_wdt_ping(wdd);
+	return 0;
+}
+
+static const struct watchdog_info apple_wdt_info = {
+	.options	= WDIOF_SETTIMEOUT | WDIOF_KEEPALIVEPING | WDIOF_MAGICCLOSE,
+	.identity	= "Apple S5L8940X watchdog",
+};
+
+static const struct watchdog_ops apple_wdt_ops = {
+	.owner		= THIS_MODULE,
+	.start		= apple_wdt_start,
+	.stop		= apple_wdt_stop,
+	.ping		= apple_wdt_ping,
+	.set_timeout	= apple_wdt_set_timeout,
+};
+
+static struct watchdog_device apple_wdt_dev = {
+	.info		= &apple_wdt_info,
+	.ops		= &apple_wdt_ops,
+	.timeout	= 60,
+	.min_timeout	= 1,
+	.max_timeout	= 170,
+};
+
+/* Only the iPad 2 has run this; the other boards keep restart alone. */
+static void __init apple_wdt_device_init(void)
+{
+	int ret;
+
+	if (!of_machine_is_compatible("apple,k93ap"))
+		return;
+	/*
+	 * A bite armed before this kernel (a kexec from a kernel whose
+	 * watchdog was open) is still pending: report the watchdog as
+	 * running, so that the core pings it until userspace opens it.
+	 */
+	if (readl(wdt_base + WDT_CTRL) & WDT_CTRL_RESET_EN) {
+		apple_wdt_ping(&apple_wdt_dev);
+		set_bit(WDOG_HW_RUNNING, &apple_wdt_dev.status);
+	}
+	ret = watchdog_register_device(&apple_wdt_dev);
+	if (ret)
+		pr_err("no watchdog device: %d\n", ret);
+}
+#else
+static inline void apple_wdt_device_init(void) { }
+#endif
+
 static int __init apple_wdt_restart_init(void)
 {
 	struct sys_off_handler *h;
 
 	if (!wdt_base)
 		return 0;
+	apple_wdt_device_init();
 	register_reboot_notifier(&apple_wdt_reboot_nb);
 	h = register_sys_off_handler(SYS_OFF_MODE_RESTART, SYS_OFF_PRIO_DEFAULT,
 				     apple_wdt_restart, NULL);
