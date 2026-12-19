@@ -146,6 +146,14 @@ p105_refresh_root() {
     # existence check above still decides whether this is a Cascadia
     # root at all; a read-only export simply keeps its own copy.
     p105_put /sbin/p105-stage2 /newroot/sbin/p105-stage2
+    p105_put /sbin/p105-clock /newroot/sbin/p105-clock
+    # Alpine executes these after it has applied the lease and DNS. Older
+    # roots are seeded only once. Respect any existing local hook.
+    for f in /etc/udhcpc/post-bound/90-cascadia-wifi-clock /etc/udhcpc/post-renew/90-cascadia-wifi-clock; do
+        [ -e "/newroot$f" ] || [ -L "/newroot$f" ] || {
+            mkdir -p "/newroot${f%/*}" 2>/dev/null && p105_put "$f" "/newroot$f"
+        }
+    done
     # The digitizer's bring-up belongs to the boot the same way:
     # z2-boot from this build, its firmware, and this iPad's own
     # calibration, which build/keep carries into the image
