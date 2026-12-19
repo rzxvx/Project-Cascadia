@@ -614,9 +614,19 @@ in its landscape while it runs.  What it took, measured:
   GBA's 59.7; playing, RetroArch takes 65% of one core.  In a GBA game's
   busiest screen (uCity Advance's city) the emulator's thread alone is
   full: 57.9 of 60 frames a second shown with the video on it, 59.2-60 with
-  its own.  (On labwc, measured with the kernel's page flips at the
-  display's 60 Hz, a fix of its own: before it labwc flipped ~53 times a
-  second.)
+  its own.  That thread dropped about one frame a second where the
+  emulator kept up, title screens showing 59.2-59.4: with vsync RetroArch
+  hands it a frame if it is free within a frame's time of the last
+  hand-over, and on labwc it is free again one display frame after it took
+  the last one (Mesa's swap waits for labwc's frame callback) -- the very
+  moment the wait runs out.  `retroarch-threaded-video-wait.patch` waits
+  half a frame's time more while the thread keeps up, a frame's time after
+  a dropped frame as before: 60.00 frames a second, 1-3 of 1200 dropped as
+  RetroArch starts.  Two frames' time ended the drops too, but held the
+  emulator to a thread that cannot keep up: a minimized RetroArch, whose
+  swap waits, ran at half speed.  (On labwc, measured with the kernel's
+  page flips at the display's 60 Hz, a fix of its own: before it labwc
+  flipped ~53 times a second.)
 - **The picture and the controls.**  The controls
   (`tools/games/make-overlays.py`, drawn for 1024x768; one image a
   control, so RetroArch lights it while it is held) sit in the margins

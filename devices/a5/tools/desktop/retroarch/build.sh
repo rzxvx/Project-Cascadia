@@ -8,6 +8,13 @@
 #     retroarch-udev-multitouch.patch makes every finger a pointer of its
 #     own -- RetroArch 1.22.2 answered a touch screen's pointer queries with
 #     nothing, so an overlay's controls could not be held together;
+#   - a frame comes to the screen at the display's pace: with vsync the
+#     threaded video waits for its thread half a frame's time longer while
+#     the thread keeps up (retroarch-threaded-video-wait.patch) -- under
+#     labwc the thread is free again just as one frame's wait runs out,
+#     and frames were dropped on that race (~1 in 100 of a GBA game's, the
+#     emulator keeping up); after a dropped frame it waits a frame's time,
+#     as before;
 #   - it is built for the A5 (ARMv7, Cortex-A9, NEON; --enable-neon for
 #     RetroArch's NEON paths) at -O2, not for Alpine armhf's ARMv6;
 #   - no Qt (--disable-qt: its desktop companion, ~30 MB of Qt 6 we do not
@@ -28,7 +35,8 @@ build() {
 mkdir -p "$OUT/src"
 curl -sfL -o "$OUT/src/APKBUILD" "$AP/APKBUILD"
 curl -sfL -o "$OUT/src/config.patch" "$AP/config.patch"
-cp "$ROOT/tools/desktop/retroarch/retroarch-udev-multitouch.patch" "$OUT/src/"
+cp "$ROOT/tools/desktop/retroarch/retroarch-udev-multitouch.patch" \
+   "$ROOT/tools/desktop/retroarch/retroarch-threaded-video-wait.patch" "$OUT/src/"
 python3 - "$OUT/src/APKBUILD" <<'PY'
 import re, sys
 p = sys.argv[1]
@@ -36,14 +44,15 @@ s = open(p).read()
 s = re.sub(r"^pkgrel=(\d+)$", lambda m: "pkgrel=%d" % (int(m.group(1)) + 100), s, flags=re.M)
 s = re.sub(r'^depends="[^"]*"$', 'depends="libretro-core-info"', s, count=1, flags=re.M)
 s = s.replace(" qt6-qtbase-dev", "")
-s = re.sub(r'^(\tconfig\.patch)$', r'\1\n\tretroarch-udev-multitouch.patch', s, count=1, flags=re.M)
+s = re.sub(r'^(\tconfig\.patch)$', r'\1\n\tretroarch-udev-multitouch.patch\n\tretroarch-threaded-video-wait.patch',
+           s, count=1, flags=re.M)
 s = s.replace('CFLAGS="$CFLAGS -I/usr/include/directfb"',
               'CFLAGS="$CFLAGS -I/usr/include/directfb -O2 -march=armv7-a -mtune=cortex-a9 -mfpu=neon'
               ' -DUDEV_TOUCH_SUPPORT"', 1)
 s = s.replace("\t\t--disable-discord \\\n", "\t\t--disable-discord \\\n\t\t--disable-qt \\\n\t\t--enable-neon \\\n", 1)
 open(p, "w").write(s)
 PY
-for want in retroarch-udev-multitouch.patch -DUDEV_TOUCH_SUPPORT --disable-qt --enable-neon 'depends="libretro-core-info"'; do
+for want in retroarch-udev-multitouch.patch retroarch-threaded-video-wait.patch -DUDEV_TOUCH_SUPPORT --disable-qt --enable-neon 'depends="libretro-core-info"'; do
     grep -q -e "$want" "$OUT/src/APKBUILD" || { echo "build.sh: the APKBUILD changed ($want)" >&2; exit 1; }
 done
 ! grep -q qt6 "$OUT/src/APKBUILD" || { echo "build.sh: the APKBUILD changed (qt6)" >&2; exit 1; }
