@@ -48,7 +48,8 @@ hostname -F /etc/hostname 2>/dev/null || hostname p105 2>/dev/null || true
 # /etc/localtime is the build machine's zone (./cascadia's local layer).
 # musl reads it as it is; GLib takes it only as a link into a zoneinfo
 # database, which these roots do not have, and showed UTC.  As a path in TZ
-# both read it.
+# both read it.  C++'s std::chrono (waybar's clock) reads neither: it takes
+# the zone's name from /etc/timezone, which the same layer brings.
 [ -e /etc/localtime ] && export TZ=/etc/localtime
 
 # The login banner says which root this is.  One image boots both ways, and
