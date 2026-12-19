@@ -1,0 +1,49 @@
+--- a/gfx/video_thread_wrapper.c
++++ b/gfx/video_thread_wrapper.c
+@@ -606,7 +606,21 @@
+    {
+       retro_time_t target_frame_time =
+          (retro_time_t)roundf(1000000 / video_info->refresh_rate);
+-      retro_time_t target            = thr->last_time + target_frame_time;
++      /* A frame's time, and half a frame's more while the thread keeps
++       * up.  With vsync the video thread is done with a frame when the
++       * display takes the one before it (on Wayland its swap waits for
++       * the compositor's frame callback), so it is free again one display
++       * frame after the last frame was handed over -- the very moment a
++       * frame's wait ran out, and which came first decided whether the
++       * frame was dropped: on the iPad 2 under labwc, ~1 in 100 of a GBA
++       * game's, the emulator keeping up.  After a dropped frame, a
++       * frame's time as before: a thread that cannot show frames (a
++       * window the compositor does not show: its swap waits) holds the
++       * emulator up no longer than it did, and one that needs two display
++       * frames for each is still handed every other frame at full speed,
++       * not paced to it. */
++      retro_time_t target            = thr->last_time + target_frame_time
++         + (thr->last_dropped ? 0 : target_frame_time / 2);
+ 
+       /* Ideally, use absolute time, but that is only a good idea on POSIX. */
+       while (thr->frame.updated)
+@@ -661,9 +675,13 @@
+       }
+ #endif
+       thr->hit_count++;
++      thr->last_dropped = false;
+    }
+    else
++   {
+       thr->miss_count++;
++      thr->last_dropped = true;
++   }
+ 
+    slock_unlock(thr->lock);
+ 
+--- a/gfx/video_thread_wrapper.h
++++ b/gfx/video_thread_wrapper.h
+@@ -239,6 +239,7 @@
+    bool has_windowed;
+    bool nonblock;
+    bool is_idle;
++   bool last_dropped;
+ } thread_video_t;
+ 
+ /**

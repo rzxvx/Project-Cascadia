@@ -13,6 +13,15 @@
 #   SuperTux 0.7.0            tools/desktop/supertux/build.sh
 #   screenpad                 tools/screenpad/build.sh
 #
+# and, as steps of their own (ONLY=, as the iPad 2's root has them:
+# tools/k93-root.sh; they bring FFmpeg, and youtube and web WebKit and
+# GStreamer -- yad, youtube's dialogs, links WebKitGTK -- which the default
+# root leaves out):
+#
+#   YouTube (mpv, yt-dlp)     tools/desktop/youtube-setup.sh
+#   Games (RetroArch, PPSSPP) tools/desktop/games-setup.sh, retroarch/ and ppsspp/build.sh
+#   Web (videos play in mpv)  tools/desktop/web-setup.sh and web/ (after youtube's)
+#
 # Each of those installs onto the running iPad over ssh; here they run
 # unchanged, with tools/desktop/rootssh/ssh first on PATH: it runs what they
 # send inside this root instead -- a chroot in an armhf container (docker's
@@ -27,16 +36,18 @@
 #             fresh, the package list beside it (OUT.packages)
 #   OUT=      where the tar goes (build/desktop-root.tar)
 #   ONLY="mesa gpu"   just those steps (gl, labwc, taskkiller, autorotate,
-#             mesa, gpu, supertux, screenpad)
+#             mesa, gpu, supertux, screenpad; youtube, games, web)
 #
-# BOARD=k93 (./cascadia k93 desktop-root): the iPad 2's root, whose desktop
-# is still XFCE on X (tools/desktop/xfce-setup.sh and the patched
-# xorg-server, xfwm4 and pixman) in place of labwc.
+# BOARD=k93 (./cascadia k93 desktop-root, tools/k93-root.sh): the iPad 2's
+# root -- the same desktop, the GPU's pack from its own IPSW.  XFCE on X in
+# place of labwc: ONLY= with steps xfce and patched instead of labwc and
+# taskkiller (tools/desktop/xfce-setup.sh and the patched xorg-server, xfwm4
+# and pixman).
 #
-# The first time is long: XFCE is ~280 packages under ARM emulation, and Mesa
-# and SuperTux build for the better part of an hour each unless build/ has
-# them already.  The tar holds Apple's files from your IPSW (firmware, the
-# GPU's pack): it is yours, not something to publish.
+# The first time is long: the desktop's packages install under ARM
+# emulation, and Mesa and SuperTux build for the better part of an hour each
+# unless build/ has them already.  The tar holds Apple's files from your
+# IPSW (firmware, the GPU's pack): it is yours, not something to publish.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -45,14 +56,12 @@ OUT="${OUT:-$ROOT/build/desktop-root.tar}"
 VOL="${VOL:-cascadia-a5-desktop-root}"
 if [ "${PUBLIC:-0}" = 1 ]; then
     VOL=cascadia-a5-desktop-root-public FRESH=1
-    if [ "${BOARD:-p105}" = k93 ]; then ONLY="${ONLY:-gl xfce patched autorotate mesa supertux screenpad}"
-    else ONLY="${ONLY:-gl labwc taskkiller autorotate mesa supertux screenpad}"; fi
+    ONLY="${ONLY:-gl labwc taskkiller autorotate mesa supertux screenpad}"
 fi
 C=cascadia-a5-root
 DEV=root@desktop-root
 ALPINE="${ALPINE:-3.24}"
-if [ "${BOARD:-p105}" = k93 ]; then STEPS="${ONLY:-gl xfce patched autorotate mesa gpu supertux screenpad}"
-else STEPS="${ONLY:-gl labwc taskkiller autorotate mesa gpu supertux screenpad}"; fi
+STEPS="${ONLY:-gl labwc taskkiller autorotate mesa gpu supertux screenpad}"
 
 say()  { printf '==> %s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -138,31 +147,60 @@ step mesa       bash "$ROOT/cascadia" dev mesa --install "$DEV"
 step gpu        bash "$ROOT/cascadia" dev gpu --install "$DEV"
 step supertux   sh "$ROOT/tools/desktop/supertux/build.sh" install
 step screenpad  sh "$ROOT/tools/screenpad/build.sh" install
+step youtube    sh -c "ssh $DEV sh -s < '$ROOT/tools/desktop/youtube-setup.sh'"
+step games      sh -c "sh '$ROOT/tools/desktop/retroarch/build.sh' install &&
+                       sh '$ROOT/tools/desktop/ppsspp/build.sh' install &&
+                       tar -C '$ROOT/tools/games/overlays' -cf - . |
+                           ssh $DEV 'mkdir -p /usr/share/cascadia/overlays && tar -C /usr/share/cascadia/overlays -xf -' &&
+                       ssh $DEV sh -s < '$ROOT/tools/desktop/games-setup.sh'"
+# youtube-setup.sh again first: the player's settings (/etc/mpv/mpv.conf) are
+# its, and it changes nothing that is right already
+step web        sh -c "ssh $DEV sh -s < '$ROOT/tools/desktop/youtube-setup.sh' &&
+                       tar -C '$ROOT/tools/desktop/web' -cf - --exclude __pycache__ . |
+                           ssh $DEV 'mkdir -p /usr/share/cascadia/web && tar -C /usr/share/cascadia/web -xf -' &&
+                       ssh $DEV sh -s < '$ROOT/tools/desktop/web-setup.sh'"
 
 say "checking what the iPad will find"
 # apk's own view: every package there and a world it can resolve (a
 # --force-broken-world that skipped something shows up here, not on the iPad)
-if [ "${BOARD:-p105}" = k93 ]; then
-    must_have="cascadia-gl xorg-server xfce4-session xfce4-panel eudev touchegg svkbd supertux supertux-data py3-gobject3"
+has_step() { case " $STEPS " in *" $1 "*) return 0 ;; esac; return 1; }
+if has_step xfce; then
+    must_have="cascadia-gl xorg-server xfce4-session xfce4-panel eudev touchegg svkbd py3-gobject3"
     must_files="usr/local/bin/desktop-xfce usr/bin/xrandr usr/bin/xinput"
 else
-    must_have="cascadia-gl labwc waybar wvkbd fuzzel foot seatd xwayland pcmanfm eudev supertux supertux-data py3-gobject3"
+    must_have="cascadia-gl labwc waybar wvkbd fuzzel foot seatd xwayland pcmanfm eudev py3-gobject3"
     must_files="usr/local/bin/desktop-labwc usr/local/bin/task-killer usr/share/backgrounds/cascadia/stars.png"
 fi
+# SuperTux: the mini's root has it; the iPad 2's, on iOS's System partition,
+# leaves it out for room (tools/k93-root.sh: ONLY= without it), so there
+# only when it was a step
+tux=""
+if [ "${BOARD:-p105}" != k93 ] || has_step supertux; then must_have="$must_have supertux supertux-data" tux="SuperTux, "; fi
 inroot "chroot /target apk info -e $must_have >/dev/null" \
     || fail "a package is missing from the root (apk info above)"
-# and what the root must not carry (Alpine's Mesa and LLVM, the thumbnailer's tree)
+# and what the root must not carry (Alpine's Mesa and LLVM, the thumbnailer's
+# tree) -- but WebKit and GStreamer where the youtube or web step put them
+# there: yad, youtube's dialogs, links WebKitGTK (its --html), and the web
+# step's browser is WebKitGTK (tools/desktop/web-setup.sh)
+webkit=""
+if has_step youtube || has_step web ||
+   inroot 'test -e /target/usr/local/bin/youtube || test -e /target/usr/local/bin/cascadia-web'; then
+    webkit=1
+fi
 for p in mesa llvm22-libs tumbler webkit2gtk-4.1 gstreamer; do
+    case "$webkit:$p" in 1:webkit2gtk-4.1|1:gstreamer) continue ;; esac
     if inroot "chroot /target apk info -e $p >/dev/null"; then fail "the root has $p (it should not)"; fi
 done
 inroot 'chroot /target apk -s add --no-network >/dev/null' \
     || fail "apk cannot resolve the root's world -- something was installed broken (above)"
 for f in usr/local/bin/desktop $must_files usr/local/bin/autorotate usr/local/bin/screenpad usr/local/bin/tux-gpudemo \
          usr/local/lib/sgx-mesa/lib/libGLESv2.so.2 etc/ld-musl-armhf.path \
-         $([ "${PUBLIC:-0}" = 1 ] || echo usr/local/lib/sgx2d); do
+         $([ "${PUBLIC:-0}" = 1 ] || echo usr/local/lib/sgx2d) $(has_step youtube && echo usr/local/bin/youtube) \
+         $(has_step games && echo usr/local/bin/games usr/bin/retroarch usr/bin/PPSSPPSDL usr/share/cascadia/overlays/gba.cfg) \
+         $(has_step web && echo usr/local/bin/cascadia-web usr/local/bin/cascadia-play usr/share/cascadia/web/hook.js); do
     inroot "chroot /target test -e /$f" || fail "no /$f in the root"
 done
-echo "    ok: the desktop, SuperTux, screenpad, autorotate, Mesa, the GPU's pack"
+echo "    ok: the desktop, ${tux}screenpad, autorotate, Mesa, the GPU's pack"
 
 if [ "${PUBLIC:-0}" = 1 ]; then
     inroot 'test ! -e /target/usr/local/lib/sgx2d' || fail "PUBLIC=1 and the root has a GPU pack"
@@ -188,6 +226,9 @@ inroot 'tar -C /target --numeric-owner --one-file-system --exclude=./proc/* --ex
     --exclude=./dev/* --exclude=./tmp/* -cpf - .' > "$OUT.part"
 mv "$OUT.part" "$OUT"
 ls -lh "$OUT"
-echo
-echo "    A new NFS root now starts from it:  ./cascadia a5 nfs on"
-echo "    (an existing ~/cascadia-root is never overwritten; FORCE_SYNC=1 reseeds it)"
+# (the NFS root seeds from this tar alone; tools/k93-root.sh's is its own)
+if [ "$OUT" = "$ROOT/build/desktop-root.tar" ]; then
+    echo
+    echo "    A new NFS root now starts from it:  ./cascadia a5 nfs on"
+    echo "    (an existing ~/cascadia-root is never overwritten; FORCE_SYNC=1 reseeds it)"
+fi

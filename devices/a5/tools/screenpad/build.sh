@@ -5,7 +5,7 @@
 # /usr/local/bin/screenpad, the presets that come with it
 # (/usr/local/share/screenpad/presets), screenpad-editor (GTK 3 in Python:
 # py3-gobject3 and py3-cairo, added with apk if missing) and the menu's
-# entries: the editor, and SuperTux with the controls.
+# entries: the editor, and SuperTux with the controls (where SuperTux is).
 # Needs a kernel whose apple-sgx has the screen's overlay (2026-10-23 on;
 # ./cascadia a5 build).
 set -eu
@@ -35,6 +35,12 @@ if [ "${1:-}" = install ]; then
     for P in "$D"/presets/*.json; do
         ssh "$DEVICE" "cat > /usr/local/share/screenpad/presets/$(basename "$P")" < "$P"
     done
-    ssh "$DEVICE" 'cat > /usr/share/applications/supertux-screenpad.desktop' < "$D/supertux-screenpad.desktop"
+    # SuperTux with the controls where SuperTux is (the iPad 2's root has
+    # none: tools/k93-root.sh), not an entry that starts nothing
+    ssh "$DEVICE" 'if command -v supertux2 >/dev/null; then
+                       cat > /usr/share/applications/supertux-screenpad.desktop
+                   else
+                       cat > /dev/null; rm -f /usr/share/applications/supertux-screenpad.desktop
+                   fi' < "$D/supertux-screenpad.desktop"
     echo "installed on $DEVICE: screenpad (screenpad -l: the presets), screenpad-editor"
 fi
