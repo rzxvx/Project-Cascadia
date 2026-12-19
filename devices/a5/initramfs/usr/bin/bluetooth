@@ -46,12 +46,8 @@ powered() { ctl show | grep -q 'Powered: yes'; }
 start() {
     need_tools
     [ -d /sys/class/bluetooth/hci0 ] || die "no hci0 -- the chip did not come up (dmesg | grep -i bluetooth)"
-    mkdir -p $RUN /run/dbus /var/lib/bluetooth /var/lib/dbus
-    if ! pgrep -f 'dbus-daemon --system' >/dev/null 2>&1; then
-        rm -f /run/dbus/system_bus_socket /run/dbus/dbus.pid
-        dbus-uuidgen --ensure 2>/dev/null
-        dbus-daemon --system --fork || die "the system bus did not start"
-    fi
+    mkdir -p $RUN /var/lib/bluetooth /var/lib/dbus || die "cannot create state directories"
+    cascadia-system-bus || die "the system bus is unavailable"
     if ! running; then
         setsid $BLUETOOTHD >$RUN/bluetoothd.log 2>&1 </dev/null &
     fi

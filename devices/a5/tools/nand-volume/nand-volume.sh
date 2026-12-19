@@ -37,6 +37,7 @@ PY="${PYTHON_UNICORN:-python3}"
 LINUX_HOST="${LINUX_HOST:-root@10.55.0.2}"
 BOUND=15854493696
 HFS_MARGIN=262144        # blocks free after a shrink (1 GiB), spec 6.4 step 1
+MIN_HFS_BLOCKS=524288    # minimum Data size (2 GiB), as in lwvm.py and cascadia-hfs
 mkdir -p "$S"
 REPO="$(cd "$ROOT/../.." && pwd)"
 # docker as this user on Linux: a plain daemon writes root's files into the
@@ -382,12 +383,20 @@ cmd_fill() {
 }
 
 # ------------------------------------------------------------------- space --
-cmd_space() {   # prints max_gib=N: Data's free space less the 1 GiB a shrink keeps
+cmd_space() {   # prints max_gib=N for a new Linux volume
     in_linux && fail "the iPad is in Linux: boot iOS"
     ios_up >/dev/null
     ios_helper; hfs_info
     hfs_checks
-    echo "max_gib=$(( ($(hfs_field free) - HFS_MARGIN) / 262144 ))"
+    # Even a nearly empty Data must stay at least 2 GiB after the shrink.
+    local total free blocks
+    total=$(hfs_field total); free=$(hfs_field free)
+    [[ "$total" =~ ^[1-9][0-9]{0,9}$ && "$free" =~ ^(0|[1-9][0-9]{0,9})$ ]] &&
+        [ "$free" -le "$total" ] || fail "invalid Data block counts: total=$total free=$free"
+    blocks=$((free - HFS_MARGIN))
+    if (( blocks > total - MIN_HFS_BLOCKS )); then blocks=$((total - MIN_HFS_BLOCKS)); fi
+    if (( blocks < 0 )); then blocks=0; fi
+    echo "max_gib=$((blocks / 262144))"
 }
 
 # --------------------------------------------------------------- ram-image --

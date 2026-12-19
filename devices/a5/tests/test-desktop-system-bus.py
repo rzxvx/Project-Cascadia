@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Exercise the generated desktop bus block with private real D-Bus daemons.
+"""Exercise Bluetooth and both desktop launchers with private real D-Bus daemons.
 
 Only fixture Unix sockets, pid files and machine IDs are used. No host system
 bus, packages, services or device nodes are changed. DESKTOP_SETUP_SOURCE can
 select the unchanged setup script for a regression control.
 """
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
@@ -21,7 +22,7 @@ SOURCE = Path(os.environ.get("DESKTOP_SETUP_SOURCE", ROOT / "tools/desktop/xfce-
 
 class SystemBusTest(unittest.TestCase):
     def setUp(self):
-        for tool in ("dbus-daemon", "dbus-send", "dbus-uuidgen", "timeout", "sh"):
+        for tool in ("dbus-daemon", "dbus-send", "dbus-uuidgen", "timeout", "sh", "flock"):
             if not shutil.which(tool):
                 self.skipTest(tool + " unavailable")
         self.tmp = tempfile.TemporaryDirectory(prefix="desktop-bus-")
@@ -39,15 +40,39 @@ class SystemBusTest(unittest.TestCase):
         self.env = dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS="unix:path=" + str(self.socket))
         self.children = []
         self.addCleanup(self.cleanup_daemons)
-        text = SOURCE.read_text()
-        block = text.split("# The system bus:", 1)[1].split("# touchegg", 1)[0]
-        # Keep the actual production statements; isolate their filesystem and
-        # daemon configuration. No command or process is mocked.
-        block = "# The system bus:" + block
+        self.helper = self.root / "cascadia-system-bus"
+        helper = (ROOT / "initramfs/usr/bin/cascadia-system-bus").read_text()
+        self.helper.write_text(self.isolate(helper))
+        self.helper.chmod(0o700)
+        xfce = SOURCE.read_text().split("# The system bus:", 1)[1].split("# touchegg", 1)[0]
+        self.script = self.isolate("# The system bus:" + xfce)
+        setup = (ROOT / "tools/desktop/labwc/labwc-setup.sh").read_text()
+        labwc = setup.split("# the system bus, for the programs", 1)[1].split("# seatd hands", 1)[0]
+        self.labwc = self.isolate("# the system bus, for the programs" + labwc)
+
+    def isolate(self, block):
+        # Run the actual system bus code only on fixture paths. An absolute
+        # helper name keeps command -v from ever discovering a host starter.
+        block = block.replace("cascadia-system-bus", str(self.helper))
         block = block.replace("/run/dbus", str(self.root))
         block = block.replace("dbus-uuidgen --ensure", "dbus-uuidgen --ensure=" + str(self.root / "machine-id"))
-        block = block.replace("dbus-daemon --system", "dbus-daemon --config-file=" + str(self.config))
-        self.script = block
+        return block.replace("dbus-daemon --system", "dbus-daemon --config-file=" + str(self.config))
+
+    def bluetooth(self):
+        # Only the radio and chip are simulated. The generated desktop
+        # launchers and Bluetooth must all reach the same private bus.
+        text = (ROOT / "initramfs/usr/bin/bluetooth").read_text()
+        for path in ("/run/bluetooth", "/var/lib/bluetooth", "/var/lib/dbus",
+                     "/sys/class/bluetooth/hci0"):
+            text = text.replace(path, str(self.root))
+        text = text.replace("/usr/lib/bluetooth/bluetoothd", self.helper.name)
+        return """
+set -- on
+apk() { exit 1; }
+pidof() { [ "$1" = bluetoothd ]; }
+setsid() { exit 1; }
+bluetoothctl() { echo 'Controller 02:00:00:00:00:01'; echo 'Powered: yes'; }
+""" + self.isolate(text)
 
     def cleanup_daemons(self):
         # Only this test's configured daemon may be stopped, even if a test
@@ -86,9 +111,60 @@ class SystemBusTest(unittest.TestCase):
             time.sleep(0.02)
         self.fail("Private fixture bus did not start")
 
-    def run_block(self):
-        return subprocess.run(["sh", "-s"], input=self.script, text=True,
-                              env=self.env, capture_output=True, timeout=8)
+    def run_block(self, block=None):
+        return subprocess.run(["sh", "-s"], input=block or self.script, text=True,
+                              env=self.env, capture_output=True, timeout=15)
+
+    def test_parallel_boot(self):
+        # Widen the race window and count starts even if a loser could
+        # otherwise get away with observing a successful second probe.
+        attempts = self.root / "attempts"
+        self.helper.write_text(self.helper.read_text().replace(
+            "timeout 5 dbus-daemon", f"echo start >> {attempts}\nsleep 0.2\ntimeout 5 dbus-daemon"))
+        with ThreadPoolExecutor(3) as pool:
+            for result in pool.map(self.run_block, (self.bluetooth(), self.script, self.labwc)):
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertTrue(self.ready())
+        self.assertEqual(attempts.read_text().splitlines(), ["start"])
+        # A persistent daemon must not keep the startup lock.
+        subprocess.run(["flock", "-n", str(self.root / "cascadia-start.lock"), "true"], check=True)
+
+    def test_labwc_can_continue_when_bluetooth_must_stop(self):
+        self.pidfile.write_text(str(os.getpid()))
+        for block in (self.bluetooth(), self.script):
+            result = self.run_block(block)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+        result = self.run_block(self.labwc)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("starting without", result.stderr)
+        self.assertEqual(self.pidfile.read_text(), str(os.getpid()))
+        self.assertFalse(self.socket.exists())
+
+    def test_socket_with_a_different_owner_is_retained(self):
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(self.socket))
+            self.pidfile.write_text("4000000")
+            self.assertNotEqual(self.run_block(self.bluetooth()).returncode, 0)
+            self.assertTrue(self.socket.is_socket())
+            self.assertEqual(self.pidfile.read_text(), "4000000")
+
+    def test_daemon_success_without_a_bus_is_rejected(self):
+        text = self.helper.read_text()
+        self.helper.write_text(text.replace("timeout 5 dbus-daemon", "timeout 5 true"))
+        result = self.run_block(self.bluetooth())
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("did not answer after startup", result.stderr)
+        self.assertFalse(self.socket.exists())
+
+    def test_older_image_without_helper(self):
+        self.helper.unlink()
+        result = self.run_block(self.labwc)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.ready())
+        pid = self.pidfile.read_text()
+        result = self.run_block()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pidfile.read_text(), pid)
 
     def test_cold_start(self):
         result = self.run_block()

@@ -88,8 +88,8 @@ EOF
     echo "$v"
 }
 
-# The volume's size in GiB, with iOS up: 8 suggested, 4 at least, Data's free
-# space less 1 GiB at most.  Asked again on every run until the volume's
+# The volume's size in GiB, with iOS up: 8 suggested, 4 at least. Data keeps
+# at least 2 GiB, including 1 GiB free. Asked on every run until the volume's
 # making has begun (the answer before is the default then); from then on it
 # is that one's.  NAND_SIZE=5 answers without asking.
 nand_size_keep() {
@@ -120,7 +120,7 @@ install_nand_size() {
     local def=8; [ "$max" -lt 8 ] && def=$max
     [ -n "$had" ] && [ "$had" -ge 4 ] 2>/dev/null && [ "$had" -le "$max" ] && def=$had
     [ -t 0 ] || { nand_size_keep "$def"; echo "$def"; return 0; }
-    echo "    The Linux volume: 4 to $max GiB (iOS keeps the rest, and 1 GiB of it free)." >&2
+    echo "    The Linux volume: 4 to $max GiB (iOS Data keeps at least 2 GiB, including 1 GiB free)." >&2
     while :; do
         read -r -p "    size in GiB [$def]: " v || fail "no answer"
         v=${v:-$def}

@@ -164,7 +164,7 @@ p105_refresh_root() {
     # The iPad 2's own (cascadia-board tells the boards apart): its
     # digitizer's, Wi-Fi's and Bluetooth's firmware.
     for f in /sbin/z2-boot /sbin/p105-keys /lib/firmware/P105.mtprops /lib/firmware/mtcal.bin /bin/busybox.static /usr/bin/wifi \
-             /usr/bin/bluetooth /usr/bin/cascadia-board /usr/bin/usb-host /lib/firmware/brcm/BCM4334B0.hcd \
+             /usr/bin/bluetooth /usr/bin/cascadia-system-bus /usr/bin/cascadia-board /usr/bin/usb-host /lib/firmware/brcm/BCM4334B0.hcd \
              /lib/firmware/brcm/brcmfmac4334.bin /sbin/nandctl /sbin/iosnand /usr/bin/ios \
              /lib/firmware/K93.mtprops /lib/firmware/brcm/brcmfmac4329-sdio.bin \
              /lib/firmware/brcm/brcmfmac4329-sdio.txt /lib/firmware/brcm/BCM4329C0.hcd \
