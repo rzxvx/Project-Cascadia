@@ -71,6 +71,13 @@ board (`A13_BOARD=j181 ./cascadia a13 release a13-j181-TAG`).
 The GPU (no driver; the DTS reserves nothing for it), backlight, audio and the
 volume-down key.
 
+**Sensors and cameras do not work.** There is no driver and no device-tree node
+for the accelerometer and gyroscope, the ambient-light and proximity sensors,
+the magnetometer, or the front and rear cameras (no `/dev/video*`, nothing under
+`/sys/bus/iio/devices`). Apple's sensors sit behind the SPU/AOP coprocessor and
+the cameras behind the ISP; neither has a Linux driver for the A13. Only the
+touch controller, the battery/charger (SMC), Wi-Fi and Bluetooth are wired up.
+
 ## Known broken: suspend
 
 **Suspend does not work. Do not suspend the iPad** (not from a desktop's power
