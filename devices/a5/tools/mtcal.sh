@@ -3,15 +3,13 @@
 # This iPad's own touch calibration, from its own iOS.  Optional.
 #
 #   ./cascadia a5 mtcal                       iPad booted into its jailbroken iOS, on USB
+#   ./cascadia k93 mtcal                      same for the iPad 2 Wi-Fi
 #   IOS_HOST=192.168.1.20 ./cascadia a5 mtcal the same over Wi-Fi
 #
 # The calibration is per panel: iBoot copies it out of syscfg (MtCl) at every
 # boot, and a running iOS is the only place to read it (tools/mtdump/mtcal.c).
-# The image carries a default one, initramfs/lib/firmware/mtcal.bin, taken from
-# the iPad this port was brought up on; this replaces it with the panel in
-# hand, in build/keep/lib/firmware/mtcal.bin, which ./cascadia a5 build lays over
-# the default.  So: this, then build, then flash.  The jailbroken iOS with
-# OpenSSH is the one ./cascadia a5 flash --kdfu starts from anyway.  The
+# This saves the panel's calibration in the selected board's keep directory.
+# The next build lays it over the default calibration in the image.  The
 # digitizer's firmware is not fetched here: ./cascadia a5 firmware takes it out
 # of the IPSW.
 #
@@ -22,7 +20,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-KEEP="$ROOT/build/keep/lib/firmware"
+KEEP_ROOT="${BOARD_KEEP:-$ROOT/build/keep}"
+KEEP="$KEEP_ROOT/lib/firmware"
+PREV="${KEEP_ROOT%/*}/prev"
+TARGET=a5
+[ "${BOARD:-p105}" != k93 ] || TARGET=k93
 HELPER="$ROOT/tools/mtdump/prebuilt/mtcal"
 
 fail() { echo "error: $*" >&2; exit 1; }
@@ -54,14 +56,14 @@ if [ -f "$KEEP/mtcal.bin" ] && cmp -s "$WORK/mtcal.bin" "$KEEP/mtcal.bin"; then
     echo "==> mtcal.bin: unchanged ($n bytes)"
 else
     # Another iPad, or a replaced panel: the old one is kept, not lost -- and
-    # not in build/keep/, all of which goes into the image.
+    # outside the keep directory, all of which goes into the image.
     if [ -f "$KEEP/mtcal.bin" ]; then
-        mkdir -p "$ROOT/build/prev"
-        cp "$KEEP/mtcal.bin" "$ROOT/build/prev/mtcal.bin"
-        echo "    (the previous one is kept as build/prev/mtcal.bin)"
+        mkdir -p "$PREV"
+        cp "$KEEP/mtcal.bin" "$PREV/mtcal.bin"
+        echo "    (the previous one is kept as ${PREV#"$ROOT/"}/mtcal.bin)"
     fi
     cp "$WORK/mtcal.bin" "$KEEP/mtcal.bin"
-    echo "==> mtcal.bin: $n bytes -> build/keep/lib/firmware/"
+    echo "==> mtcal.bin: $n bytes -> ${KEEP#"$ROOT/"}/"
 fi
 echo
-echo "    Into the image and onto the iPad:  ./cascadia a5 build && ./cascadia a5 flash --kdfu"
+echo "    Include it in the next image:  ./cascadia $TARGET build"
