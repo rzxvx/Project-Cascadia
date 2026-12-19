@@ -35,8 +35,8 @@ case "${1:-}" in
     -h|--help|help)
         sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
-# (`desktop xfce`, desktop-xfce: the iPad 2's root, whose desktop is still
-# XFCE -- tools/desktop/xfce-setup.sh)
+# (`desktop xfce`, desktop-xfce: a root with XFCE -- tools/desktop/
+# xfce-setup.sh, make-root.sh's steps xfce and patched)
 
 which=${1:-$(default)}
 case "$which" in

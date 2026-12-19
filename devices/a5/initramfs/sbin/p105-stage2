@@ -403,8 +403,9 @@ fi
 # The Wayland desktop (labwc, tools/desktop/labwc) on the glass at the end of
 # the boot, where the root has it and `desktop auto off` did not turn that
 # off; when its session ends, the console below is back with fbkeyboard.
-# Only a root with desktop-labwc: the iPad 2's, with XFCE, keeps its text
-# console at boot, as before.
+# Only a root with desktop-labwc, both iPads' own: one with XFCE alone
+# (make-root.sh's steps xfce and patched) keeps its text console at boot,
+# and `desktop` starts XFCE there.
 if [ -x /usr/local/bin/desktop-labwc ] && [ -x /usr/local/bin/desktop ] &&
    [ ! -e /etc/cascadia/desktop-boot-off ]; then
     setsid /usr/local/bin/desktop --boot >/tmp/desktop-boot.log 2>&1 </dev/null &
@@ -486,15 +487,6 @@ else
     trap 'p105_down "no restart on this iPad yet -- powering off instead" poweroff' TERM
 fi
 trap 'p105_down "halt" halt' USR1
-
-# A root that wants its desktop at boot says so: /etc/cascadia/desktop-at-boot
-# (the iPad 2's root on the NAND carries it, tools/k93-root.sh).  `desktop`
-# once everything above is up, as if typed on the glass; it takes the screen
-# from fbkeyboard, and the glass shell is back when the session ends.
-if [ -e /etc/cascadia/desktop-at-boot ] && [ -x /usr/local/bin/desktop ]; then
-    msg "P105: starting the desktop (/etc/cascadia/desktop-at-boot)"
-    ( sleep 2; /usr/local/bin/desktop > /tmp/desktop-at-boot.log 2>&1 ) < /dev/null &
-fi
 
 msg "P105: stage2 done, shell on tty0"
 # PID 1 from here on, and a shell exec'd as PID 1 got two things wrong:

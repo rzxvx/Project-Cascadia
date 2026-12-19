@@ -3,12 +3,11 @@
 # The iPad 2's big root, on its own NAND: a squashfs image on iOS's System
 # partition, which Linux reads straight off the flash.
 #
-#   tools/k93-root.sh tree      build/k93/root.tar: the desktop root (XFCE with
-#                               touch, Mesa on the GPU, the GPU's pack,
-#                               screenpad, YouTube, Games -- RetroArch and
-#                               PPSSPP by touch -- and Web, the browser whose
-#                               videos play in mpv), built on this machine by
-#                               tools/desktop/make-root.sh, without SuperTux
+#   tools/k93-root.sh tree      build/k93/root.tar: the desktop root (labwc
+#                               with touch, the task killer, Mesa on the GPU,
+#                               the GPU's pack, screenpad), built on this
+#                               machine by tools/desktop/make-root.sh, without
+#                               SuperTux
 #   tools/k93-root.sh build     build/k93/root.sqfs from build/k93/root.tar
 #   tools/k93-root.sh install   build, then put it on the iPad's iOS as
 #                               /cascadia/root.sqfs (jailbroken, on the cable,
@@ -24,8 +23,8 @@
 # the iPad boots the RAM root as before.  Linux never writes iOS's own data:
 # iOS writes the image, and iOS stays as it was.
 #
-# The image is the tree plus /etc/cascadia/desktop-at-boot: stage 2 starts
-# XFCE by itself on this root.
+# Stage 2 starts the desktop by itself on this root, as on the mini's
+# (`desktop auto off` on the iPad: the text console instead).
 #
 # zstd at level 19: about xz's size, and it decompresses several times faster
 # on the A9 (the kernel needs CONFIG_SQUASHFS_ZSTD, config/k93ap.config).
@@ -39,7 +38,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TAR="$ROOT/build/k93/root.tar"
 IMG="$ROOT/build/k93/root.sqfs"
 RESERVE_KB=$((40 * 1024))
-STEPS="gl xfce patched autorotate mesa gpu screenpad"
+STEPS="gl labwc taskkiller autorotate mesa gpu screenpad"
 
 say()  { printf '==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -47,7 +46,8 @@ fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 tree() {
     say "the desktop root, in docker volume cascadia-k93-root ($STEPS)"
-    VOL=cascadia-k93-root OUT="$TAR" ONLY="$STEPS" bash "$ROOT/tools/desktop/make-root.sh"
+    BOARD=k93 VOL=cascadia-k93-root OUT="$TAR" ONLY="$STEPS" bash "$ROOT/tools/desktop/make-root.sh"
+    note "next: tools/k93-root.sh install (build: the image alone)"
 }
 
 build() {
@@ -64,7 +64,6 @@ build() {
     docker run --rm -i --platform "$plat" -v "$ROOT/build/k93":/w alpine:3.24 sh -c \
         'apk add -q squashfs-tools >/dev/null && rm -f /w/root.sqfs.part &&
          sqfstar -quiet -comp zstd -Xcompression-level 19 -b 128K -root-mode 755 -root-uid 0 -root-gid 0 \
-             -p "etc/cascadia d 755 0 0" -p "etc/cascadia/desktop-at-boot f 644 0 0 true" \
              /w/root.sqfs.part < /w/root.tar &&
          chown '"$(id -u):$(id -g)"' /w/root.sqfs.part' \
         || fail "sqfstar failed (above)"

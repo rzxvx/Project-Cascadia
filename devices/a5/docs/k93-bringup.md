@@ -24,7 +24,7 @@ ships with raw NAND and with PPN, and each reader tells the kind by its READ
 ID before anything else, refusing the other's (tools/nand/ppn.c,
 tools/nand/k93nand.c).
 
-## Where it stands (2026-11-17, one iPad2,1 on iOS 6.1.3, p0sixspwn)
+## Where it stands (2026-12-19, one iPad2,1 on iOS 6.1.3, p0sixspwn)
 
 Booted from the jailbroken iOS 6.1.3 to Linux 6.12 -- with `./cascadia k93
 flash --kdfu` from a computer (kloader takes 12H321's iBSS from there), or
@@ -52,12 +52,13 @@ own (below):
 | Wi-Fi (BCM4329 on SDIO) | works: brcmfmac loads iOS's own firmware at boot; `wifi connect SSID PASSWORD` joins (WPA2-PSK tested, 2-3.5 MB/s from Alpine's CDN), `wifi auto on` joins at every boot |
 | booting without a computer | works: `tools/k93-pcless.sh install`, then `linux` as root on iOS -- Linux from the NAND ~30 s after the iPad wakes: the screen goes dark, and a press of Home wakes it (below) |
 | Bluetooth (BCM4329C0 on UART3) | works: `bluetooth on` loads iOS's own patchram (BlueTool's `BCM43291A0 ... 2ND`, kept as `brcm/BCM4329C0.hcd`; `patches/tree/0006` tells btbcm the chip and its placeholder address 43:29:1A:0A:00:00, so the tree's 02:93:00:00:00:04 is used); classic only, no LE; pairing not yet tried |
-| GPU (SGX543MP2) | works: the microkernel boots, the 2D engine draws (sgx2d's `sprites`: 200 sprites at 206 fps), and the mini's Mesa driver gives OpenGL ES 2.0 / GL 2.1 in the desktop root on the NAND -- Xorg's glamor |
+| GPU (SGX543MP2) | works: the microkernel boots, the 2D engine draws (sgx2d's `sprites`: 200 sprites at 206 fps), and the mini's Mesa driver gives OpenGL ES 2.0 / GL 2.1 in the desktop root on the NAND -- labwc's GLES2 renderer |
 | NAND (raw, under VSVFL and YAFTL) | on raw NAND (iPad2,1 ships with PPN flash too, which the K93 NAND tools tell apart first and leave alone: below): iOS's System served off the flash and mounted on `/mnt/ios` (`tools/nand/k93iosnand.c`, below): the map in ~5 s, 12 MB/s on both buses, byte-exact against known files; read-only, and read-write on demand (`cascadia-system rw`, 2026-11-16) when iOS left its journal empty.  Data is encrypted by iOS, file by file, and never written.  **Written**: the Linux volume, 333 MB on the 224 blocks of iOS's reserve Linux may own; and, through iOS's own FTL (YAFTL), LwVM partitions of Linux's own -- Linux 8 GB and Swap 1 GB on this iPad, iOS's 20 GB Data shrunk for them -- which iOS's next boot adopts (2026-11-15/16, below) |
 | persistent storage | works: the root is ext4 on the 8 GB Linux partition (2026-11-16), written through iOS's FTL at ~1.9 MB/s, read at up to 12 MB/s; before it, the root's changes on the Linux volume (2.7 MB/s writes, ~5 MB/s reads).  Both survive restarts and iOS sessions (below) |
 | swap | works (2026-11-16): zram, 1 GB of compressed RAM, with the Swap partition behind it for pages left idle; 400 MB past the RAM in 22 s, cold pages out to the NAND and back, every page checked.  A full memory ends in an OOM kill, not a hang (below) |
-| a root bigger than RAM | works: the Linux partition (`cascadia-install-partition` copies the running root into it once); without one, an image on iOS's System partition (`tools/k93-root.sh install`), served off the NAND at boot and mounted under an overlay whose changes are kept on the Linux volume -- from the kernel to stage 2 in ~15 s; ~300 MB of RAM free with the desktop up (below) |
+| a root bigger than RAM | works: the Linux partition (`cascadia-install-partition` copies the running root into it once); without one, an image on iOS's System partition (`tools/k93-root.sh install`), served off the NAND at boot and mounted under an overlay whose changes are kept on the Linux volume -- from the kernel to stage 2 in ~15 s; ~340 MB of RAM available with the desktop up (below) |
 | audio (CS42L63 on I2S0) | works: ALSA card `iPad2`, I2S0 + CDMA both ways at 44.1/48 kHz, the codec run with iOS's own sequences.  The speaker; **the headphones**, playback moving there by itself when a plug goes in and back when it comes out; **the built-in microphone** and **a headset's microphone**: when a plug goes in, the driver measures its mic contact as iOS does, sets the TS3A8235 to the plug's wiring (CTIA or OMTP) and moves capture to a mic it finds, biased while it records -- no clicks going in, recording or coming out ("Headphone Jack", "Headset Mic Jack").  Stereo, iOS's own input-gain tables, "Capture Volume" 0-128 = -96 to +32 dB.  All confirmed by ear and by recording (2026-11-10); a headset's button and Apple's remote not yet ([research/k93-audio.md](research/k93-audio.md) sections 5-6) |
+| desktop | works: the mini's -- labwc on the GPU (Wayland), from the root on the NAND, started by itself at boot; touch, the on-screen keyboard, the apps' list, autorotate and its lock, Home three times for the task killer; ~125 MB of RAM in use with it up, ~190 with XFCE, which this iPad had before (below) |
 | clock | set by NTP once there is a network (stage 2); the build machine's time zone |
 | cameras (the A5's H4 ISP: sensor 0x9726 rear, 0x7739 front) | work (2026-11-10): V4L2 devices `/dev/video0` (the rear: 1280x720, 1280x800, 640x360) and `/dev/video1` (the front: 640x480), YUYV at 30 fps, both pictures upright on the landscape desktop (the front one unmirrored, as V4L2 has it).  The ISP's own CPU runs iOS 8.4.1's firmware behind its IOMMU (`drivers/media/platform/apple/apple-h4isp.c`): booted when a camera starts streaming, powered down when it stops; one camera at a time.  In low light the firmware's exposure takes the rate down to 15 fps, as iOS lets it; `exposure_auto_priority` 0 holds the mode's rate.  Picture controls (2026-11-11): exposure bias (-2 to +2 EV), brightness, contrast, saturation, hue, sharpness (by default the firmware's own, which follows the light) and the mains frequency (50/60 Hz or the firmware's own detection), kept across streams and changed live.  `mpv av://v4l2:/dev/video1` shows it on the desktop; the firmware and the set-files come out of the IPSW with `./cascadia k93 firmware` ([research/k93-camera.md](research/k93-camera.md)) |
 | USB host | not yet: waits for a 30-pin USB adapter |
@@ -343,8 +344,9 @@ which Linux reads (above) but never writes -- under an overlay whose changes
 are kept on the Linux volume (below):
 
     tools/k93-root.sh tree       the desktop root, built here (tools/desktop/
-                                 make-root.sh: XFCE with touch, Mesa on the GPU,
-                                 the GPU's pack, screenpad), no SuperTux
+                                 make-root.sh: labwc with touch, the task
+                                 killer, Mesa on the GPU, the GPU's pack,
+                                 screenpad), no SuperTux
     tools/k93-root.sh install    squashfs (zstd 19), copied to iOS as
                                  /cascadia/root.sqfs, checked, synced twice
     tools/k93-root.sh remove     back to the RAM root
@@ -412,6 +414,33 @@ the codec's registers are iOS's playing state (06=1e 07=67 08=7c 11=09 1d=19
 switch routes pin group 0 (0x44, MCK 1), GPIO 39 is high (low again after).
 And it is heard: every tone played through the driver came out of the
 speaker.
+
+### The desktop
+
+The mini's: labwc on the GPU (Wayland), with its panel (waybar), on-screen
+keyboard (wvkbd) and apps' list (fuzzel), autorotate and its lock, and Home
+pressed three times for the task killer -- how it is used is in
+[QUICKSTART.md](QUICKSTART.md#a-desktop).  Nothing in it is the iPad 2's
+own: labwc draws through the same KMS driver (apple-sgx, here the 1024x768
+panel), finds the touch screen by the same name, and p105-keys hears Home.
+`tools/k93-root.sh tree` builds it as make-root.sh's root with `BOARD=k93`
+-- labwc with touch, the task killer, autorotate, Mesa on the GPU, the
+GPU's pack from the K93's own IPSW, screenpad -- without SuperTux, for room
+on iOS's System partition (screenpad's SuperTux entry comes only with
+SuperTux now).  Stage 2 starts it at the end of every boot, as on the mini's
+root; `desktop auto off` keeps the text console at the next boots
+(`desktop auto on`: the desktop again).
+
+Until 2026-12-19 this iPad had XFCE on X (Xorg's glamor on the same GPU).
+Measured on the iPad 2 with labwc, on the Linux partition: ~125 MB of RAM in
+use with the desktop up (the total less MemAvailable), against ~190 with
+XFCE; the panel 5.6 s after stage 2 starts the desktop, 33 s after the
+kernel.  A fresh image root (`cascadia.root=image cascadia.lv=off`) is about
+the same: ~130 MB in use, ~340 MB available, the panel 5.4 s after stage 2
+starts the desktop, 31 s after the kernel.  make-root.sh keeps XFCE as steps
+of its own (`xfce` and `patched` in place of `labwc` and `taskkiller`): on a
+root with XFCE alone `desktop` starts it, and stage 2 leaves that root at
+its text console.
 
 ### Writing the NAND: the Linux volume
 

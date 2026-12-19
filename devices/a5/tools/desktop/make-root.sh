@@ -29,14 +29,16 @@
 #   ONLY="mesa gpu"   just those steps (gl, labwc, taskkiller, autorotate,
 #             mesa, gpu, supertux, screenpad)
 #
-# BOARD=k93 (./cascadia k93 desktop-root): the iPad 2's root, whose desktop
-# is still XFCE on X (tools/desktop/xfce-setup.sh and the patched
-# xorg-server, xfwm4 and pixman) in place of labwc.
+# BOARD=k93 (./cascadia k93 desktop-root, tools/k93-root.sh): the iPad 2's
+# root -- the same desktop, the GPU's pack from its own IPSW.  XFCE on X in
+# place of labwc: ONLY= with steps xfce and patched instead of labwc and
+# taskkiller (tools/desktop/xfce-setup.sh and the patched xorg-server, xfwm4
+# and pixman).
 #
-# The first time is long: XFCE is ~280 packages under ARM emulation, and Mesa
-# and SuperTux build for the better part of an hour each unless build/ has
-# them already.  The tar holds Apple's files from your IPSW (firmware, the
-# GPU's pack): it is yours, not something to publish.
+# The first time is long: the desktop's packages install under ARM
+# emulation, and Mesa and SuperTux build for the better part of an hour each
+# unless build/ has them already.  The tar holds Apple's files from your
+# IPSW (firmware, the GPU's pack): it is yours, not something to publish.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -45,14 +47,12 @@ OUT="${OUT:-$ROOT/build/desktop-root.tar}"
 VOL="${VOL:-cascadia-a5-desktop-root}"
 if [ "${PUBLIC:-0}" = 1 ]; then
     VOL=cascadia-a5-desktop-root-public FRESH=1
-    if [ "${BOARD:-p105}" = k93 ]; then ONLY="${ONLY:-gl xfce patched autorotate mesa supertux screenpad}"
-    else ONLY="${ONLY:-gl labwc taskkiller autorotate mesa supertux screenpad}"; fi
+    ONLY="${ONLY:-gl labwc taskkiller autorotate mesa supertux screenpad}"
 fi
 C=cascadia-a5-root
 DEV=root@desktop-root
 ALPINE="${ALPINE:-3.24}"
-if [ "${BOARD:-p105}" = k93 ]; then STEPS="${ONLY:-gl xfce patched autorotate mesa gpu supertux screenpad}"
-else STEPS="${ONLY:-gl labwc taskkiller autorotate mesa gpu supertux screenpad}"; fi
+STEPS="${ONLY:-gl labwc taskkiller autorotate mesa gpu supertux screenpad}"
 
 say()  { printf '==> %s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -142,13 +142,19 @@ step screenpad  sh "$ROOT/tools/screenpad/build.sh" install
 say "checking what the iPad will find"
 # apk's own view: every package there and a world it can resolve (a
 # --force-broken-world that skipped something shows up here, not on the iPad)
-if [ "${BOARD:-p105}" = k93 ]; then
-    must_have="cascadia-gl xorg-server xfce4-session xfce4-panel eudev touchegg svkbd supertux supertux-data py3-gobject3"
+has_step() { case " $STEPS " in *" $1 "*) return 0 ;; esac; return 1; }
+if has_step xfce; then
+    must_have="cascadia-gl xorg-server xfce4-session xfce4-panel eudev touchegg svkbd py3-gobject3"
     must_files="usr/local/bin/desktop-xfce usr/bin/xrandr usr/bin/xinput"
 else
-    must_have="cascadia-gl labwc waybar wvkbd fuzzel foot seatd xwayland pcmanfm eudev supertux supertux-data py3-gobject3"
+    must_have="cascadia-gl labwc waybar wvkbd fuzzel foot seatd xwayland pcmanfm eudev py3-gobject3"
     must_files="usr/local/bin/desktop-labwc usr/local/bin/task-killer usr/share/backgrounds/cascadia/stars.png"
 fi
+# SuperTux: the mini's root has it; the iPad 2's, on iOS's System partition,
+# leaves it out for room (tools/k93-root.sh: ONLY= without it), so there
+# only when it was a step
+tux=""
+if [ "${BOARD:-p105}" != k93 ] || has_step supertux; then must_have="$must_have supertux supertux-data" tux="SuperTux, "; fi
 inroot "chroot /target apk info -e $must_have >/dev/null" \
     || fail "a package is missing from the root (apk info above)"
 # and what the root must not carry (Alpine's Mesa and LLVM, the thumbnailer's tree)
@@ -162,7 +168,7 @@ for f in usr/local/bin/desktop $must_files usr/local/bin/autorotate usr/local/bi
          $([ "${PUBLIC:-0}" = 1 ] || echo usr/local/lib/sgx2d); do
     inroot "chroot /target test -e /$f" || fail "no /$f in the root"
 done
-echo "    ok: the desktop, SuperTux, screenpad, autorotate, Mesa, the GPU's pack"
+echo "    ok: the desktop, ${tux}screenpad, autorotate, Mesa, the GPU's pack"
 
 if [ "${PUBLIC:-0}" = 1 ]; then
     inroot 'test ! -e /target/usr/local/lib/sgx2d' || fail "PUBLIC=1 and the root has a GPU pack"
@@ -188,6 +194,9 @@ inroot 'tar -C /target --numeric-owner --one-file-system --exclude=./proc/* --ex
     --exclude=./dev/* --exclude=./tmp/* -cpf - .' > "$OUT.part"
 mv "$OUT.part" "$OUT"
 ls -lh "$OUT"
-echo
-echo "    A new NFS root now starts from it:  ./cascadia a5 nfs on"
-echo "    (an existing ~/cascadia-root is never overwritten; FORCE_SYNC=1 reseeds it)"
+# (the NFS root seeds from this tar alone; tools/k93-root.sh's is its own)
+if [ "$OUT" = "$ROOT/build/desktop-root.tar" ]; then
+    echo
+    echo "    A new NFS root now starts from it:  ./cascadia a5 nfs on"
+    echo "    (an existing ~/cascadia-root is never overwritten; FORCE_SYNC=1 reseeds it)"
+fi
