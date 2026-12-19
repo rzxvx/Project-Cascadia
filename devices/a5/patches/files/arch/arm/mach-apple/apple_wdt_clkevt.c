@@ -291,12 +291,11 @@ static void __init apple_wdt_device_init(void)
 	/*
 	 * A bite armed before this kernel (a kexec from a kernel whose
 	 * watchdog was open) is still pending: report the watchdog as
-	 * running, so that the core pings it until userspace opens it.
+	 * running. Let the core handle keepalives so a diagnostic boot
+	 * with watchdog.handle_boot_enabled=0 keeps its original deadline.
 	 */
-	if (readl(wdt_base + WDT_CTRL) & WDT_CTRL_RESET_EN) {
-		apple_wdt_ping(&apple_wdt_dev);
+	if (readl(wdt_base + WDT_CTRL) & WDT_CTRL_RESET_EN)
 		set_bit(WDOG_HW_RUNNING, &apple_wdt_dev.status);
-	}
 	ret = watchdog_register_device(&apple_wdt_dev);
 	if (ret)
 		pr_err("no watchdog device: %d\n", ret);
