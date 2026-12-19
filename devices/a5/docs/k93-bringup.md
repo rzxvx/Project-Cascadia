@@ -163,8 +163,11 @@ iPad *wakes* -- so after `linux` the screen goes dark and iBEC starts only at
 the next wake.  Measured from the computer (2026-11-16): iOS's USB device gone
 2 s after `linux` every time, the kernel starting 19 s to 13 minutes later --
 the short ones when Home was pressed (confirmed), the long ones whenever the
-iPad found its own reason to wake.  So `linux` now says: if the screen stays
-dark, press Home once.  It was not the NAND: iOS's sleep writes a valid FTL
+iPad found its own reason to wake.  So `linux` runs `k93wake` first
+(tools/mtdump/k93wake.c): eight RTC wakes through iOS's power daemon
+(`IOPMSchedulePowerEvent`), 12 to 140 s ahead, so that one lands after
+kloader's sleep and the kernel starts with nobody at the iPad; Home still
+works.  It was not the NAND: iOS's sleep writes a valid FTL
 context, so iBEC quick-mounts in well under a second, and even its full
 restore would take seconds here.
 
@@ -177,9 +180,7 @@ over only at the wake, so it has to be alive then; started from the
 terminal it was evidently killed on the way to sleep, and the wake jumped
 into freed pages.  `linux` now ignores hangups and broken pipes for it (kept
 across exec) and sends its messages to `/var/log/cascadia-linux.log`
-instead of the terminal: the terminal's next try booted.  A wake scheduled before kloader
-(`IOPMSchedulePowerEvent`, through iOS's power daemon) would make it
-automatic; not done.
+instead of the terminal: the terminal's next try booted.
 
 ### The GPU: the mini's, as it is
 
