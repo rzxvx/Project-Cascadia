@@ -1,7 +1,8 @@
-# Quickstart -- iPhone 11
+# Quickstart -- iPhone 11 and iPad 9
 
 From a clean machine to Linux on the iPhone 11, and then to a phone that
-runs on its own: Wi-Fi, its own disk, no cable.
+runs on its own: Wi-Fi, its own disk, no cable. The iPad 9 (Wi-Fi) shares
+the tree and the steps: what differs is in *iPad 9* below.
 
 The macOS side (Apple silicon) has been walked end to end. The Linux side
 (Debian / Ubuntu, x86_64 or arm64) is written and its container steps are
@@ -17,17 +18,58 @@ Two things to know before you start, not after:
   (or from your computer over NFS) and leaves iOS alone -- until you give it
   the internal storage, which **erases iOS** (asked twice, you type `ERASE`).
 
+## iPad 9 (Wi-Fi)
+
+The iPad12,1 / j181ap (BDID `0x18`; not the cellular iPad12,2) uses the same
+tree and the same steps: put `--device ipad9` after `a13` in every command
+(or `A13_BOARD=j181`). The iPhone 11 stays the default. What differs:
+
+- **Inputs** are in `boot/inputs/j181/`, apart from the iPhone's. The IM4M is
+  from an iPad12,1 SHSH blob. `inputs` fetches the iPad's own iPadOS 16.4
+  (20E246) iBSS and DeviceTree -- not 27.2.1's, which falls through to iOS.
+- **`periphery`** reads the iPad's touch calibration, MAC addresses and Wi-Fi
+  calibration from iOS's IORegistry, so the iPad has to run iOS, unlocked, with
+  this computer trusted, **once** (`idevicediagnostics`, from libimobiledevice).
+  It never reads the NAND (the SEP panics and powers the iPad off). It then
+  fetches the Wi-Fi/Bluetooth firmware (a 7 GB iPadOS 27.2.1 download, ~17 GB of
+  disk while it runs) and builds the touch firmware. No GPU firmware (it makes
+  iBoot reset to iOS), no on-screen keyboard.
+- **`recalibrate`** is iPhone 11 only.
+- **Boot:** `./cascadia a13 --device ipad9 boot`, the iPad in DFU, then
+  usbliter8. Linux comes up on the screen, touch, Wi-Fi, Bluetooth and, over
+  the Lightning port, USB at `172.16.42.1` (`usbphy` puts the port into
+  device mode the way iOS does). m1n1's proxy mode (`boot proxy`) has USB too.
+- **RAM** is 3 GB: the Alpine in RAM is capped at 1900 MB. The internal storage
+  (below) is a better home.
+- **No sensors or cameras:** the accelerometer, gyroscope, ambient-light and
+  proximity sensors, magnetometer and both cameras have no driver. See `ipad9/README.md`.
+- **Suspend is broken.** Do not suspend the iPad (desktop power menus included): it
+  hangs and needs a re-pwn. See `ipad9/README.md`.
+- **ipsw:** 3.1.714 or 3.1.739.
+
+```bash
+IM4M=/path/to/IM4M ./cascadia a13 --device ipad9 inputs
+./cascadia a13 --device ipad9 periphery   # iPad running iOS, connected, once
+./cascadia a13 --device ipad9 build
+./cascadia a13 --device ipad9 pack
+./cascadia a13 --device ipad9 boot
+```
+
+Then `ssh root@172.16.42.1`, `wifi scan`, `wifi connect ...` as below. More:
+`docs/ipad9/README.md`.
+
 ## What you need
 
-**The phone.** An iPhone 11: **iPhone12,1 / n104ap**. Not the 11 Pro / Pro Max
-(different board), not other A13 devices.
+**The phone.** An iPhone 11: **iPhone12,1 / n104ap**, or an iPad 9 Wi-Fi
+(**iPad12,1 / j181ap**, see above). Not the 11 Pro / Pro Max (different
+board), not other A13 devices.
 
 **usbliter8.** The RP2350 board that takes the phone from DFU into a state
 where it runs our boot chain (Paradigm Shift). `usbliter8ctl` is in
 `devices/a13/`.
 
 **An IM4M.** iBoot still reads the manifest, so it has to be a real one from
-a saved SHSH blob of *any* iPhone12,1 (`ipsw img4 im4m extract`), with the
+a saved SHSH blob of *any* iPhone12,1 (iPad12,1 for the iPad) (`ipsw img4 im4m extract`), with the
 entries `rdtr`, `rtsc`, `rkrn` (and `rdsk` for Alpine in RAM). It cannot be
 made up. `./cascadia a13 inputs` checks it.
 
@@ -42,7 +84,7 @@ filesystem image is 4.9 GB, the kernel tree in a Docker volume ~6 GB), and:
 brew install llvm lld dtc libirecovery python
 rustup target add aarch64-unknown-none-softfloat   # rustup from rustup.rs
 pip3 install pyusb
-# + Docker Desktop, + ipsw 3.1.714 (github.com/blacktop/ipsw releases)
+# + Docker Desktop, + ipsw 3.1.714 or 3.1.739 (github.com/blacktop/ipsw releases)
 ```
 
 ```bash
@@ -52,7 +94,7 @@ sudo apt install git python3 python3-usb curl openssh-client \
 sudo usermod -aG docker "$USER"          # then log in again
 # x86_64 only: let Docker run the arm64 containers
 docker run --privileged --rm tonistiigi/binfmt --install arm64
-# + ipsw 3.1.714 (github.com/blacktop/ipsw releases, the linux tar.gz, on PATH)
+# + ipsw 3.1.714 or 3.1.739 (github.com/blacktop/ipsw releases, the linux tar.gz, on PATH)
 ```
 
 On Linux, m1n1 builds in a container (no clang / Rust on the host), and the
@@ -131,6 +173,10 @@ written -- the NVMe driver refuses it.
 From then on the phone boots into its own disk. `apk add` survives reboots.
 A normal power-on (not DFU) shows the recovery screen: there is no iOS.
 
+On the iPad 9 the same steps apply, with `--device ipad9` and the iPad booted
+into RAM first. This is the flow that was walked on an iPad: the 58 GB
+`cascadia-root` ext4 partition holds Alpine, and the iPad boots from it.
+
 ## Everyday
 
 | | |
@@ -138,7 +184,7 @@ A normal power-on (not DFU) shows the recovery screen: there is no iOS.
 | Shell | ssh (USB `172.16.42.1`, or Wi-Fi), the screen with the on-screen keyboard, USB serial `/dev/cu.usbmodem*` (macOS) / `/dev/ttyACM*` (Linux) |
 | Internet | Wi-Fi when it is up; else through your computer: `./cascadia a13 net on` |
 | Wi-Fi | `wifi`, `wifi scan`, `wifi connect`, `wifi up` / `down`, `wifi forget`, `wifi auto on|off`, `wifi reset` |
-| Touch off by a few mm | `./cascadia a13 recalibrate` (tap four corners), then `pack` |
+| Touch off by a few mm | `./cascadia a13 recalibrate` (tap four corners), then `pack` (iPhone 11 only) |
 | Desktop | XFCE runs on the framebuffer, X finds the touchscreen through libinput (eudev is in the root); Alpine's `setup-desktop xfce` should do -- not walked here yet |
 | Off / reboot | `poweroff` / `reboot` (through the SMC) |
 | A new build | `./cascadia a13 build` + `pack` + `boot`; the system on the internal storage stays as it is |
@@ -171,8 +217,9 @@ NVMe driver. Details: `docs/research/` -- `touch.md`, `wifi.md`,
 
 ## Subtleties
 
-- **ipsw 3.1.714.** `pack` repairs the compression record that version adds
-  to the IMG4; other versions may not need it or break differently.
+- **ipsw 3.1.714 or 3.1.739.** 3.1.714 adds a bad compression record to the
+  IMG4 and `pack` repairs it; 3.1.739 does not, and `pack` copies the image.
+  Other versions may break differently.
 - **irecovery on Linux** (1.0.0 in Debian / Ubuntu) prints no PRODUCT /
   MODEL: the boot checks CPID / BDID instead. USB access: the package's udev
   rule gives it to the logged-in user; for `usbliter8ctl` (pyusb) run
@@ -211,6 +258,7 @@ NVMe driver. Details: `docs/research/` -- `touch.md`, `wifi.md`,
 | iBoot panic right after `bootx` | the kernel image is too large for iBoot (keep big things in the ramdisk) |
 | `boot` waits for Recovery | usbliter8 did not land: DFU again, reconnect the board |
 | no `172.16.42.1` | wait ~30 s; Linux: is the new USB network interface up (DHCP)? |
+| the iPad goes to iOS (Apple logo) instead of Linux | the 27.2.1 iBSS or DeviceTree is in `boot/inputs/j181/`, or GPU firmware was sent: run `inputs` again (it makes the 16.4 pair) and boot with `boot-from-recovery.sh` as shipped |
 | no `wlan0` | `wifi reset`; `dmesg | grep -i "brcmf\|pcie"` |
 | the phone is in RAM though the disk was given | `dmesg | grep "write gate"` should say namespace 1 is writable -- else `pack` again |
 | anything else | the DCSD cable's log, or `dmesg`; `docs/research/` |

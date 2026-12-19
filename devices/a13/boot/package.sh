@@ -5,6 +5,8 @@
 #
 # Payload: ./payload/ (release archive) or ../build/payload/ (built here):
 #   m1n1-idevice.macho, t8030-n104.dtb, initramfs.cpio.gz, Image.gz
+#   (A13_BOARD=j181, the iPad 9: t8030-j181.dtb, bootargs-j181.txt, and
+#   your inputs from inputs/j181/ instead of inputs/)
 # Yours:   inputs/IM4M     the IM4M of YOUR device (see inputs/README.md)
 #          from ./cascadia a13 periphery: inputs/n104-mt*.bin (touch) and
 #          inputs/brcm/ (Wi-Fi/BT) into /lib/firmware, inputs/syscfg.bin
@@ -22,19 +24,25 @@
 set -eu
 cd "$(dirname "$0")"
 
+BOARD="${A13_BOARD:-n104}"
+if [ "$BOARD" = j181 ]; then IN=inputs/j181; BOOTARGS=bootargs-j181.txt; TOUCH_FW="j181-mtfw.bin"
+else IN=inputs; BOOTARGS=bootargs.txt; TOUCH_FW="n104-mtfw.bin n104-mtcal.bin"; fi
 if [ -d payload ]; then P=payload; else P=../build/payload; fi
-for f in m1n1-idevice.macho t8030-n104.dtb initramfs.cpio.gz Image.gz; do
+for f in m1n1-idevice.macho t8030-$BOARD.dtb initramfs.cpio.gz Image.gz; do
     [ -f "$P/$f" ] || { echo "missing $P/$f" >&2; exit 1; }
 done
-[ -f inputs/IM4M ] || { echo "missing inputs/IM4M (see inputs/README.md)" >&2; exit 1; }
+[ -f "$IN/IM4M" ] || { echo "missing $IN/IM4M (see inputs/README.md)" >&2; exit 1; }
 
 case "$(ipsw version)" in
-    *3.1.714*) ;;
+    *3.1.714*|*3.1.739*) ;;
     *)
-        echo 'This script requires ipsw 3.1.714; inspect compression metadata for other versions.' >&2
+        echo 'This script requires ipsw 3.1.714 or 3.1.739; inspect compression metadata for other versions.' >&2
         exit 1
         ;;
 esac
+# 3.1.714 appends an invalid LZSS compression record that repair_lzss_img4.py
+# removes; 3.1.739 and later already write the plain four-field IM4P: copy it as is
+repair_img4() { python3 repair_lzss_img4.py "$1" "$2" 2>/dev/null || cp "$1" "$2"; }
 
 mkdir -p out
 tmp=$(mktemp -d)
@@ -57,17 +65,17 @@ fi
 echo "nfs root: ${NFSROOT:-none}"
 # the peripherals (./cascadia a13 periphery): touch and Wi-Fi/BT firmware where
 # the drivers ask for them, the on-screen keyboard
-for f in n104-mtfw.bin n104-mtcal.bin; do
-    if [ -f "inputs/$f" ]; then
-        set -- "$@" "lib/firmware/apple/$f=inputs/$f:644"
+for f in $TOUCH_FW; do
+    if [ -f "$IN/$f" ]; then
+        set -- "$@" "lib/firmware/apple/$f=$IN/$f:644"
     else
-        echo "note: no inputs/$f -- no touchscreen (run: ./cascadia a13 periphery)" >&2
+        echo "note: no $IN/$f -- no touchscreen (run: ./cascadia a13 periphery)" >&2
     fi
 done
-if [ -d inputs/brcm ]; then
-    for f in inputs/brcm/*; do set -- "$@" "lib/firmware/brcm/${f##*/}=$f:644"; done
+if [ -d "$IN/brcm" ]; then
+    for f in "$IN"/brcm/*; do set -- "$@" "lib/firmware/brcm/${f##*/}=$f:644"; done
 else
-    echo "note: no inputs/brcm -- no Wi-Fi (run: ./cascadia a13 periphery)" >&2
+    echo "note: no $IN/brcm -- no Wi-Fi (run: ./cascadia a13 periphery)" >&2
 fi
 if [ -d ../build/fbkeyboard ]; then
     for f in $(cd ../build/fbkeyboard && find . -type f | sed 's|^\./||'); do
@@ -82,16 +90,22 @@ if [ -d ../build/wifitools ]; then
     done
 fi
 python3 overlay_cpio.py "$tmp/overlay.cpio" "$@"
-{ gzip -dc "$P/initramfs.cpio.gz"; cat "$tmp/overlay.cpio"; } | gzip -9 > "$tmp/initramfs.cpio.gz"
+if [ "$BOARD" = j181 ]; then
+    # xz inside the .gz name (the kernel sniffs it); -T1 is required: m1n1's minlzlib only decodes
+    # blocks whose header carries sizes. Keeps the boot image under ~20 MiB
+    { gzip -dc "$P/initramfs.cpio.gz"; cat "$tmp/overlay.cpio"; } | xz -9e --check=crc32 -T1 > "$tmp/initramfs.cpio.gz"
+else
+    { gzip -dc "$P/initramfs.cpio.gz"; cat "$tmp/overlay.cpio"; } | gzip -9 > "$tmp/initramfs.cpio.gz"
+fi
 echo "ssh keys: $(grep -c . "$tmp/authorized_keys") (from: ${SSH_KEYS:-none})"
 
 # Wi-Fi / Bluetooth data from the phone's syscfg (./cascadia a13 periphery): this
 # boot chain does not put it into the ADT, so m1n1 cannot copy it. m1n1 still
 # overrides these when the ADT has them.
-cp "$P/t8030-n104.dtb" "$tmp/dtb"
+cp "$P/t8030-$BOARD.dtb" "$tmp/dtb"
 wifi=$(fdtget "$tmp/dtb" /aliases wifi0 2>/dev/null || true)
-if [ -f inputs/syscfg.bin ] && [ -n "$wifi" ]; then
-    sc() { python3 -I ../tools/syscfg.py inputs/syscfg.bin get "$1" "$tmp/$1"; }
+if [ -f "$IN/syscfg.bin" ] && [ -n "$wifi" ]; then
+    sc() { python3 -I ../tools/syscfg.py "$IN/syscfg.bin" get "$1" "$tmp/$1"; }
     hexbytes() { od -An -v -tx1 "$1" | tr -s ' \n' ' '; }
     bt=$(fdtget "$tmp/dtb" /aliases bluetooth0)
     sc WMac && fdtput -t bx "$tmp/dtb" "$wifi" local-mac-address $(head -c 6 "$tmp/WMac" | od -An -v -tx1)
@@ -102,22 +116,22 @@ if [ -f inputs/syscfg.bin ] && [ -n "$wifi" ]; then
     sc BCAL && fdtput -t bx "$tmp/dtb" "$bt" brcm,taurus-cal-blob $(hexbytes "$tmp/BCAL")
     echo "syscfg: Wi-Fi MAC, antenna $(fdtget -t s "$tmp/dtb" "$wifi" apple,antenna-sku), calibration $(wc -c < "$tmp/WCAL") bytes; BT address, calibration"
 elif [ -n "$wifi" ]; then
-    echo "note: no inputs/syscfg.bin -- Wi-Fi without calibration (boot, then: ./cascadia a13 periphery)" >&2
+    echo "note: no $IN/syscfg.bin -- Wi-Fi without calibration (boot, then: ./cascadia a13 periphery)" >&2
 fi
 
 # the internal NVMe given to Linux (./cascadia a13 periphery: inputs/nvme-linux):
 # the NVMe driver's write gate opens namespace 1, all of it; the small
 # namespaces (firmware, syscfg, nvram, effaceable) stay closed
 nvme=$(fdtget -l "$tmp/dtb" /soc 2>/dev/null | grep '^nvme@' | head -n 1 || true)
-if [ -f inputs/nvme-linux ] && [ -n "$nvme" ]; then
+if [ -f "$IN/nvme-linux" ] && [ -n "$nvme" ]; then
     fdtput -t u "$tmp/dtb" "/soc/$nvme" apple,write-ranges 1 0 0 0 0
     echo "NVMe: namespace 1 is Linux's (the write gate opens there only)"
 fi
 
 # this phone's touchscreen calibration (./cascadia a13 recalibrate)
 ts=$(fdtget "$tmp/dtb" /aliases touchscreen0 2>/dev/null || true)
-if [ -f inputs/touch-calibration ] && [ -n "$ts" ]; then
-    . ./inputs/touch-calibration
+if [ -f "$IN/touch-calibration" ] && [ -n "$ts" ]; then
+    . "./$IN/touch-calibration"
     fdtput -t u "$tmp/dtb" "$ts" touchscreen-min-x "$MIN_X"
     fdtput -t u "$tmp/dtb" "$ts" touchscreen-size-x "$SIZE_X"
     fdtput -t u "$tmp/dtb" "$ts" touchscreen-min-y "$MIN_Y"
@@ -127,25 +141,24 @@ if [ -f inputs/touch-calibration ] && [ -n "$ts" ]; then
     done
     [ "$INV_X" = 1 ] && fdtput -t s "$tmp/dtb" "$ts" touchscreen-inverted-x ""
     [ "$INV_Y" = 1 ] && fdtput -t s "$tmp/dtb" "$ts" touchscreen-inverted-y ""
-    echo "touch: x $MIN_X..$((SIZE_X - 1))$([ "$INV_X" = 1 ] && echo ' inverted'), y $MIN_Y..$((SIZE_Y - 1))$([ "$INV_Y" = 1 ] && echo ' inverted') (inputs/touch-calibration)"
+    echo "touch: x $MIN_X..$((SIZE_X - 1))$([ "$INV_X" = 1 ] && echo ' inverted'), y $MIN_Y..$((SIZE_Y - 1))$([ "$INV_Y" = 1 ] && echo ' inverted') ($IN/touch-calibration)"
 fi
 
-cat "$P/m1n1-idevice.macho" bootargs.txt "$tmp/dtb" \
+cat "$P/m1n1-idevice.macho" "$BOOTARGS" "$tmp/dtb" \
     "$tmp/initramfs.cpio.gz" "$P/Image.gz" > out/m1n1-linux.macho
 printf '\000\000\000\000' >> out/m1n1-linux.macho
 
 ipsw img4 create --input out/m1n1-linux.macho --type rkrn --compress lzss \
-    --im4m inputs/IM4M --output "$tmp/kernel.img4"
-# ipsw 3.1.714 appends a bad ASN.1 compression record; drop it
-python3 repair_lzss_img4.py "$tmp/kernel.img4" out/m1n1-linux.rkrn.img4
+    --im4m "$IN/IM4M" --output "$tmp/kernel.img4"
+repair_img4 "$tmp/kernel.img4" out/m1n1-linux.rkrn.img4
 echo "wrote out/m1n1-linux.rkrn.img4"
 
 # m1n1 alone: with nothing appended it stays in its proxy (USB + UART), for
 # the Mac's proxyclient
 { cat "$P/m1n1-idevice.macho"; printf '\000\000\000\000'; } > "$tmp/m1n1-proxy.macho"
 ipsw img4 create --input "$tmp/m1n1-proxy.macho" --type rkrn --compress lzss \
-    --im4m inputs/IM4M --output "$tmp/proxy.img4" >/dev/null
-python3 repair_lzss_img4.py "$tmp/proxy.img4" out/m1n1-proxy.rkrn.img4
+    --im4m "$IN/IM4M" --output "$tmp/proxy.img4" >/dev/null
+repair_img4 "$tmp/proxy.img4" out/m1n1-proxy.rkrn.img4
 echo "wrote out/m1n1-proxy.rkrn.img4"
 
 # Alpine in RAM: the initramfs unpacks it into a tmpfs when there is no NFS
@@ -157,7 +170,7 @@ if [ -f ../build/alpine-a13.tar.gz ]; then
     python3 overlay_cpio.py "$tmp/alpine.cpio" "alpine.tar.gz=../build/alpine-a13.tar.gz:644"
     gzip -1 < "$tmp/alpine.cpio" > "$tmp/alpine.cpio.gz"
     ipsw img4 create --input "$tmp/alpine.cpio.gz" --type rdsk \
-        --im4m inputs/IM4M --output out/alpine.rdsk.img4 >/dev/null
+        --im4m "$IN/IM4M" --output out/alpine.rdsk.img4 >/dev/null
     echo "wrote out/alpine.rdsk.img4 (Alpine in RAM when there is no NFS root)"
 else
     echo "note: no build/alpine-a13.tar.gz -- without NFS the phone stays in the initramfs (./cascadia a13 build rootfs)" >&2

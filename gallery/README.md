@@ -3,6 +3,14 @@
 Photos and screenshots of Project Cascadia on each device, newest device
 first. The device READMEs link here instead of carrying pictures.
 
+## iPad 9 (A13)
+
+XFCE on an iPad 9 (iPad12,1, Alpine, Linux 7.2 from the internal storage):
+a browser on the Project Cascadia page, `fastfetch` in a terminal, and the
+on-screen keyboard.
+
+![XFCE on the iPad 9: a browser, a terminal running fastfetch and the on-screen keyboard](ipad9-xfce-desktop.webp)
+
 ## iPad 7 (A10)
 
 The first boot of the A10 track (2026-11-22): m1n1 on an iPad7,11, started

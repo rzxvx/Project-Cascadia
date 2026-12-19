@@ -15,7 +15,11 @@
 # Our changes to the tree: kernel/patches/*.patch (git apply, in order) and
 # kernel/extras/ (new files).
 #
+# A13_BOARD=j181 builds the iPad 9 (J181AP) instead: extras/apply.sh adds its DTS
+# (dts/t8030-j181.dts) and drivers, the *-j181-* patches apply, j181.fragment is merged.
+#
 # Output: devices/a13/build/payload/{Image.gz,t8030-n104.dtb}, devices/a13/build/kernel.config
+#         (t8030-j181.dtb for the iPad 9; both boards share build/payload: rebuild when switching)
 set -euo pipefail
 
 REPO=https://github.com/yhavry/Hoolock-linux.git
@@ -23,6 +27,7 @@ COMMIT=2f2662c87fff28b83eab6786f53be2c2670ba53f
 CONFIG_URL=https://raw.githubusercontent.com/yhavry/Hoolock-Docs-A13/96a110bc680f085f5744bb97679abbf41e2f0df5/config_16k
 CONFIG_SHA256=8e6133a576773dc455b6384a7473bce0a646dfb04779bee8f994f00fe7691472
 JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN)}"
+BOARD="${A13_BOARD:-n104}"   # n104 (iPhone 11) or j181 (iPad 9 Wi-Fi)
 HERE="$(cd "$(dirname "$0")" && pwd)"
 A13="$(cd "$HERE/.." && pwd)"
 OUT="$A13/build/payload"
@@ -42,7 +47,8 @@ docker run --rm \
   -v "$A13/build":/a13build \
   -v "$HERE":/kernel:ro \
   -v "$HERE/extras":/extras:ro \
-  -e JOBS="$JOBS" -e REPO="$REPO" -e COMMIT="$COMMIT" -e HOST_IDS="$(id -u):$(id -g)" \
+  -v "$A13/dts":/dts:ro \
+  -e BOARD="$BOARD" -e JOBS="$JOBS" -e REPO="$REPO" -e COMMIT="$COMMIT" -e HOST_IDS="$(id -u):$(id -g)" \
   ubuntu:24.04 bash -euxc '
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
@@ -59,19 +65,21 @@ docker run --rm \
     git checkout -q -f "$COMMIT"
     sh /extras/apply.sh
     for p in /kernel/patches/*.patch; do
+      case "$p" in *-j181-*) [ "$BOARD" = j181 ] || continue ;; esac
       [ -f "$p" ] && git apply "$p"
     done
     export ARCH=arm64 LLVM=1
     cp /a13build/config_16k .config
-    ./scripts/kconfig/merge_config.sh -m .config /kernel/n104.fragment
+    FRAGS=/kernel/n104.fragment; [ "$BOARD" != j181 ] || FRAGS="$FRAGS /kernel/j181.fragment"
+    ./scripts/kconfig/merge_config.sh -m .config $FRAGS
     make olddefconfig
     grep -E "^CONFIG_(ARM64_16K_PAGES|USB_DWC3_APPLE|PHY_APPLE_AUSB|DRM_SIMPLEDRM|FONT_8x8)=y" .config
     if grep -E "^CONFIG_ARM64_(4K_PAGES|PTR_AUTH|BTI)=y" .config; then exit 1; fi
     cp .config /a13build/kernel.config
     make -j"$JOBS" Image.gz dtbs
-    cp -v arch/arm64/boot/Image.gz arch/arm64/boot/dts/apple/t8030-n104.dtb /out/
+    cp -v arch/arm64/boot/Image.gz arch/arm64/boot/dts/apple/t8030-$BOARD.dtb /out/
     # the files go to the host user (Docker on Linux writes them as root)
-    chown "$HOST_IDS" /out/Image.gz /out/t8030-n104.dtb /a13build/kernel.config
+    chown "$HOST_IDS" /out/Image.gz /out/t8030-$BOARD.dtb /a13build/kernel.config
     echo "KERNEL BUILD OK"
   '
 ls -la "$OUT"

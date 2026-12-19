@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# make-initramfs.sh - tiny arm64 initramfs for the N104AP bring-up boots.
+# make-initramfs.sh - tiny arm64 initramfs for the A13 bring-up boots (iPhone 11 N104AP, iPad 9 J181AP).
 #
 # A static busybox and an /init that mounts the basics, prints a marker on the
 # console (the screen, via fbcon), then brings up a USB device-mode gadget
@@ -28,6 +28,8 @@ docker run --rm --platform linux/arm64 \
   -v "$OUT":/out \
   -v "$A13/build/ssh":/keys \
   -v "$A13/initramfs/wifi":/src/wifi:ro \
+  -v "$A13/tools/usbphy.c":/src/usbphy.c:ro \
+  -e BOARD="${A13_BOARD:-n104}" \
   -e HOST_IDS="$(id -u):$(id -g)" \
   arm64v8/debian:bookworm bash -euxc '
     apt-get update
@@ -37,6 +39,12 @@ docker run --rm --platform linux/arm64 \
     cp /bin/busybox "$root/bin/busybox"
     # the wifi command (initramfs/wifi), also put into an NFS root at boot
     install -m 755 /src/wifi "$root/usr/bin/wifi"
+    # iPad 9 (A13_BOARD=j181): usbphy puts the atc-phy into USB2 device mode like iOS does; without it
+    # the UDC never leaves "not attached" (tools/usbphy.c, run by /init)
+    if [ "$BOARD" = j181 ]; then
+      apt-get install -y --no-install-recommends gcc libc6-dev
+      gcc -O2 -static -nostdlib -ffreestanding -fno-stack-protector -o "$root/sbin/usbphy" /src/usbphy.c
+    fi
     ln -sf busybox "$root/bin/sh"
     # dropbear + the shared libraries it links against
     cp /usr/sbin/dropbear "$root/usr/sbin/"
@@ -51,7 +59,7 @@ docker run --rm --platform linux/arm64 \
     echo "root:x:0:0:root:/root:/bin/sh" > "$root/etc/passwd"
     echo "root:x:0:" > "$root/etc/group"
     echo "/bin/sh" > "$root/etc/shells"
-    echo "n104" > "$root/etc/hostname"
+    if [ "$BOARD" = j181 ]; then echo j181; else echo n104; fi > "$root/etc/hostname"
     cat > "$root/etc/udhcpd.conf" <<"EOF2"
 start 172.16.42.2
 end 172.16.42.2
@@ -116,10 +124,11 @@ mount -t devtmpfs none /dev 2>/dev/null
 mount -t configfs none /sys/kernel/config
 mount -t tmpfs none /tmp
 mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
-hostname n104
+IPAD9=0; grep -q j181 /proc/device-tree/compatible 2>/dev/null && IPAD9=1
+if [ $IPAD9 = 1 ]; then hostname j181; BNAME=J181AP; PRODUCT="iPad 9 Linux"; else hostname n104; BNAME=N104AP; PRODUCT="iPhone 11 Linux"; fi
 echo
 echo "########################################"
-echo "##  N104AP: Linux reached userspace.  ##"
+echo "##  $BNAME: Linux reached userspace.  ##"
 echo "########################################"
 uname -a
 
@@ -132,9 +141,9 @@ uname -a
 if [ -x /usr/bin/fbkeyboard ]; then
     ln -sf ld-musl-aarch64.so.1 /lib/libc.musl-aarch64.so.1
     ts=
-    for i in 1 2 3 4 5 6; do
+    for i in 1 2 3 4 5 6 $([ "$IPAD9" = 1 ] && echo 7 8 9 10 11 12); do
         for n in /sys/class/input/event*; do
-            [ "$(cat "$n/device/name" 2>/dev/null)" = "Apple iPhone touchscreen" ] \
+            case "$(cat "$n/device/name" 2>/dev/null)" in "Apple iPhone touchscreen"|"iPad 9 Touchscreen") true ;; *) false ;; esac \
                 && ts=/dev/input/${n##*/} && break
         done
         [ -n "$ts" ] && break
@@ -203,7 +212,9 @@ ram_root() {
     [ -f /alpine.tar.gz ] || return 0
     echo "[ram] unpacking Alpine into RAM"
     mkdir -p /newroot
-    mount -t tmpfs -o mode=755 tmpfs /newroot
+    # the iPad 9 has 3 GB of RAM, not 4: its tmpfs gets 1900m rather than half of it
+    if [ "$IPAD9" = 1 ]; then mount -t tmpfs -o mode=755,size=1900m tmpfs /newroot
+    else mount -t tmpfs -o mode=755 tmpfs /newroot; fi
     if tar xzf /alpine.tar.gz -C /newroot && [ -x /newroot/sbin/init ]; then
         rm -f /alpine.tar.gz
         echo "[ram] Alpine $(cat /newroot/etc/alpine-release) in RAM"
@@ -258,6 +269,7 @@ if [ -z "$udc" ]; then
     ram_root
 else
     echo "[usb] UDC = $udc"
+    [ "$IPAD9" = 1 ] && { /sbin/usbphy 0 2>&1 || echo "[usb] usbphy failed"; }
     G=/sys/kernel/config/usb_gadget/g1
     mkdir -p $G && cd $G
     echo 0x1d6b > idVendor          # Linux Foundation
@@ -267,9 +279,9 @@ else
     echo 0x02 > bDeviceSubClass
     echo 0x01 > bDeviceProtocol
     mkdir -p strings/0x409
-    echo "N104AP-linux" > strings/0x409/serialnumber
+    echo "$BNAME-linux" > strings/0x409/serialnumber
     echo "Linux" > strings/0x409/manufacturer
-    echo "iPhone 11 Linux" > strings/0x409/product
+    echo "$PRODUCT" > strings/0x409/product
     mkdir -p configs/c.1/strings/0x409
     echo "ACM + ECM" > configs/c.1/strings/0x409/configuration
     echo 250 > configs/c.1/MaxPower
