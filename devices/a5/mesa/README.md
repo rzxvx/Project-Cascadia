@@ -175,6 +175,11 @@ The packages it needs are in `host/build.sh`'s header.
 The USSE encoder alone, on any host with a C compiler (macOS too):
 `python3 mesa/host/usse-test.py` checks what it writes against the
 disassembler and against iOS's own words.
+`python3 mesa/host/usse-half.py` runs short programs from the same encoder
+in a host model. It checks both halves of a tile on readback, then in-place
+half-float arithmetic with every nonempty write mask, before and after
+packing to RGBA8. The rounding reference is IEEE nearest-even. Device
+rounding still needs a hardware check.
 
 ## Licence
 
