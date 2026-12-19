@@ -845,6 +845,26 @@
             clock-output-names = "isp_ps";
         };
 
+        /* HPERF-NRT (device-clocks id 43, power-state index 0x0b, 0x3f10102c)
+         * and VDEC (id 94, index 0x0c, 0x3f101030): the video decoder's parent
+         * and block power states.  iBoot leaves both off (0x300) and
+         * HPERF-NRT-CLK (0x3f100078) running. */
+        hperf_nrt_ps: hperf-nrt-ps@f10102c {
+            compatible = "apple,s5l8940x-pmgr-clk-gate";
+            #clock-cells = <0>;
+            reg = <0xf10102c 0x4>;
+            clocks = <&refclk24mhz>;
+            clock-output-names = "hperf_nrt_ps";
+        };
+
+        vdec_ps: vdec-ps@f101030 {
+            compatible = "apple,s5l8940x-pmgr-clk-gate";
+            #clock-cells = <0>;
+            reg = <0xf101030 0x4>;
+            clocks = <&hperf_nrt_ps>;
+            clock-output-names = "vdec_ps";
+        };
+
         /* The speakers' power states: MCA (device-clocks id 47, index 0x50)
          * and I2S1 (id 116, index 0x29).  s5l-audio enables them. */
         mca_ps: mca-ps@f101140 {
@@ -899,6 +919,18 @@
             clocks = <&gfx_sys_ps>, <&gfx_ps>;
             clock-names = "gfx_sys", "gfx";
             apple,brn-31195;
+        };
+
+        /* PowerVR VXD390 (MSVDX) H.264 hardware decoder (ADT /arm-io/vxd,
+         * "vxd,s5l8940x", IRQ 50, vxd-version 2, h264-playback-level 41).
+         * Uses the same FSA MTX firmware (apple/vxd390-fsa.bin) as A6. */
+        vxd: video-decoder@8100000 {
+            compatible = "apple,s5l8940x-vxd";
+            reg = <0x8100000 0x100000>;
+            interrupts = <50>;
+            clocks = <&hperf_nrt_ps>, <&vdec_ps>;
+            clock-names = "hperf_nrt", "vdec";
+            firmware-name = "apple/vxd390-fsa.bin";
         };
 
         i2c0: i2c@3200000 {

@@ -16,3 +16,5 @@ config VIDEO_APPLE_H4ISP
 	  cameras of the iPad 2 and the iPad mini 1 and writes YUYV frames.  Two V4L2 capture
 	  devices, one a camera.  Needs apple/h4isp-firmware.bin and the
 	  sensors' set-files from iOS.
+
+source "drivers/media/platform/apple/vxd/Kconfig"
