@@ -692,6 +692,8 @@ make_overlay_common() {
             printf '%s\n' "$tz" > "$OVL/etc/timezone"
             note "ok: time zone $tz"
         else
+            # Clear the previous build's zone name on an existing root.
+            : > "$OVL/etc/timezone"
             note "ok: time zone (this machine's, with no name found: waybar's clock shows UTC)"
         fi
     fi
