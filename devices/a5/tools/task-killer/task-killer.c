@@ -25,9 +25,11 @@
  * or not.  With nothing on KMS (the text console) it is drawn straight onto
  * /dev/fb0 and the screen put back after.  The touchscreen is opened and
  * grabbed only while the window is open, so that what is under the window
- * gets none of its touches.  screenpad, which holds the touchscreen and the
- * overlay while its controls show, is asked to set them aside meanwhile
- * (SIGUSR1) and to bring them back after (SIGUSR2), unless it was killed.
+ * gets none of its touches -- and only with no finger on the glass, which
+ * the window waits for (touch_take).  screenpad, which holds the
+ * touchscreen and the overlay while its controls show, is asked to set them
+ * aside meanwhile (SIGUSR1) and to bring them back after (SIGUSR2), unless
+ * it was killed.
  *
  * The turn: the kernel's plane rotation where X turned the screen through it,
  * otherwise /run/cascadia-rotation (rotate writes it: labwc turns the picture
@@ -86,6 +88,7 @@
 #define NSLOTS		10
 #define MAXPROC		512
 #define COUNTDOWN	5.0
+#define LIFT_WAIT	1.5		/* s: the longest the window waits for the glass */
 
 static void logf_(const char *fmt, ...)
 {
@@ -879,8 +882,15 @@ static int cur_slot;
 
 static int ts_open(void)
 {
+	const char *want = getenv("TASK_KILLER_TOUCH");	/* (tests: a uinput one) */
 	char path[64], name[64];
 
+	if (want) {
+		ts = open(want, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		if (ts < 0)
+			return -1;
+		logf_("touchscreen: %s (TASK_KILLER_TOUCH)", want);
+	}
 	for (int i = 0; i < 32 && ts < 0; i++) {
 		unsigned long abs[ABS_CNT / (8 * sizeof(long)) + 1] = { 0 };
 
@@ -918,6 +928,57 @@ static void grab(int on)
 		grabbed = 1;
 	else if (!on && grabbed && !ioctl(ts, EVIOCGRAB, 0))
 		grabbed = 0;
+}
+
+/* one value of every slot, as the kernel has it now (fill: the slots the
+ * device does not have) */
+static void mt_get(int code, int fill, int *v)
+{
+	struct { __u32 code; __s32 v[NSLOTS]; } q;
+
+	q.code = code;
+	for (int s = 0; s < NSLOTS; s++)
+		q.v[s] = fill;		/* (the kernel fills only the slots it has) */
+	if (ioctl(ts, EVIOCGMTSLOTS(sizeof(q)), &q) < 0)
+		for (int s = 0; s < NSLOTS; s++)
+			q.v[s] = fill;
+	for (int s = 0; s < NSLOTS; s++)
+		v[s] = q.v[s];
+}
+
+/* the fingers on the glass now */
+static int fingers_on(void)
+{
+	int id[NSLOTS], n = 0;
+
+	mt_get(ABS_MT_TRACKING_ID, -1, id);
+	for (int s = 0; s < NSLOTS; s++)
+		n += id[s] >= 0;
+	return n;
+}
+
+/* what the touchscreen sent before now is dropped (taps made while the
+ * window waited for the glass are not the window's), and the fingers are
+ * taken as the kernel has them -- their places too, which it sends again
+ * only when they change */
+static void ts_sync(void)
+{
+	struct input_event ev[64];
+	struct input_absinfo a;
+	int id[NSLOTS], x[NSLOTS], y[NSLOTS];
+
+	while (read(ts, ev, sizeof(ev)) > 0)
+		;
+	if (!ioctl(ts, EVIOCGABS(ABS_MT_SLOT), &a) && a.value >= 0 && a.value < NSLOTS)
+		cur_slot = a.value;
+	mt_get(ABS_MT_TRACKING_ID, -1, id);
+	mt_get(ABS_MT_POSITION_X, 0, x);
+	mt_get(ABS_MT_POSITION_Y, 0, y);
+	for (int s = 0; s < NSLOTS; s++) {
+		F[s].id = F[s].last_id = id[s];	/* down already: none of them new */
+		F[s].x = x[s];
+		F[s].y = y[s];
+	}
 }
 
 /* the glass's own coordinates, 0..1, x right and y down with Home below */
@@ -1217,20 +1278,47 @@ static int signal_comm(const char *name, int sig)
 static int screenpad_aside;	/* screenpad was asked to let go for the window */
 
 /* the touchscreen, opened and grabbed (screenpad may take a moment to let
- * go of it) */
+ * go of it) -- with no finger on the glass.  A finger already down when the
+ * grab comes lifts into the window alone, and the compositor, which saw it
+ * land, has it down from then on: libinput until the next touch, which it
+ * drops, and labwc then takes every touch on a window's title bar for a
+ * click where the pointer last was.  So the window waits for such a finger
+ * to lift, LIFT_WAIT at most (a thumb that rests there: the window opens all
+ * the same).  The glass is looked at again once grabbed: a finger that
+ * landed between the look and the grab is let go and waited for too. */
 static int touch_take(void)
 {
-	for (int i = 0; i < 20; i++) {
+	double t0 = now();
+	int busy = 0, told = 0;
+
+	for (;;) {
+		int wait = now() - t0 < LIFT_WAIT;
+
 		if (ts < 0)
 			ts_open();
-		if (ts >= 0) {
+		if (ts >= 0 && wait && fingers_on()) {
+			if (!told++)
+				logf_("a finger on the glass: the window waits for it to lift");
+		} else if (ts >= 0) {
 			grab(1);
-			if (grabbed)
+			if (!grabbed) {
+				if (++busy >= 50)	/* screenpad would not let go: 1 s */
+					break;
+			} else if (wait && fingers_on()) {
+				grab(0);		/* one landed in between */
+			} else {
+				ts_sync();
 				return 0;
+			}
+		} else if (++busy >= 50) {
+			break;
 		}
-		usleep(50000);
+		usleep(20000);
 	}
-	return ts >= 0 ? 0 : -1;	/* not grabbed: shared, still usable */
+	if (ts < 0)
+		return -1;
+	ts_sync();
+	return 0;			/* not grabbed: shared, still usable */
 }
 
 static void touch_drop(void)
