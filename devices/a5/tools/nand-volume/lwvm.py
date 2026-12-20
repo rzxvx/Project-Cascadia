@@ -38,8 +38,20 @@ class LwvmError(Exception):
     pass
 
 
-def ceil_chunks(n):
-    return (n + CHUNK - 1) // CHUNK
+def media_geometry(media_size):
+    if media_size <= 0 or media_size % BLOCK:
+        raise LwvmError('invalid media size %d' % media_size)
+    chunk = BLOCK
+    while chunk * 1024 < media_size:
+        chunk <<= 1
+    nchunks = media_size // chunk
+    if nchunks <= 8:
+        raise LwvmError('unsupported chunk count %d for media size %d' % (nchunks, media_size))
+    return chunk, nchunks
+
+
+def ceil_chunks(n, chunk=CHUNK):
+    return (n + chunk - 1) // chunk
 
 
 class Part:
@@ -54,12 +66,12 @@ class Part:
         return (self.type + self.uuid + struct.pack('<QQQ', self.start, self.end, self.attr)
                 + name + bytes(72 - len(name)))
 
-    def chunks(self):
-        return ceil_chunks(self.end - self.start)
+    def chunks(self, chunk=CHUNK):
+        return ceil_chunks(self.end - self.start, chunk)
 
 
 class Header:
-    def __init__(self, raw):
+    def __init__(self, raw, *, inspect_only=False):
         if len(raw) != BLOCK:
             raise LwvmError('a header is %d bytes, not %d' % (BLOCK, len(raw)))
         self.raw = bytes(raw)
@@ -67,12 +79,17 @@ class Header:
             raise LwvmError('no LwVM magic')
         self.media_guid = raw[16:32]
         self.media_size, self.count, self.crc = struct.unpack_from('<QII', raw, 0x20)
-        if self.media_size != MEDIA:
-            raise LwvmError('media size %d, expected %d' % (self.media_size, MEDIA))
+        if not inspect_only:
+            self.require_reference_media()
+        self.chunk, self.nchunks = media_geometry(self.media_size)
         if self.count > 8:
             raise LwvmError('%d partitions' % self.count)
         self.parts = [Part(raw[ENTRIES + 128 * i:ENTRIES + 128 * (i + 1)]) for i in range(self.count)]
         self.map = list(struct.unpack_from('<1024H', raw, MAP))
+
+    def require_reference_media(self):
+        if self.media_size != MEDIA:
+            raise LwvmError('media size %d, expected %d' % (self.media_size, MEDIA))
 
     def crc_ok(self):
         b = bytearray(self.raw)
@@ -100,11 +117,12 @@ class Header:
         return out
 
     def free_chunks(self):
-        return [c for c in range(1, NCHUNKS) if self.map[c] == M_FREE]
+        return [c for c in range(1, self.nchunks) if self.map[c] == M_FREE]
 
 
 def check_shape(h):
     """The rules of spec 6.2, in Python, so a plan is refused before the emulator runs."""
+    h.require_reference_media()
     if not h.crc_ok():
         raise LwvmError('CRC mismatch')
     for p, part in enumerate(h.parts):
@@ -274,9 +292,12 @@ def plan_remove(h, saved=None):
 def describe(h):
     lines = ['media GUID %s, %d partitions, CRC %08x (%s)'
              % (h.media_guid.hex(), len(h.parts), h.crc, 'ok' if h.crc_ok() else 'BAD')]
+    if h.media_size != MEDIA:
+        lines.append('  media size %d bytes, chunk size %d bytes, backup LBA %d'
+                     % (h.media_size, h.chunk, h.chunk // BLOCK - 1))
     for p, part in enumerate(h.parts):
         lines.append('  %d %-7s %12d .. %12d  %5d chunks  %8.2f GiB  attr %#x  uuid %s'
-                     % (p, part.name, part.start, part.end, part.chunks(),
+                     % (p, part.name, part.start, part.end, part.chunks(h.chunk),
                         (part.end - part.start) / (1 << 30), part.attr, part.uuid.hex()))
     lines.append('  free chunks: %s' % (h.free_chunks() or 'none'))
     return '\n'.join(lines)
@@ -394,7 +415,7 @@ def main():
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             return selftest(a.fixtures)
         raw = open(a.header, 'rb').read()
-        h = Header(raw)
+        h = Header(raw, inspect_only=a.cmd == 'show')
         if a.cmd == 'show':
             print(describe(h))
         elif a.cmd == 'validate':

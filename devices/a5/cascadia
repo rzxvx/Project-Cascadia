@@ -57,7 +57,7 @@ BOARD="${BOARD:-${CASCADIA_BOARD:-p105}}"
 case "$BOARD" in
     p105) BOARD_MODEL="iPad2,5"; BOARD_DESC="iPad mini 1 (iPad2,5)"
           BOARD_FW="$ROOT/build/firmware"; BOARD_KEEP="$ROOT/build/keep"
-          BOARD_CONFIG_EXTRA=""; BOARD_LOADER_FLAGS="" ;;
+          BOARD_CONFIG_EXTRA="config/p105-scheduling.config"; BOARD_LOADER_FLAGS="" ;;
     k93)  BOARD_MODEL="iPad2,1"; BOARD_DESC="iPad 2 Wi-Fi (iPad2,1)"
           BOARD_FW="$ROOT/build/k93/firmware"; BOARD_KEEP="$ROOT/build/k93/keep"
           BOARD_CONFIG_EXTRA="config/k93ap.config"
@@ -66,6 +66,11 @@ case "$BOARD" in
           BOARD_LOADER_FLAGS="-DBOARD_K93 -DFB_TEXT_W=1024 -DFB_TEXT_H=768 -DFB_TEXT_STRIDE=4096 -DBOOT_STACK_TOP=0x80007000" ;;
     *) printf 'error: unknown BOARD=%s (p105 or k93)\n' "$BOARD" >&2; exit 1 ;;
 esac
+# CONFIG_ADD is a space-separated list of extra kernel config fragments,
+# applied after the board's fragment. Paths are relative to devices/a5.
+if [ -n "${CONFIG_ADD:-}" ]; then
+    BOARD_CONFIG_EXTRA="${BOARD_CONFIG_EXTRA:+$BOARD_CONFIG_EXTRA }$CONFIG_ADD"
+fi
 export BOARD BOARD_MODEL BOARD_FW BOARD_KEEP
 
 say()  { printf '==> %s\n' "$*"; }
@@ -148,7 +153,7 @@ in_docker() {
     # error.  bash 4.4 and later made it fine, so this only ever breaks on the
     # Mac -- and it broke on the Mac, after passing on Arch.
     docker run --rm ${duser[@]+"${duser[@]}"} ${DOCKER_EXTRA[@]+"${DOCKER_EXTRA[@]}"} \
-        -v "$ROOT":/cascadia -w /cascadia "$IMAGE" bash -c "$1"
+        -v "$ROOT":/cascadia -w /cascadia "$IMAGE" bash -c "$@"
 }
 
 DOCKER_EXTRA=()
@@ -836,7 +841,12 @@ cmd_build() {
     # The prebuilt release is the iPad mini's: its zImage-dtb carries the
     # mini's tree and its kernel lacks config/k93ap.config.  The iPad 2
     # builds its kernel here.
-    if [ "$BOARD" = p105 ] && have_prebuilt && { [ "${PREBUILT_KERNEL:-}" = 1 ] || [ ! -f "$ROOT/build/linux/Makefile" ]; }; then
+    if [ -n "${CONFIG_ADD:-}" ]; then
+        if [ "$BOARD" = p105 ] && [ "${PREBUILT_KERNEL:-}" = 1 ]; then
+            fail "CONFIG_ADD requires a source build. Clear PREBUILT_KERNEL=1."
+        fi
+        [ -f "$ROOT/build/linux/Makefile" ] || fail "CONFIG_ADD requires a source kernel tree. Fetch it with ./cascadia a5 kernel."
+    elif [ "$BOARD" = p105 ] && have_prebuilt && { [ "${PREBUILT_KERNEL:-}" = 1 ] || [ ! -f "$ROOT/build/linux/Makefile" ]; }; then
         build_prebuilt; return
     fi
     say "board: $BOARD_DESC"
@@ -945,7 +955,8 @@ cmd_build() {
     # set -o pipefail INSIDE the container shell: without it a failed build
     # returns the status of whatever the output was piped into, and the stale
     # artifacts from last time get shipped as if they were fresh.
-    in_docker "set -o pipefail; CONFIG_EXTRA='$BOARD_CONFIG_EXTRA' bash scripts/build-kernel.sh 2>&1 | tail -25"
+    in_docker 'set -o pipefail; CONFIG_EXTRA="$1" bash scripts/build-kernel.sh 2>&1 | tail -25' \
+        bash "$BOARD_CONFIG_EXTRA"
 
     say "4/6 freshness"
     CPIO="$ROOT/build/linux/usr/initramfs_data.cpio"
