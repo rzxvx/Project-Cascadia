@@ -137,6 +137,7 @@ cat > /etc/xdg/labwc/menu.xml <<'END'
     <separator/>
     <item label="Reconfigure"><action name="Reconfigure"/></item>
     <item label="Log out"><action name="Exit"/></item>
+    <item label="Shut Down…"><action name="Execute" command="shutdown-menu"/></item>
   </menu>
 </openbox_menu>
 END
@@ -154,7 +155,7 @@ else
     swaybg -c '#0b0e13' >/dev/null 2>&1 &
 fi
 NO_AT_BRIDGE=1 waybar -c /etc/xdg/waybar-cascadia/config.jsonc -s /etc/xdg/waybar-cascadia/style.css >/tmp/waybar.log 2>&1 &
-wvkbd-mobintl --hidden -H 300 -L 220 >/tmp/wvkbd.log 2>&1 &
+kbd-toggle --hidden &
 [ -x /usr/local/bin/autorotate ] && autorotate >/tmp/autorotate.log 2>&1 &
 [ -x /usr/local/bin/osk-auto ] && osk-auto >/tmp/osk-auto.log 2>&1 &
 END
@@ -339,12 +340,59 @@ fi
 # The on-screen keyboard shown or hidden: wvkbd's own signal for it
 cat > /usr/local/bin/kbd-toggle <<'END'
 #!/bin/sh
-# kbd-toggle -- the on-screen keyboard shown or hidden: wvkbd (its signal
-# for a turn), started if it is not running.
-pkill -RTMIN -x wvkbd-mobintl && exit 0
-exec wvkbd-mobintl -H 300 -L 220 >/tmp/wvkbd.log 2>&1
+socket=${WAYLAND_DISPLAY:-wayland-0}
+case "$socket" in /*) ;; *) socket="${XDG_RUNTIME_DIR:?}/$socket" ;; esac
+uid=$(id -u)
+keyboard_pid() {
+    for pid in $(pgrep -u "$uid" -x wvkbd-mobintl); do
+        # The desktop may already have started its hidden keyboard.
+        if tr '\0' '\n' <"/proc/$pid/environ" | awk -v target="$socket" '
+            /^XDG_RUNTIME_DIR=/ { sub(/^XDG_RUNTIME_DIR=/, ""); dir = $0 }
+            /^WAYLAND_DISPLAY=/ { sub(/^WAYLAND_DISPLAY=/, ""); name = $0 }
+            END {
+                if (name == "") name = "wayland-0"
+                if (name !~ /^\//) name = dir "/" name
+                exit (name != target)
+            }
+        '; then
+            echo "$pid"
+            return 0
+        fi
+    done
+    return 1
+}
+# Keep the launch lock through exec, so simultaneous requests share one keyboard.
+exec 9>"$socket.kbd-toggle.lock"
+if flock -n 9 && ! keyboard_pid >/dev/null; then
+    exec wvkbd-mobintl "$@" -H 300 -L 220 >/tmp/wvkbd.log 2>&1
+fi
+# Desktop autostart only ensures a keyboard exists. A panel tap toggles it.
+[ "${1-}" = --hidden ] && exit 0
+# An early SIGRTMIN terminates wvkbd before it opens its signal descriptor.
+for attempt in $(seq 1 100); do
+    if pid=$(keyboard_pid) && grep -qs '^sigmask:' /proc/"$pid"/fdinfo/*; then
+        kill -RTMIN "$pid"
+        exit $?
+    fi
+    sleep 0.05
+done
+echo "kbd-toggle: keyboard did not become ready" >&2
+exit 1
 END
 chmod 755 /usr/local/bin/kbd-toggle
+
+# Keep Cancel first so accepting the default leaves the session running.
+cat > /usr/local/bin/shutdown-menu <<'END'
+#!/bin/sh
+choice=$(printf '%s\n' 'Cancel' 'Shut Down' |
+    fuzzel --dmenu --index --lines 2 --prompt 'Turn off iPad?  ') || exit 0
+[ "$choice" = 1 ] || exit 0
+poweroff || {
+    printf 'OK\n' | fuzzel --dmenu --lines 1 --prompt 'Could not shut down  ' >/dev/null
+    exit 1
+}
+END
+chmod 755 /usr/local/bin/shutdown-menu
 
 # Wi-Fi from the panel: the networks in range in a menu (fuzzel), the
 # password asked for when the network wants one; `wifi` does the joining
@@ -480,7 +528,10 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export XDG_RUNTIME_DIR=/tmp/xdg-$(id -u)
 mkdir -p -m 700 "$XDG_RUNTIME_DIR"
 # the system bus, for the programs that want it (as desktop does for XFCE)
-if ! timeout 3 dbus-send --system --type=method_call --print-reply --reply-timeout=2000 \
+# Older boot images lack the shared starter.
+if command -v cascadia-system-bus >/dev/null; then
+    cascadia-system-bus || echo "note: starting without the system bus" >&2
+elif ! timeout 3 dbus-send --system --type=method_call --print-reply --reply-timeout=2000 \
         --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames >/dev/null 2>&1; then
     if [ ! -e /run/dbus/dbus.pid ] && [ ! -e /run/dbus/system_bus_socket ]; then
         mkdir -p /run/dbus && dbus-uuidgen --ensure && dbus-daemon --system

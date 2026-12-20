@@ -1,0 +1,47 @@
+#!/bin/sh
+# The first ten minutes cover a shared USB route and the initial Wi-Fi
+# join. Alpine's DHCP hooks give later Wi-Fi leases their own chance.
+case "${1:-}" in
+    boot) tries=60 ;;
+    lease) tries=2 ;;
+    *) exit 1 ;;
+esac
+for tool in ntpd timeout flock; do command -v "$tool" >/dev/null || exit 0; done
+
+# Stage 2 mounts a fresh /run. Don't compare wall times across a clock step.
+stamp=/run/cascadia-clock.uptime
+uptime_s() {
+    read -r seconds rest < /proc/uptime || return 1
+    now=${seconds%%.*}
+}
+sync_once() {
+    # Never queue a stack of renewals behind a slow query. The boot worker
+    # retries if it lost the lock, so a lease failure cannot end boot polling.
+    if ! flock -n 9; then
+        [ "$1" = lease ] && exit 0
+        return 1
+    fi
+    if [ -s "$stamp" ] && read -r last < "$stamp"; then
+        case "$last" in
+            ''|*[!0-9]*) ;;
+            *) [ "$now" -ge "$last" ] && [ $((now - last)) -lt 300 ] && return 0 ;;
+        esac
+    fi
+    ip route 2>/dev/null | grep -q '^default ' || return 1
+    # Keep the lock in this shell, out of the timeout watchdog.
+    timeout -k 2 45 ntpd -n -q -p pool.ntp.org 9>&- || return 1
+    uptime_s && echo "$now" > "$stamp"
+    echo "P105: clock set by NTP: $(date)" > /dev/kmsg
+    return 0
+}
+
+uptime_s || exit 1
+end=$((now + 600))
+while [ "$tries" -gt 0 ] && [ "$now" -lt "$end" ]; do
+    sync_once "$1" 9>/run/cascadia-wifi-clock.lock && exit 0
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || break
+    sleep 10
+    uptime_s || exit 1
+done
+exit 1

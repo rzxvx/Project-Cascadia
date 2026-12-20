@@ -138,6 +138,7 @@ p105_refresh_root() {
     p105_put /etc/resolv.conf /newroot/etc/resolv.conf
     p105_put /etc/build-date  /newroot/etc/build-date
     p105_put /etc/localtime   /newroot/etc/localtime
+    p105_put /etc/timezone    /newroot/etc/timezone
     # Stage 2 is part of the boot, not of the root filesystem, so the
     # one from this build replaces whatever the NFS root holds.  The
     # root is seeded once and never overwritten, which froze its stage 2
@@ -146,6 +147,14 @@ p105_refresh_root() {
     # existence check above still decides whether this is a Cascadia
     # root at all; a read-only export simply keeps its own copy.
     p105_put /sbin/p105-stage2 /newroot/sbin/p105-stage2
+    p105_put /sbin/p105-clock /newroot/sbin/p105-clock
+    # Alpine executes these after it has applied the lease and DNS. Older
+    # roots are seeded only once. Respect any existing local hook.
+    for f in /etc/udhcpc/post-bound/90-cascadia-wifi-clock /etc/udhcpc/post-renew/90-cascadia-wifi-clock; do
+        [ -e "/newroot$f" ] || [ -L "/newroot$f" ] || {
+            mkdir -p "/newroot${f%/*}" 2>/dev/null && p105_put "$f" "/newroot$f"
+        }
+    done
     # The digitizer's bring-up belongs to the boot the same way:
     # z2-boot from this build, its firmware, and this iPad's own
     # calibration, which build/keep carries into the image
@@ -164,7 +173,7 @@ p105_refresh_root() {
     # The iPad 2's own (cascadia-board tells the boards apart): its
     # digitizer's, Wi-Fi's and Bluetooth's firmware.
     for f in /sbin/z2-boot /sbin/p105-keys /lib/firmware/P105.mtprops /lib/firmware/mtcal.bin /bin/busybox.static /usr/bin/wifi \
-             /usr/bin/bluetooth /usr/bin/cascadia-board /usr/bin/usb-host /lib/firmware/brcm/BCM4334B0.hcd \
+             /usr/bin/bluetooth /usr/bin/cascadia-system-bus /usr/bin/cascadia-board /usr/bin/usb-host /lib/firmware/brcm/BCM4334B0.hcd \
              /lib/firmware/brcm/brcmfmac4334.bin /sbin/nandctl /sbin/iosnand /usr/bin/ios \
              /lib/firmware/K93.mtprops /lib/firmware/brcm/brcmfmac4329-sdio.bin \
              /lib/firmware/brcm/brcmfmac4329-sdio.txt /lib/firmware/brcm/BCM4329C0.hcd \

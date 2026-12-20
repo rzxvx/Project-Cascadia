@@ -409,11 +409,10 @@ cmd_install() {
     fi
 
     if [ $from = prebuilt ]; then
-        istep 2 "the prebuilt kernel and desktop root" "~400 MB to download"
-        local want; want=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' "$m" | head -1)
-        if [ "$(python3 "$REPO/lib/prebuilt.py" current "$ROOT/build/prebuilt" 2>/dev/null)" = "$want" ]; then
-            iskip "build/prebuilt/$want"
-        else isub get; fi
+        istep 2 "the prebuilt kernel and desktop root" "~400 MB the first time"
+        # A matching version can still have a damaged desktop archive. Before
+        # formatting, let get verify the cache and fetch only missing or bad files.
+        isub get
         istep 3 "the Alpine system the iPad boots into"
         inone "it is in the prebuilt kernel"
     else
@@ -679,10 +678,24 @@ make_overlay_common() {
     note "ok: build date $(cat "$OVL/etc/build-date") UTC"
     # The time zone: this machine's, the iPad's owner's (stage 2 sets the
     # clock by NTP once there is a network).  A zoneinfo file is the same on
-    # every architecture; musl reads /etc/localtime.
+    # every architecture; musl reads /etc/localtime.  C++'s std::chrono --
+    # waybar's clock -- finds a zone only by its name, in a link into
+    # zoneinfo or in /etc/timezone, and took the copy for UTC; so the name
+    # goes in /etc/timezone too: the one this machine's link gives, or its
+    # own /etc/timezone.
     if [ -r /etc/localtime ]; then
+        local tz
         cp -L /etc/localtime "$OVL/etc/localtime"
-        note "ok: time zone $(readlink /etc/localtime 2>/dev/null | sed 's|.*zoneinfo/||' || echo "(this machine's)")"
+        tz=$(readlink /etc/localtime 2>/dev/null | sed -n -E 's#.*zoneinfo/((posix|right)/)?##p' || true)
+        [ -n "$tz" ] || tz=$(head -n 1 /etc/timezone 2>/dev/null || true)
+        if [ -n "$tz" ]; then
+            printf '%s\n' "$tz" > "$OVL/etc/timezone"
+            note "ok: time zone $tz"
+        else
+            # Clear the previous build's zone name on an existing root.
+            : > "$OVL/etc/timezone"
+            note "ok: time zone (this machine's, with no name found: waybar's clock shows UTC)"
+        fi
     fi
     # dropbear's host key, made once and kept in build/keep so it outlives a
     # rootfs rebuild.  Without it dropbear -R made a new one at every boot of the
@@ -964,8 +977,8 @@ cmd_build() {
     bad_uid=$(printf '%s\n' "$owners" | sed -n 1p)
     bad_gid=$(printf '%s\n' "$owners" | sed -n 2p)
     [ "$bad_uid" = "-" ] || fail "files in the archive are not owned by root ($bad_uid).
-The kernel config maps the builder's uid to 0 (CONFIG_INITRAMFS_ROOT_UID=-1),
-so this is a file in build/initramfs-root owned by some third uid."
+Check for unexpected owners in build/initramfs-root. The kernel maps the uid
+selected by CONFIG_INITRAMFS_ROOT_UID to root in the archive."
     note "ok: every entry is owned by root"
     [ "$bad_gid" = "-" ] || note "note: some entries keep a non-root group ($bad_gid) -- harmless; rootfs and build ran under different groups"
 
@@ -1214,8 +1227,7 @@ case "${1:-}" in
     rootfs) cmd_rootfs ;;
     build)  cmd_build ;;
     firmware) cmd_firmware ;;
-    mtcal)  if [ "$BOARD" = k93 ]; then cmd_firmware      # it fetches the calibration with the rest
-            else bash "$ROOT/tools/mtcal.sh"; fi ;;
+    mtcal)  bash "$ROOT/tools/mtcal.sh" ;;
     flash)  shift; bash "$ROOT/tools/flash.sh" "$@" ;;
     link)   bash "$ROOT/tools/host-link.sh" ;;
     image)  ensure_image; say "$IMAGE is current" ;;

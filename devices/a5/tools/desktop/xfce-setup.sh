@@ -111,7 +111,10 @@ system_bus_ready() {
         --reply-timeout=2000 --dest=org.freedesktop.DBus \
         /org/freedesktop/DBus org.freedesktop.DBus.ListNames >/dev/null 2>&1
 }
-if ! system_bus_ready; then
+if command -v cascadia-system-bus >/dev/null; then
+    cascadia-system-bus || exit 1
+elif ! system_bus_ready; then
+    # Older boot images lack the shared starter.
     # Alpine's system.conf uses this pid file. Never replace a live or
     # ambiguous owner, and never kill a bus to make desktop startup succeed.
     if [ -e /run/dbus/dbus.pid ]; then
