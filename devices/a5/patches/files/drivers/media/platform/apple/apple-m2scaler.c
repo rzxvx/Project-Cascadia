@@ -661,9 +661,13 @@ static int m2scaler_prepare_streaming(struct vb2_queue *vq)
 	if (!vb2_is_streaming(other))
 		return 0;
 
-	/* Each Q3.16 ratio must fit before device_run masks it to 19 bits. */
+	/*
+	 * Horizontal Q3.16 ratio must fit in 19 bits (< 8x); vertical downscale
+	 * above 7.0x (v_ratio > 0x70000) degrades output and wedges the next
+	 * job on hwver 0x00070000 until a SW_RESET.
+	 */
 	if (ctx->crop.width >= 8 * ctx->cap_q.width ||
-	    ctx->crop.height >= 8 * ctx->cap_q.height)
+	    ctx->crop.height > 7 * ctx->cap_q.height)
 		return -ERANGE;
 
 	return 0;

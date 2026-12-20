@@ -36,7 +36,7 @@ static void check(struct size coded, struct size crop, struct size cap)
     /* Compare against the unmasked register values, independently per axis. */
     unsigned int h = (crop.width << 16) / cap.width;
     unsigned int v = (crop.height << 16) / cap.height;
-    int expected = (h > 0x7ffff || v > 0x7ffff) ? -ERANGE : 0;
+    int expected = (h > 0x7ffff || v > 0x70000) ? -ERANGE : 0;
 
     for (int order = 0; order < 2; order++) {
         struct queues q;
@@ -69,12 +69,19 @@ int main(void)
 
     check(coded, coded, small);
     check(small, small, coded);
-    /* Padded height would give exactly 8, visible height still fits. */
-    check((struct size){1920, 1088}, (struct size){1920, 1080},
-          (struct size){242, 136});
+    /* Padded height (368/52 > 7) would fail, visible height (360/52 <= 7) fits. */
+    check((struct size){640, 368}, (struct size){640, 360},
+          (struct size){82, 52});
+    /* Exact 7.00x vertical passes; 7.02x vertical fails. */
+    check((struct size){1280, 700}, (struct size){1280, 700},
+          (struct size){162, 100});
+    check((struct size){1280, 702}, (struct size){1280, 702},
+          (struct size){162, 100});
     for (int delta = -2; delta <= 2; delta += 2) {
         for (unsigned int w = M2SCALER_MIN_W; w * 8 + delta <= coded.width; w += 2)
             check(coded, (struct size){w * 8 + delta, 32}, (struct size){w, 32});
+        for (unsigned int h = M2SCALER_MIN_H; h * 7 + delta <= coded.height; h += 2)
+            check(coded, (struct size){32, h * 7 + delta}, (struct size){32, h});
         for (unsigned int h = M2SCALER_MIN_H; h * 8 + delta <= coded.height; h += 2)
             check(coded, (struct size){32, h * 8 + delta}, (struct size){32, h});
     }
