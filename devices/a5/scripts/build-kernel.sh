@@ -104,10 +104,17 @@ if [ -d "$INITRAMFS_DIR" ]; then
     # authorized_keys that root does not own, so ssh fell back to a password
     # that does not exist.  On macOS Docker Desktop presents the bind mount as
     # root's anyway, which is why the Mac never showed it.
+    initramfs_root_uid=-1
+    # A privileged build preserves the checkout owner's UID when it copies
+    # the boot overlay. Map that UID in the archive alongside files owned by
+    # root. The staging tree keeps its original ownership and modes.
+    if [ "$INITRAMFS_DIR" = "$ROOT/build/initramfs-root" ] && [ "$(id -u)" = 0 ]; then
+        initramfs_root_uid=$(stat -c '%u' "$ROOT/initramfs/init")
+    fi
     {
         echo "CONFIG_INITRAMFS_SOURCE=\"$INITRAMFS_DIR\""
         echo "CONFIG_INITRAMFS_COMPRESSION_GZIP=y"
-        echo "CONFIG_INITRAMFS_ROOT_UID=-1"
+        echo "CONFIG_INITRAMFS_ROOT_UID=$initramfs_root_uid"
         echo "CONFIG_INITRAMFS_ROOT_GID=-1"
     } > "$frag"
     "$TREE/scripts/kconfig/merge_config.sh" -m -O "$TREE" \

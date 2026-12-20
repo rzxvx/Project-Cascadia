@@ -43,15 +43,14 @@ class LwvmError(Exception):
 
 
 def media_geometry(media_size):
-    """The P105 LwVM geometry for the 16/32/64 GB media sizes."""
-    if media_size not in SUPPORTED_MEDIA:
-        raise LwvmError('unsupported media size %d' % media_size)
+    if media_size <= 0 or media_size % BLOCK:
+        raise LwvmError('invalid media size %d' % media_size)
     chunk = BLOCK
     while chunk * 1024 < media_size:
         chunk <<= 1
     nchunks = media_size // chunk
     if not 8 < nchunks <= 1024:
-        raise LwvmError('unsupported chunk count %d' % nchunks)
+        raise LwvmError('unsupported chunk count %d for media size %d' % (nchunks, media_size))
     return chunk, nchunks, LOW + (nchunks - 8) * chunk, chunk // BLOCK - 1
 
 
@@ -76,7 +75,7 @@ class Part:
 
 
 class Header:
-    def __init__(self, raw):
+    def __init__(self, raw, *, inspect_only=False):
         if len(raw) != BLOCK:
             raise LwvmError('a header is %d bytes, not %d' % (BLOCK, len(raw)))
         self.raw = bytes(raw)
@@ -84,11 +83,17 @@ class Header:
             raise LwvmError('no LwVM magic')
         self.media_guid = raw[16:32]
         self.media_size, self.count, self.crc = struct.unpack_from('<QII', raw, 0x20)
+        if not inspect_only:
+            self.require_supported_media()
         self.chunk, self.nchunks, self.bound, self.backup_lba = media_geometry(self.media_size)
         if self.count > 8:
             raise LwvmError('%d partitions' % self.count)
         self.parts = [Part(raw[ENTRIES + 128 * i:ENTRIES + 128 * (i + 1)]) for i in range(self.count)]
         self.map = list(struct.unpack_from('<1024H', raw, MAP))
+
+    def require_supported_media(self):
+        if self.media_size not in SUPPORTED_MEDIA:
+            raise LwvmError('unsupported media size %d' % self.media_size)
 
     def crc_ok(self):
         b = bytearray(self.raw)
@@ -121,6 +126,7 @@ class Header:
 
 def check_shape(h):
     """The rules of spec 6.2, in Python, so a plan is refused before the emulator runs."""
+    h.require_supported_media()
     if not h.crc_ok():
         raise LwvmError('CRC mismatch')
     for p, part in enumerate(h.parts):
@@ -298,9 +304,11 @@ def plan_remove(h, saved=None):
 
 
 def describe(h):
-    lines = ['media %d bytes, %d MiB chunks, backup LBA %d; GUID %s, %d partitions, CRC %08x (%s)'
-             % (h.media_size, h.chunk >> 20, h.backup_lba, h.media_guid.hex(),
-                len(h.parts), h.crc, 'ok' if h.crc_ok() else 'BAD')]
+    lines = ['media GUID %s, %d partitions, CRC %08x (%s)'
+             % (h.media_guid.hex(), len(h.parts), h.crc, 'ok' if h.crc_ok() else 'BAD')]
+    if h.media_size != MEDIA:
+        lines.append('  media size %d bytes, chunk size %d bytes, backup LBA %d'
+                     % (h.media_size, h.chunk, h.backup_lba))
     for p, part in enumerate(h.parts):
         lines.append('  %d %-7s %12d .. %12d  %5d chunks  %8.2f GiB  attr %#x  uuid %s'
                      % (p, part.name, part.start, part.end, part.chunks(h.chunk),
@@ -424,7 +432,11 @@ def main():
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             return selftest(a.fixtures)
         raw = open(a.header, 'rb').read()
-        h = Header(raw)
+        h = Header(raw, inspect_only=a.cmd == 'show')
+        # Preserve the 16 GB default for validation and planning. The iOS 9
+        # installer explicitly selects its build and matching kernelcache.
+        if a.cmd in ('validate', 'create', 'remove') and not a.ios_build and h.media_size != MEDIA:
+            raise LwvmError('media size %d, expected %d without --ios-build' % (h.media_size, MEDIA))
         if a.cmd == 'backup-lba':
             if not h.crc_ok():
                 raise LwvmError('CRC mismatch in primary header')

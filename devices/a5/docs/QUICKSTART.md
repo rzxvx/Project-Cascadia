@@ -345,6 +345,12 @@ with no cable network at all. Networks are remembered in `/etc/wifi/networks/`, 
 as its PSK -- on the NAND or NFS root for good, in a RAM boot until the next reboot. Once Wi-Fi is up, ssh works over it too, at the
 address `wifi` prints.
 
+Linux starts with the image build date and tries to set the clock over
+Wi-Fi or shared USB internet for about ten minutes. A Wi-Fi lease or renewal
+can also set it later. A recent successful sync suppresses duplicate queries
+for five minutes. These checks run in the background. If HTTPS certificates
+appear invalid after an offline boot, check the date and internet access.
+
 - WPA2 and open networks work on 2.4 and 5 GHz, DHCP and all.
 - The MAC address is not the iPad's own (Linux cannot read it from iOS's
   syscfg): it is `02:10:5a:05:00:03` unless you build the firmware with
@@ -359,10 +365,14 @@ firmware`, `ok: Bluetooth firmware from the IPSW`). On the iPad:
 ```sh
 bluetooth                     # where things stand, and what to type next
 bluetooth scan
-bluetooth pair "TH40"         # any part of the name; the device in pairing mode
+bluetooth pair "TH40"         # use a unique part of the name with the device in pairing mode
 bluetooth auto on             # start at boot, so paired devices reconnect
 bluetooth forget "TH40"
 ```
+
+A name can match any part of the device name, ignoring case. Quote names
+that contain spaces. If several devices match, use the full address shown
+by `bluetooth scan` for pairing, connecting, disconnecting or forgetting.
 
 A keyboard or a mouse pairs without a code, connects, and types into the
 console (and into X). If a device insists on a code, `bluetooth pair NAME
@@ -433,7 +443,8 @@ again from the current image).
 - **Touch.** The programs get touches as touches: GTK scrolls with a swipe and
   opens a menu on a long press. The title bars and the background take a tap
   as a click; a tap on the background opens the desktop's menu (Apps, Wi-Fi,
-  Bluetooth, Terminal, Files, Log out).
+  Bluetooth, Terminal, Files, Log out). To turn off the iPad, tap **Shut Down…**
+  in that menu, then **Shut Down** to confirm. **Cancel** keeps the desktop open.
 - **Keyboard.** The panel's keyboard button shows and hides wvkbd; it comes up
   by itself for a Wi-Fi password.
 - **Wi-Fi and Bluetooth.** Their panel icons open menus: the networks in range
