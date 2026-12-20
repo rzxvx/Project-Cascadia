@@ -20,6 +20,9 @@
 # is under 2/3 of it (34 degrees off the axis -- a diagonal does not
 # flicker), and the same twice running: y > 0 normal, y < 0 inverted,
 # x < 0 left (RandR's: the picture's top at the panel's left), x > 0 right.
+# The lock helper and Home button wake the C daemon with USR1. XFCE's
+# script already polls the lock and only needs to survive that signal.
+trap ':' USR1
 export DISPLAY="${DISPLAY:-:0}"
 export PATH="/usr/local/bin:$PATH"
 LOCK=/run/rotation-lock
