@@ -1,9 +1,9 @@
 #!/bin/sh
 # tools/desktop/install.sh -- this directory's commands onto the iPad
 # (DEVICE=root@10.55.0.2), after labwc/labwc-setup.sh: desktop (and
-# whether at boot), rotate, C autorotate, rotation-lock, and (on labwc)
-# C osk-auto in /usr/local/bin; on BOARD=k93 also XFCE's rotation-lock
-# panel button, icons, and autostart entry.  Running it again replaces them.
+# whether at boot), rotate, autorotate and rotation-lock in /usr/local/bin.
+# The labwc root uses the C autorotate and osk-auto. BOARD=k93 uses the
+# shell autorotate, which sets up and updates XFCE's rotation-lock button.
 set -eu
 D="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$D/../.." && pwd)"
@@ -22,9 +22,11 @@ build_arm() {  # SRC_REL OUT_NAME
     [ -s "$OUT/$2" ] || { echo "install.sh: $2 did not build" >&2; exit 1; }
 }
 
-build_arm tools/desktop/autorotate.c autorotate
+autorotate="$D/autorotate.sh"
 if [ "${BOARD:-p105}" != k93 ]; then
+    build_arm tools/desktop/autorotate.c autorotate
     build_arm tools/desktop/labwc/osk-auto.c osk-auto
+    autorotate="$OUT/autorotate"
 fi
 
 ssh "$DEVICE" 'mkdir -p /usr/local/bin /usr/share/applications /etc/xdg/autostart /usr/share/icons/hicolor/scalable/apps'
@@ -38,7 +40,7 @@ if [ "${BOARD:-p105}" = k93 ]; then
 fi
 put "$D/desktop.sh" /usr/local/bin/desktop 755
 put "$D/rotate.sh" /usr/local/bin/rotate 755
-put "$OUT/autorotate" /usr/local/bin/autorotate 755
+put "$autorotate" /usr/local/bin/autorotate 755
 put "$D/rotation-lock.sh" /usr/local/bin/rotation-lock 755
 if [ "${BOARD:-p105}" != k93 ]; then
     put "$OUT/osk-auto" /usr/local/bin/osk-auto 755
