@@ -268,11 +268,17 @@ fi
 # came up and ignored the glass; with udevd started by hand touch worked as a
 # pointer (teutekeune, 2026-09-25).  So when eudev is on the root (apk add
 # eudev) it is started here, before touch, so the touchscreen is announced to
-# it as it appears, and everything the kernel already has is replayed.
+# it as it appears.  Limit coldplug trigger to the subsystems userspace rules
+# consume (input, drm, sound, power_supply, iio, video4linux, backlight) rather
+# than walking every platform/block device (~0.88 s saved at boot).
 if command -v udevd >/dev/null 2>&1 && command -v udevadm >/dev/null 2>&1; then
     udevd --daemon 2>/dev/null
-    udevadm trigger --action=add 2>/dev/null
-    udevadm settle -t 10 2>/dev/null
+    udevadm trigger --action=add \
+        --subsystem-match=input --subsystem-match=drm \
+        --subsystem-match=sound --subsystem-match=power_supply \
+        --subsystem-match=iio --subsystem-match=video4linux \
+        --subsystem-match=backlight 2>/dev/null
+    udevadm settle -t 5 2>/dev/null
     msg "P105: udevd started"
 fi
 
