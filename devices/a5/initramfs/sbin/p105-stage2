@@ -150,12 +150,14 @@ ACM
     else
         acm_off_msg
     fi
-    # NFS stall watchdog, also from RAM: every 20 s a child stats the root;
-    # if it has not come back in 30 s the root is stalled, and a snapshot --
-    # TCP sockets, the RPC trace, the end of dmesg -- goes to
+    # NFS stall watchdog, also from RAM (only on NFS roots): every 20 s a child
+    # stats the root; if it has not come back in 30 s the root is stalled, and
+    # a snapshot -- TCP sockets, the RPC trace, the end of dmesg -- goes to
     # /run/nfs-stall.txt before anyone has to reach the device to take it.
     # One probe at a time: a probe stuck in NFS stays stuck.
-    cat > "$RESCUE/nfswatch" <<'NFSW'
+    case "$ROOTTYPE" in
+        nfs*)
+            cat > "$RESCUE/nfswatch" <<'NFSW'
 probe=
 while :; do
     if [ -z "$probe" ] || ! kill -0 "$probe" 2>/dev/null; then
@@ -178,7 +180,9 @@ while :; do
     sleep 20
 done
 NFSW
-    PATH="$RESCUE/bin" "$RESCUE/busybox" sh "$RESCUE/nfswatch" </dev/null >/dev/null 2>&1 &
+            PATH="$RESCUE/bin" "$RESCUE/busybox" sh "$RESCUE/nfswatch" </dev/null >/dev/null 2>&1 &
+            ;;
+    esac
 elif [ "$ACM_ON" = 1 ]; then
     (
         n=0
@@ -277,28 +281,31 @@ fi
 # the TCP connection, the client acknowledged its FIN and then never closed its
 # own end nor connected again -- no FIN, no SYN, no request, only keepalives
 # on the dead socket.  Why is inside the RPC client, so its connection events
-# go to the trace ring buffer, in RAM, from boot: socket states and TCP
-# transitions on port 2049, connect/disconnect, timeouts, retransmissions.  A
-# handful of lines an hour when all is well.  When it stalls, from the ACM
-# console:  cat /sys/kernel/tracing/trace
-T=/sys/kernel/tracing
-mount -t tracefs nodev "$T" 2>/dev/null
-if [ -d "$T/events/sunrpc" ]; then
-    echo 256 > "$T/buffer_size_kb"
-    for e in rpc_socket_state_change rpc_socket_connect rpc_socket_error \
-             rpc_socket_reset_connection rpc_socket_close rpc_socket_shutdown \
-             xprt_create xprt_connect xprt_disconnect_auto xprt_disconnect_done \
-             xprt_disconnect_force xprt_destroy rpc_timeout_status \
-             rpc_connect_status xprt_retransmit xprt_timer; do
-        echo 1 > "$T/events/sunrpc/$e/enable" 2>/dev/null
-    done
-    if [ -d "$T/events/sock/inet_sock_set_state" ]; then
-        echo 'sport == 2049 || dport == 2049' > "$T/events/sock/inet_sock_set_state/filter"
-        echo 1 > "$T/events/sock/inet_sock_set_state/enable"
-    fi
-    echo 1 > "$T/tracing_on"
-    msg "P105: NFS transport events traced (cat $T/trace)"
-fi
+# go to the trace ring buffer from boot on NFS roots: socket states and
+# TCP transitions on port 2049, connect/disconnect, and retransmits.
+# Inspect /sys/kernel/tracing/trace from the ACM console during a stall.
+case "$ROOTTYPE" in
+    nfs*)
+        T=/sys/kernel/tracing
+        mount -t tracefs nodev "$T" 2>/dev/null
+        if [ -d "$T/events/sunrpc" ]; then
+            echo 256 > "$T/buffer_size_kb"
+            for e in rpc_socket_state_change rpc_socket_connect rpc_socket_error \
+                     rpc_socket_reset_connection rpc_socket_close rpc_socket_shutdown \
+                     xprt_create xprt_connect xprt_disconnect_auto xprt_disconnect_done \
+                     xprt_disconnect_force xprt_destroy rpc_timeout_status \
+                     rpc_connect_status xprt_retransmit xprt_timer; do
+                echo 1 > "$T/events/sunrpc/$e/enable" 2>/dev/null
+            done
+            if [ -d "$T/events/sock/inet_sock_set_state" ]; then
+                echo 'sport == 2049 || dport == 2049' > "$T/events/sock/inet_sock_set_state/filter"
+                echo 1 > "$T/events/sock/inet_sock_set_state/enable"
+            fi
+            echo 1 > "$T/tracing_on"
+            msg "P105: NFS transport events traced (cat $T/trace)"
+        fi
+        ;;
+esac
 
 # ------------------------------------------------------------ touch (z2) ---
 # z2-boot brings the digitizer up the way iOS does, hands it to the kernel and
