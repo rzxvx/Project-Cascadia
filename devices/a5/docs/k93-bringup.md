@@ -167,7 +167,8 @@ iPad found its own reason to wake.  So `linux` runs `k93wake` first
 (tools/mtdump/k93wake.c): eight RTC wakes through iOS's power daemon
 (`IOPMSchedulePowerEvent`), 12 to 140 s ahead, so that one lands after
 kloader's sleep and the kernel starts with nobody at the iPad; Home still
-works.  It was not the NAND: iOS's sleep writes a valid FTL
+works.  `./cascadia k93 flash --kdfu` runs it before kloader as well
+(tools/kdfu.sh), and then waits 150 s for DFU.  It was not the NAND: iOS's sleep writes a valid FTL
 context, so iBEC quick-mounts in well under a second, and even its full
 restore would take seconds here.
 
