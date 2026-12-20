@@ -86,7 +86,11 @@ lwvm() {
         case "$1" in validate|create|remove) args+=(--ios-build 13G36) ;; esac
     fi
     if "$PY" -c 'import unicorn' 2>/dev/null; then "$PY" "$T/lwvm.py" "${args[@]}"
-    else docker run --rm -i ${DUSER[@]+"${DUSER[@]}"} "${docker_env[@]}" -v "$ROOT":"$ROOT" -w "$ROOT" "$IMAGE" python3 "$T/lwvm.py" "${args[@]}"; fi
+    else
+        # Bash 3.2 with nounset treats an empty array as unbound.
+        docker run --rm -i ${DUSER[@]+"${DUSER[@]}"} ${docker_env[@]+"${docker_env[@]}"} \
+            -v "$ROOT":"$ROOT" -w "$ROOT" "$IMAGE" python3 "$T/lwvm.py" "${args[@]}"
+    fi
 }
 st_get() { sed -n "s/^$1=//p" "$S/state" 2>/dev/null | tail -1; }
 st_set() { grep -v "^$1=" "$S/state" 2>/dev/null > "$S/state.new"; echo "$1=$2" >> "$S/state.new"; mv "$S/state.new" "$S/state"; }
