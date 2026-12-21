@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Project Cascadia — A12 / N841 XR and J171a iPad 8, called by ./cascadia a12.
+# Project Cascadia — iPhone XR, iPad 8 and XS Max, selected by model name.
 set -euo pipefail
 
 A12="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,18 +20,17 @@ usage() {
     cat <<'EOF'
 Project Cascadia — Apple A12 (XR / iPad 8 Wi-Fi / XS Max)
 
-Select: ./cascadia a12 --device xr|ipad8|xsmax COMMAND
-        A12_DEVICE=xr|ipad8|xsmax ./cascadia a12 COMMAND
+Select: ./cascadia xr|ipad8|xsmax COMMAND
 
-  ./cascadia a12 doctor              check host tools and local inputs
-  ./cascadia a12 inputs              fetch/patch first-stage inputs (IM4M=...)
-  ./cascadia a12 periphery [OS.dmg]  fetch touch; optionally extract radio firmware
-  ./cascadia a12 build [TARGET]      all, m1n1, kernel, dtb, initramfs, rootfs, mesa
-  ./cascadia a12 pack                package the SysCfg-calibrated image (IM4M=...)
-  ./cascadia a12 boot                boot Linux with DCSD logging
-  ./cascadia a12 boot radios         boot Debian, then load Wi-Fi and Bluetooth
-  ./cascadia a12 audio-root --root DIR [--attenuation 4|2|1]  install iPad audio policy
-  ./cascadia a12 nfs on|off|status   manage the Debian NFS export
+  ./cascadia xr doctor               check host tools and local inputs
+  ./cascadia xr inputs               fetch/patch first-stage inputs (IM4M=...)
+  ./cascadia xr periphery [OS.dmg]   fetch touch; optionally extract radio firmware
+  ./cascadia xr build [TARGET]       all, m1n1, kernel, dtb, initramfs, rootfs, mesa
+  ./cascadia xr pack                 package the SysCfg-calibrated image (IM4M=...)
+  ./cascadia xr boot                 boot Linux with DCSD logging
+  ./cascadia xr boot radios          boot Debian, then load Wi-Fi and Bluetooth
+  ./cascadia ipad8 audio-root --root DIR [--attenuation 4|2|1]  install iPad audio policy
+  ./cascadia xr nfs on|off|status    manage the Debian NFS export
 
 Apple firmware, IM4M, SysCfg, generated payloads and logs stay local.
 EOF

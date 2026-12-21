@@ -12,7 +12,7 @@ Two things to know before you start, not after:
 
 - **The boot is tethered.** Every boot goes through DFU and the usbliter8
   board, from your computer. Power the phone off and it stays off until the
-  next `./cascadia a13 boot`.
+  next `./cascadia iphone11 boot`.
 - **Nothing is written to the phone unless you say so.** Linux runs from RAM
   (or from your computer over NFS) and leaves iOS alone -- until you give it
   the internal storage, which **erases iOS** (asked twice, you type `ERASE`).
@@ -29,7 +29,7 @@ where it runs our boot chain (Paradigm Shift). `usbliter8ctl` is in
 **An IM4M.** iBoot still reads the manifest, so it has to be a real one from
 a saved SHSH blob of *any* iPhone12,1 (`ipsw img4 im4m extract`), with the
 entries `rdtr`, `rtsc`, `rkrn` (and `rdsk` for Alpine in RAM). It cannot be
-made up. `./cascadia a13 inputs` checks it.
+made up. `./cascadia iphone11 inputs` checks it.
 
 **A Lightning cable.** For the boot; after it, Wi-Fi can take over. A DCSD
 cable is optional: it carries the whole boot log (115200 8N1).
@@ -60,18 +60,18 @@ kernel builds in a container of the host's own architecture.
 
 ```bash
 git clone https://github.com/rzxvx/Project-Cascadia.git && cd Project-Cascadia
-./cascadia a13 doctor          # says what is missing
+./cascadia iphone11 doctor          # says what is missing
 ```
 
 ## The short way
 
 ```bash
-IM4M=/path/to/IM4M ./cascadia a13 inputs   # iBSS, DeviceTree, trust cache from Apple's CDN
-./cascadia a13 periphery                   # touch, keyboard (Enter), Wi-Fi/BT;
+IM4M=/path/to/IM4M ./cascadia iphone11 inputs   # iBSS, DeviceTree, trust cache from Apple's CDN
+./cascadia iphone11 periphery                   # touch, keyboard (Enter), Wi-Fi/BT;
                                          # the storage question: Enter = keep iOS
-./cascadia a13 build                       # m1n1, kernel, initramfs, Alpine -- ~30 min the first time
-./cascadia a13 pack
-./cascadia a13 boot                        # iPhone in DFU, then connect usbliter8
+./cascadia iphone11 build                       # m1n1, kernel, initramfs, Alpine -- ~30 min the first time
+./cascadia iphone11 pack
+./cascadia iphone11 boot                        # iPhone in DFU, then connect usbliter8
 ```
 
 About 30 s later the screen shows the console and the on-screen keyboard,
@@ -85,8 +85,8 @@ Then, once (with the phone running): its own Wi-Fi / Bluetooth calibration
 and MAC addresses come from its syscfg.
 
 ```bash
-./cascadia a13 periphery
-./cascadia a13 pack && ./cascadia a13 boot
+./cascadia iphone11 periphery
+./cascadia iphone11 pack && ./cascadia iphone11 boot
 ```
 
 On the phone:
@@ -106,7 +106,7 @@ The initramfs picks the first that is there:
 1. **The internal storage** -- if you gave it to Linux (below). Persistent,
    no cable, the whole 119 GB (on a 128 GB phone).
 2. **NFS** -- a directory on your computer, over the cable
-   (`./cascadia a13 nfs on` before `pack`). Persistent, but the phone stops when
+   (`./cascadia iphone11 nfs on` before `pack`). Persistent, but the phone stops when
    the cable goes.
 3. **RAM** -- the same Alpine, unpacked into memory at every boot. Starts
    fresh each time; no cable needed after the boot.
@@ -119,13 +119,13 @@ areas with the phone's factory data (calibration, serial numbers) are never
 written -- the NVMe driver refuses it.
 
 ```bash
-./cascadia a13 nfs off           # if it was on: the install runs from Alpine in RAM
-./cascadia a13 periphery         # "Give the internal storage to Linux?" -> ERASE
-./cascadia a13 pack              # opens the disk to Linux (only that part)
-./cascadia a13 boot              # boots into RAM; keep the cable
-./cascadia a13 periphery         # backs up the factory data to boot/inputs/nvme-backup/,
+./cascadia iphone11 nfs off           # if it was on: the install runs from Alpine in RAM
+./cascadia iphone11 periphery         # "Give the internal storage to Linux?" -> ERASE
+./cascadia iphone11 pack              # opens the disk to Linux (only that part)
+./cascadia iphone11 boot              # boots into RAM; keep the cable
+./cascadia iphone11 periphery         # backs up the factory data to boot/inputs/nvme-backup/,
                                # asks ERASE again, partitions, formats, installs Alpine
-./cascadia a13 boot              # "[nvme] root /dev/nvme0n1p1"
+./cascadia iphone11 boot              # "[nvme] root /dev/nvme0n1p1"
 ```
 
 From then on the phone boots into its own disk. `apk add` survives reboots.
@@ -136,12 +136,12 @@ A normal power-on (not DFU) shows the recovery screen: there is no iOS.
 | | |
 |---|---|
 | Shell | ssh (USB `172.16.42.1`, or Wi-Fi), the screen with the on-screen keyboard, USB serial `/dev/cu.usbmodem*` (macOS) / `/dev/ttyACM*` (Linux) |
-| Internet | Wi-Fi when it is up; else through your computer: `./cascadia a13 net on` |
+| Internet | Wi-Fi when it is up; else through your computer: `./cascadia iphone11 net on` |
 | Wi-Fi | `wifi`, `wifi scan`, `wifi connect`, `wifi up` / `down`, `wifi forget`, `wifi auto on|off`, `wifi reset` |
-| Touch off by a few mm | `./cascadia a13 recalibrate` (tap four corners), then `pack` |
+| Touch off by a few mm | `./cascadia iphone11 recalibrate` (tap four corners), then `pack` |
 | Desktop | XFCE runs on the framebuffer, X finds the touchscreen through libinput (eudev is in the root); Alpine's `setup-desktop xfce` should do -- not walked here yet |
 | Off / reboot | `poweroff` / `reboot` (through the SMC) |
-| A new build | `./cascadia a13 build` + `pack` + `boot`; the system on the internal storage stays as it is |
+| A new build | `./cascadia iphone11 build` + `pack` + `boot`; the system on the internal storage stays as it is |
 
 ## Good to know
 
@@ -176,7 +176,7 @@ NVMe driver. Details: `docs/research/` -- `touch.md`, `wifi.md`,
 - **irecovery on Linux** (1.0.0 in Debian / Ubuntu) prints no PRODUCT /
   MODEL: the boot checks CPID / BDID instead. USB access: the package's udev
   rule gives it to the logged-in user; for `usbliter8ctl` (pyusb) run
-  `sudo -E ./cascadia a13 boot`, or add a udev rule for the board.
+  `sudo -E ./cascadia iphone11 boot`, or add a udev rule for the board.
 - **x86_64 Linux**: the initramfs, the Alpine root and `periphery` run arm64
   containers (busybox, Alpine's packages) -- through qemu (binfmt), a bit
   slower; the kernel and m1n1 build natively (clang cross-compiles).

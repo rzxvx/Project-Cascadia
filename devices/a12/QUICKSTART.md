@@ -16,10 +16,10 @@ export A12_DEVICE=xr       # iPhone11,8 / N841AP
 # OR:
 export A12_DEVICE=ipad8    # iPad11,6 / J171aAP / A2270 Wi-Fi only
 
-./cascadia a12 doctor
+./cascadia xr doctor
 ```
 
-An explicit `./cascadia a12 --device ipad8 doctor` also works. `A12_PROFILE` is a
+An explicit `./cascadia ipad8 doctor` also works. `A12_PROFILE` is a
 compatibility alias for older Debian commands; conflicting selections are an
 error. Selection alone does not build anything or create another Debian root.
 
@@ -60,8 +60,8 @@ SysCfg and assume that is supported here. See [FIRMWARE.md](FIRMWARE.md).
 ## 3. Download the small Apple boot inputs and prepare touch
 
 ```sh
-./cascadia a12 inputs --serial
-./cascadia a12 periphery
+./cascadia xr inputs --serial
+./cascadia xr periphery
 ```
 
 `inputs` range-downloads BuildManifest, the matching iBSS/Apple DeviceTree and
@@ -82,7 +82,7 @@ remain a hard failure; no nearby-offset fallback is used.
 After obtaining the matching 22H374 OS image:
 
 ```sh
-./cascadia a12 periphery /absolute/path/to/094-31934-038.dmg.aea
+./cascadia xr periphery /absolute/path/to/094-31934-038.dmg.aea
 # An already-decrypted .dmg also works.
 ```
 
@@ -165,11 +165,11 @@ The exporter writes `build/devices/$A12_DEVICE/nfsroot`. This must be done
 Shared sources/builds are reused; only small device-specific outputs are separate:
 
 ```sh
-./cascadia a12 build m1n1     # when the shared loader needs building
-./cascadia a12 build kernel  # prepares a baseline if absent; otherwise incremental
-./cascadia a12 build dtb
-./cascadia a12 build initramfs
-./cascadia a12 pack --serial
+./cascadia xr build m1n1     # when the shared loader needs building
+./cascadia xr build kernel  # prepares a baseline if absent; otherwise incremental
+./cascadia xr build dtb
+./cascadia xr build initramfs
+./cascadia xr pack --serial
 ```
 
 For no DCSD console use `pack --no-serial`. `build kernel-clean` explicitly resets
@@ -193,9 +193,9 @@ boot test. Do not publish firmware, private calibration or generated images.
 Keep the NFS server running. Put only the selected device in **pwned DFU**, then:
 
 ```sh
-./cascadia a12 boot
+./cascadia xr boot
 # OR, after preparing/identifying radios:
-./cascadia a12 boot radios
+./cascadia xr boot radios
 ```
 
 Both commands support XR and iPad. The old `boot-and-load-xr.sh` name is XR-only.

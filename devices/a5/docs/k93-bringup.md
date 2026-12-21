@@ -5,19 +5,19 @@ board of the A5 tree now, built and booted like the iPad mini 1 with one
 word changed:
 
 ```bash
-./cascadia k93 firmware   # the boot chain out of iPad2,1_8.4.1_12H321_Restore.ipsw,
+./cascadia ipad2 firmware   # the boot chain out of iPad2,1_8.4.1_12H321_Restore.ipsw,
                           # touch/Wi-Fi/BT files and the panel's calibration out of
                           # the iPad's own jailbroken iOS (tools/k93-firmware.sh);
                           # without it, all but the calibration out of the IPSW
-./cascadia k93 build      # the A5 kernel + config/k93ap.config, dts/k93ap.dts
-./cascadia k93 flash --kdfu   # from the jailbroken iOS: kloader, iBEC, the bundle
+./cascadia ipad2 build      # the A5 kernel + config/k93ap.config, dts/k93ap.dts
+./cascadia ipad2 flash --kdfu   # from the jailbroken iOS: kloader, iBEC, the bundle
 ```
 
-To refresh only the panel's calibration, run `./cascadia k93 mtcal` with
+To refresh only the panel's calibration, run `./cascadia ipad2 mtcal` with
 the iPad running iOS and reachable over SSH. It updates
 `build/k93/keep/lib/firmware/mtcal.bin` without using Docker or an IPSW.
 
-`./cascadia k93 ...` is `./cascadia a5 ...` with `CASCADIA_BOARD=k93`: one
+`./cascadia ipad2 ...` is `./cascadia mini1 ...` with `CASCADIA_BOARD=k93`: one
 kernel source and one Alpine base for both iPads; the board picks the device
 tree, an extra config fragment, the loader's framebuffer geometry, Apple's
 files (`build/k93/firmware`) and the machine's own layer (`build/k93/keep`:
@@ -30,7 +30,7 @@ ID before anything else, refusing anything that is not PPN
 
 ## Where it stands (2026-11-17, one iPad2,1 on iOS 6.1.3, p0sixspwn)
 
-Booted from the jailbroken iOS 6.1.3 to Linux 6.12 -- with `./cascadia k93
+Booted from the jailbroken iOS 6.1.3 to Linux 6.12 -- with `./cascadia ipad2
 flash --kdfu` from a computer (kloader takes 12H321's iBSS from there), or
 with `linux` on the iPad itself (below).  iOS stays installed and working;
 the root is in RAM, or on a computer over the cable (NFS):
@@ -57,7 +57,7 @@ the root is in RAM, or on a computer over the cable (NFS):
 | GPU (SGX543MP2) | works: the microkernel boots, the 2D engine draws (sgx2d's `sprites`: 200 sprites at 206 fps), and the mini's Mesa driver gives OpenGL ES 2.0 / GL 2.1 in a desktop root (NFS) -- Xorg's glamor |
 | audio (CS42L63 on I2S0) | works: ALSA card `iPad2`, I2S0 + CDMA both ways at 44.1/48 kHz, the codec run with iOS's own sequences.  The speaker; **the headphones**, playback moving there by itself when a plug goes in and back when it comes out; **the built-in microphone** and **a headset's microphone**: when a plug goes in, the driver measures its mic contact as iOS does, sets the TS3A8235 to the plug's wiring (CTIA or OMTP) and moves capture to a mic it finds, biased while it records -- no clicks going in, recording or coming out ("Headphone Jack", "Headset Mic Jack").  Stereo, iOS's own input-gain tables, "Capture Volume" 0-128 = -96 to +32 dB.  All confirmed by ear and by recording (2026-11-10); a headset's button and Apple's remote not yet ([research/k93-audio.md](research/k93-audio.md) sections 5-6) |
 | clock | set by NTP once there is a network (stage 2); the build machine's time zone |
-| cameras (the A5's H4 ISP: sensor 0x9726 rear, 0x7739 front) | work (2026-11-10): V4L2 devices `/dev/video0` (the rear: 1280x720, 1280x800, 640x360) and `/dev/video1` (the front: 640x480), YUYV at 30 fps, both pictures upright on the landscape desktop (the front one unmirrored, as V4L2 has it).  The ISP's own CPU runs iOS 8.4.1's firmware behind its IOMMU (`drivers/media/platform/apple/apple-h4isp.c`): booted when a camera starts streaming, powered down when it stops; one camera at a time.  In low light the firmware's exposure takes the rate down to 15 fps, as iOS lets it; `exposure_auto_priority` 0 holds the mode's rate.  Picture controls (2026-11-11): exposure bias (-2 to +2 EV), brightness, contrast, saturation, hue, sharpness (by default the firmware's own, which follows the light) and the mains frequency (50/60 Hz or the firmware's own detection), kept across streams and changed live.  `mpv av://v4l2:/dev/video1` shows it on the desktop; the firmware and the set-files come out of the IPSW with `./cascadia k93 firmware` ([research/k93-camera.md](research/k93-camera.md)) |
+| cameras (the A5's H4 ISP: sensor 0x9726 rear, 0x7739 front) | work (2026-11-10): V4L2 devices `/dev/video0` (the rear: 1280x720, 1280x800, 640x360) and `/dev/video1` (the front: 640x480), YUYV at 30 fps, both pictures upright on the landscape desktop (the front one unmirrored, as V4L2 has it).  The ISP's own CPU runs iOS 8.4.1's firmware behind its IOMMU (`drivers/media/platform/apple/apple-h4isp.c`): booted when a camera starts streaming, powered down when it stops; one camera at a time.  In low light the firmware's exposure takes the rate down to 15 fps, as iOS lets it; `exposure_auto_priority` 0 holds the mode's rate.  Picture controls (2026-11-11): exposure bias (-2 to +2 EV), brightness, contrast, saturation, hue, sharpness (by default the firmware's own, which follows the light) and the mains frequency (50/60 Hz or the firmware's own detection), kept across streams and changed live.  `mpv av://v4l2:/dev/video1` shows it on the desktop; the firmware and the set-files come out of the IPSW with `./cascadia ipad2 firmware` ([research/k93-camera.md](research/k93-camera.md)) |
 | USB host | not yet: waits for a 30-pin USB adapter |
 
 ### Touch: the Z2F13's bootload, as iOS 8.4.1 does it
@@ -146,7 +146,7 @@ table, the "Update" name and three call targets moved
 (`scripts/patch-ibec-upgrade.py` has both boards).  On iOS:
 
     /kernelcache /ramdisk /devicetree     System's root, ~32 MB (the bundle
-                                          of ./cascadia k93 build, wrapped by
+                                          of ./cascadia ipad2 build, wrapped by
                                           scripts/make-pcless.py --board k93)
     /usr/local/cascadia/kloader           Legacy iOS Kit's, hash-pinned
     /usr/local/cascadia/iBEC.upgrade      Apple's code, patched here
@@ -228,7 +228,7 @@ an NFS root came up, with every Apple file from the 12H321 IPSW
 - **The GPU pack from the K93's own IPSW**: IMGSGX543 loads at `0x80a34000`
   in the K93's 12H321 kernelcache, `0x1bd000` below where it sits in the
   mini's.  `KC841=<the K93's kernelcache> RT_KEXT_SLIDE=-0x1bd000` for
-  `tools/sgx/mkpack.py`, or for `./cascadia a5 dev gpu` and the desktop
+  `tools/sgx/mkpack.py`, or for `./cascadia mini1 dev gpu` and the desktop
   root's `gpu` step, which pass both into the build image (the slide is
   `tools/iosgpu/rtemu.py`'s, 0 by default); the event template is the
   mini's 168 bytes, at `0x46dbd8` in the K93's dyld cache.  `gltri` then passes 11 of 11 and the desktop draws.
