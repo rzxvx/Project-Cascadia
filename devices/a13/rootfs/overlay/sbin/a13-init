@@ -1,5 +1,5 @@
 #!/bin/sh
-# a13-init - sysinit for the Alpine root on N104AP (run by BusyBox init).
+# a13-init - sysinit for the Alpine root on the A13 boards (run by BusyBox init).
 # /dev, /proc and /sys were moved here by the initramfs; usb0 is already up.
 mountpoint -q /dev/pts || { mkdir -p /dev/pts; mount -t devpts devpts /dev/pts; }
 mountpoint -q /run || mount -t tmpfs -o mode=755 tmpfs /run
@@ -17,4 +17,4 @@ fi
 route add default gw 172.16.42.2 2>/dev/null
 # the Mac's DHCP server on usb0 is the initramfs's usbwatch (one, kept alive)
 dropbear -R
-echo "n104: Alpine $(cat /etc/alpine-release) up, ssh root@172.16.42.1" > /dev/kmsg
+echo "$(hostname): Alpine $(cat /etc/alpine-release) up, ssh root@172.16.42.1" > /dev/kmsg

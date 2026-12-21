@@ -20,6 +20,16 @@
 #   NVMe         all of the internal storage for Linux, iOS erased (asked,
 #                type ERASE; NVME=erase): a GPT, ext4, the Alpine root on it
 #
+# The iPad 9 (A13_BOARD=j181 / --device ipad9) gets its own version of touch and
+# Wi-Fi / BT, and no GPU firmware (its iBoot resets with it) and no syscfg read:
+#   calibration  this iPad's touch calibration, MACs and Wi-Fi calibration from iOS's
+#                IORegistry (idevicediagnostics; the iPad running iOS, connected once):
+#                never from the NAND, which makes the SEP power the iPad off
+#   touch        J181_Multitouch.im4p -> the Z2FW file, with that calibration
+#   Wi-Fi / BT   BCM4355 ("longana") Wi-Fi firmware from the iPadOS 27.2.1 root filesystem
+#                (an encrypted 7 GB DMG), the Bluetooth patchram from iOS 16.4's BlueTool
+# Output in boot/inputs/j181/: syscfg.bin, j181-mtfw.bin, brcm/.
+#
 # Output (boot/inputs/, not tracked): n104-mtfw.bin, n104-mtcal.bin,
 # gfx.gfxf.img4, pmp.pmpf.img4, brcm/,
 # syscfg.bin, nvme-linux (the decision), nvme-backup/; build/fbkeyboard/,
@@ -28,7 +38,8 @@
 set -euo pipefail
 
 A13="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-INPUTS="$A13/boot/inputs"
+BOARD="${A13_BOARD:-n104}"
+INPUTS="$A13/boot/inputs"; [ "$BOARD" = n104 ] || INPUTS="$A13/boot/inputs/j181"
 CACHE="$A13/build/cache"
 mkdir -p "$INPUTS" "$CACHE"
 
@@ -48,10 +59,55 @@ GFXF_SHA256=77c16cca6606153d16b6c8c0770316b75d2d4b194262aabb45d0461ba8d5edf7   #
 PMPF_SHA256=a8ad613f68c8e0c12813c6bad7b604d77731f2968b34c2e52a4e6bde7ac55e67   # t8030pmp.im4p
 OSDMG=078-23869-318.dmg                 # the root filesystem ("OS" in BuildManifest)
 PHONE=${PHONE:-root@172.16.42.1}
+# the phone's ssh host key changes with every rebuilt image; this is a direct USB link
+PHONE_SSH="-o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+# the iPad 9 (j181)
+IPSW_J181_BT="https://updates.cdn-apple.com/2023WinterSeed/fullrestores/032-66018/78CFB965-1355-430C-A742-6300682CC2F7/iPad_10.2_2021_16.4_20E246_Restore.ipsw"
+OSDMG_J181_BT=078-24427-317.dmg         # its root filesystem (BlueTool)
+IPSW_J181_WIFI="https://updates.cdn-apple.com/2026FallFCS/6eeacb3e-d8d3-4618-a407-33baab59d8a0/iPad_10.2_2021_27.2.1_24B156_Restore.ipsw"
+J181_MTFW_DYN_SHA256=d122b6a355a9ceee2137cb266e5d2a1a1aa187547c9bf033ceca6b42696a72d7   # makez2fw --dynamic-calibration of J181_Multitouch.im4p
+J181_WIFI_BIN_SHA256=2023731a4445a180e57e69952ef4c85c82baf171767e70c21fa938e0f1d9a54b   # brcmfmac4355c1-pcie.apple,longana.bin
+HCDPACK_URL=https://raw.githubusercontent.com/corellium/projectsandcastle/03db9c6ae04141eb940f3b9f56d446f50d57fadf/hcdpack/hcdpack.c
+HCDPACK_SHA256=ad2f5f370501ac59cd822468c064b56a7b332dcdbbf68a67e01c1ed02e75d4ef
+J181_HCD_M_SHA256=efb2d2fcbf2c5ceca630668c650b069622fd6fa5245946592067e1d7746001dc   # BCM.apple,j181.hcd, Murata
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# fetch_dmg URL NAME OUT: a DMG stored (not compressed) in an IPSW, as byte ranges
+# of the zip, resumable. The whole file has to come down.
+fetch_dmg() {
+    local url=$1 name=$2 dmg=$3 range start total have_ a b
+    range=$(python3 -I - "$A13/tools/ipsw-partial.py" "$url" "$name" <<'E'
+import importlib.util, struct, sys
+spec = importlib.util.spec_from_file_location("p", sys.argv[1])
+p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)
+size, off, n = p.find_eocd(sys.argv[2])
+lo, comp, _, method = p.parse_central_directory(p.http_range(sys.argv[2], off, off + n))[sys.argv[3]]
+nl, el = struct.unpack_from("<HH", p.http_range(sys.argv[2], lo, lo + 30), 26)
+assert method == 0, "the DMG is compressed in the zip"
+print(lo + 30 + nl + el, comp)
+E
+)
+    start=${range% *}; total=${range#* }
+    touch "$dmg"
+    while :; do
+        have_=$(wc -c < "$dmg" | tr -d ' ')
+        [ "$have_" -ge "$total" ] && break
+        a=$((start + have_)); b=$((a + 268435455)); [ "$b" -ge $((start + total)) ] && b=$((start + total - 1))
+        printf '\r    downloading the root filesystem: %d / %d MB' $((have_ >> 20)) $((total >> 20))
+        if curl -sf --max-time 900 --retry 5 --retry-delay 3 -r "$a-$b" "$url" -o "$tmp/part" \
+           && [ "$(wc -c < "$tmp/part" | tr -d ' ')" -eq $((b - a + 1)) ]; then
+            cat "$tmp/part" >> "$dmg"
+        else
+            sleep 5
+        fi
+    done
+    echo
+}
+
+
+if [ "$BOARD" = n104 ]; then
 # ---------- touch -------------------------------------------------------------
 # N104_Multitouch.im4p (tag mtfw, not encrypted): the controller's firmware and
 # boot recipe per panel personality; the ADT names C1FC2,2. mtfw.py makes the
@@ -92,6 +148,53 @@ for spec in "gfx.gfxf Firmware/agx/armfw_g12p.im4p $GFXF_SHA256" \
     ipsw img4 create --im4p "$f" --im4m "$INPUTS/IM4M" --output "$INPUTS/$name.img4" >/dev/null
     note "ok: $name.img4"
 done
+
+else
+# ---------- iPad 9: calibration, touch ---------------------------------------------
+# The iPad's touch calibration, MACs and Wi-Fi calibration live in iOS's IORegistry
+# (and in the NAND, which must not be read: the SEP then powers the iPad off). With
+# the iPad running iOS, connected and trusting this computer, idevicediagnostics
+# reads them. The touch firmware (the Z2FW the driver loads) is J181_Multitouch.im4p
+# converted by makez2fw with that calibration; makez2fw is a12's, built here with
+# tools/makez2fw-j181.patch (the iPad's personality K1F19,12 packetized like the
+# iPad 8's K1F19,9).
+
+say "this iPad's calibration (iOS IORegistry)"
+if [ -s "$INPUTS/syscfg.bin" ]; then
+    note "ok: syscfg.bin (already there)"
+elif have idevicediagnostics && python3 -I "$A13/tools/ioreg2syscfg.py" "$tmp/syscfg" 2>"$tmp/err"; then
+    cp "$tmp/syscfg" "$INPUTS/syscfg.bin"
+    chmod 600 "$INPUTS/syscfg.bin"
+    note "ok: syscfg.bin from the iPad (private: MAC addresses, calibration)"
+else
+    note "not yet: boot the iPad into iOS, unlock it, connect it and trust this computer"
+    note "         (idevicediagnostics), then run periphery again"
+    [ -s "$tmp/err" ] && note "         ($(tail -n 1 "$tmp/err"))"
+fi
+
+say "touch"
+if [ -f "$INPUTS/j181-mtfw.bin" ]; then
+    note "ok: j181-mtfw.bin (already there)"
+elif [ ! -s "$INPUTS/syscfg.bin" ]; then
+    note "not yet: the touch firmware carries the iPad's calibration (see above)"
+else
+    have make && have cc || fail "make and a C compiler are needed to build makez2fw"
+    [ -d "$A13/../a12/tools/makez2fw" ] || fail "devices/a12/tools/makez2fw not found"
+    rm -rf "$tmp/makez2fw"
+    cp -R "$A13/../a12/tools/makez2fw" "$tmp/makez2fw"
+    (cd "$tmp/makez2fw" && patch -s -p1 < "$A13/tools/makez2fw-j181.patch" && make -s >/dev/null 2>&1) \
+        || fail "could not build makez2fw"
+    python3 -I "$A13/tools/ipsw-partial.py" "$IPSW_J181_BT" 'Firmware/J181_Multitouch.im4p' -o "$tmp" >/dev/null
+    ipsw img4 im4p extract "$tmp/J181_Multitouch.im4p" -o "$tmp/mt.raw" >/dev/null
+    # without calibration, the file is the same for every iPad: a check on the tool and the firmware
+    "$tmp/makez2fw/makez2fw" --dynamic-calibration 'K1F19,12' "$tmp/mt.raw" "$tmp/mt-dyn.bin" >/dev/null 2>&1
+    [ "$(sha256 "$tmp/mt-dyn.bin")" = "$J181_MTFW_DYN_SHA256" ] || fail "J181 touch firmware conversion checksum mismatch"
+    "$tmp/makez2fw/makez2fw" 'K1F19,12' "$tmp/mt.raw" "$INPUTS/syscfg.bin" "$INPUTS/j181-mtfw.bin" >/dev/null 2>&1 \
+        || fail "makez2fw failed"
+    chmod 600 "$INPUTS/j181-mtfw.bin"
+    note "ok: j181-mtfw.bin (with this iPad's calibration)"
+fi
+fi
 
 # ---------- on-screen keyboard -------------------------------------------------
 # fbkeyboard (Alpine) draws a keyboard at the bottom of the framebuffer and
@@ -134,6 +237,7 @@ case "$ans" in
         ;;
 esac
 
+if [ "$BOARD" = n104 ]; then
 # ---------- Wi-Fi / Bluetooth firmware ------------------------------------------
 # In the root filesystem: the whole DMG has to come down (stored in the IPSW
 # zip, fetched as a byte range, resumable, kept in build/cache).
@@ -143,32 +247,7 @@ if ls "$INPUTS/brcm"/brcmfmac4378* "$INPUTS/brcm"/brcmbt4378* >/dev/null 2>&1; t
     note "ok: brcm/ (already there)"
 else
     dmg="$CACHE/$OSDMG"
-    range=$(python3 -I - "$A13/tools/ipsw-partial.py" "$IPSW_URL" "$OSDMG" <<'E'
-import importlib.util, struct, sys
-spec = importlib.util.spec_from_file_location("p", sys.argv[1])
-p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)
-size, off, n = p.find_eocd(sys.argv[2])
-lo, comp, _, method = p.parse_central_directory(p.http_range(sys.argv[2], off, off + n))[sys.argv[3]]
-nl, el = struct.unpack_from("<HH", p.http_range(sys.argv[2], lo, lo + 30), 26)
-assert method == 0, "the DMG is compressed in the zip"
-print(lo + 30 + nl + el, comp)
-E
-)
-    start=${range% *}; total=${range#* }
-    touch "$dmg"
-    while :; do
-        have_=$(wc -c < "$dmg" | tr -d ' ')
-        [ "$have_" -ge "$total" ] && break
-        a=$((start + have_)); b=$((a + 268435455)); [ "$b" -ge $((start + total)) ] && b=$((start + total - 1))
-        printf '\r    downloading the root filesystem: %d / %d MB' $((have_ >> 20)) $((total >> 20))
-        if curl -sf --max-time 900 --retry 5 --retry-delay 3 -r "$a-$b" "$IPSW_URL" -o "$tmp/part" \
-           && [ "$(wc -c < "$tmp/part" | tr -d ' ')" -eq $((b - a + 1)) ]; then
-            cat "$tmp/part" >> "$dmg"
-        else
-            sleep 5
-        fi
-    done
-    echo
+    fetch_dmg "$IPSW_URL" "$OSDMG" "$dmg"
     # the two firmware directories out of the DMG (APFS inside UDIF) with
     # 7-Zip in a container: the same on macOS and Linux, no mounting, no FUSE
     # or root. iOS 16 keeps the Wi-Fi firmware in its DriverKit extension,
@@ -201,6 +280,65 @@ E
     python3 -I "$A13/tools/btfw.py" "$bt" "$INPUTS" "${ant:-R}" >/dev/null
     unmount
     note "ok: brcm/ ($(ls "$INPUTS/brcm" | wc -l | tr -d ' ') files: BCM4378 Wi-Fi + Bluetooth, moana, antenna ${ant:-R})"
+fi
+
+else
+# BCM4355 ("longana"): the Wi-Fi firmware is in the DriverKit extension of the iPadOS
+# 27.2.1 root filesystem (AEA-encrypted: ipsw gets the key and decrypts, 7 GB), the
+# Bluetooth patchram is made from iOS 16.4's BlueTool by corellium's hcdpack. The
+# Bluetooth module's vendor (Murata "m", USI "u") is IPAD9_BT_VENDOR, "m" untested on
+# the other.
+say "Wi-Fi / Bluetooth firmware"
+brcm="$INPUTS/brcm"
+if [ -f "$brcm/brcmfmac4355c1-pcie.apple,longana.bin" ] && [ -f "$brcm/BCM.apple,j181.hcd" ]; then
+    note "ok: brcm/ (already there)"
+else
+    have docker || fail "docker is needed to read the iOS root filesystems"
+    have cc || fail "a C compiler is needed for hcdpack"
+    wifi_dir=System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/Firmware
+    x7z() {   # x7z DMG PATH...: 7-Zip in a container, no mounting
+        d=$1; shift
+        docker run --rm -v "$CACHE":/c alpine:3.24 sh -ec "
+            apk add -q --no-cache 7zip >/dev/null 2>&1 || { echo 'apk add 7zip failed' >&2; exit 1; }
+            7zz x -y -bso0 -bsp0 -o/c/osfw-j181 \"/c/$d\" $*
+            chown -R $(id -u):$(id -g) /c/osfw-j181"
+    }
+    mkdir -p "$CACHE/osfw-j181"
+    if [ ! -d "$CACHE/osfw-j181/$wifi_dir" ]; then
+        aea="$CACHE/aea-j181"
+        mkdir -p "$aea"
+        note "the iPadOS 27.2.1 root filesystem (7 GB, encrypted; resumes if interrupted)"
+        ipsw extract --remote --dmg fs --fcs-key -o "$aea" "$IPSW_J181_WIFI" >/dev/null \
+            || fail "ipsw could not fetch the 27.2.1 root filesystem"
+        aeafile=$(find "$aea" -name '*.dmg.aea' | head -n 1)
+        [ -n "$aeafile" ] || fail "no .dmg.aea from ipsw"
+        mkdir -p "$aea/dec"
+        ipsw fw aea "$aeafile" -o "$aea/dec" >/dev/null || fail "could not decrypt $aeafile"
+        dec=$(find "$aea/dec" -name '*.dmg' | head -n 1)
+        x7z "${dec#$CACHE/}" "'$wifi_dir'" || fail "could not read the firmware out of the 27.2.1 root filesystem"
+        rm -rf "$aea"
+    fi
+    if [ ! -f "$CACHE/osfw-j181/usr/sbin/BlueTool" ]; then
+        fetch_dmg "$IPSW_J181_BT" "$OSDMG_J181_BT" "$CACHE/$OSDMG_J181_BT"
+        x7z "$OSDMG_J181_BT" usr/sbin/BlueTool || fail "could not read BlueTool out of the iOS 16.4 root filesystem"
+        rm -f "$CACHE/$OSDMG_J181_BT"
+    fi
+    rm -rf "$brcm" "$tmp/wifi"
+    mkdir -p "$tmp/wifi" "$brcm"
+    python3 -I "$A13/tools/brcmfw.py" "$CACHE/osfw-j181/$wifi_dir" "$tmp/wifi" longana >/dev/null
+    cp "$tmp/wifi"/brcm/brcmfmac4355c1-pcie.apple,longana* "$brcm/"
+    [ "$(sha256 "$brcm/brcmfmac4355c1-pcie.apple,longana.bin")" = "$J181_WIFI_BIN_SHA256" ] \
+        || fail "the Wi-Fi firmware is not iPadOS 27.2.1's (checksum mismatch)"
+    curl -sf "$HCDPACK_URL" -o "$tmp/hcdpack.c" && [ "$(sha256 "$tmp/hcdpack.c")" = "$HCDPACK_SHA256" ] \
+        || fail "could not fetch hcdpack (or its checksum is wrong)"
+    cc -O2 "$tmp/hcdpack.c" -o "$tmp/hcdpack" || fail "could not build hcdpack"
+    "$tmp/hcdpack" "$CACHE/osfw-j181/usr/sbin/BlueTool" C-4355__s-C1 LonganA "V-${IPAD9_BT_VENDOR:-m}" \
+        "$brcm/BCM.apple,j181.hcd" >/dev/null || fail "hcdpack failed"
+    if [ "${IPAD9_BT_VENDOR:-m}" = m ] && [ "$(sha256 "$brcm/BCM.apple,j181.hcd")" != "$J181_HCD_M_SHA256" ]; then
+        fail "BCM.apple,j181.hcd checksum mismatch"
+    fi
+    note "ok: brcm/ ($(ls "$brcm" | wc -l | tr -d ' ') files: BCM4355 Wi-Fi + Bluetooth, longana)"
+fi
 fi
 
 # ---------- Wi-Fi tools ---------------------------------------------------------
@@ -242,6 +380,7 @@ else
     note "ok: iw, wpa_supplicant + their libraries -> build/wifitools"
 fi
 
+if [ "$BOARD" = n104 ]; then
 # ---------- this phone's calibration (syscfg) -------------------------------------
 # What iBoot would put into the ADT and this boot chain leaves out: Wi-Fi
 # calibration (WCAL), MAC addresses (WMac, BMac), antenna SKU (WSKU), Bluetooth
@@ -251,7 +390,7 @@ fi
 say "this phone's calibration (syscfg)"
 if [ -s "$INPUTS/syscfg.bin" ]; then
     note "ok: syscfg.bin (already there)"
-elif ssh -o ConnectTimeout=5 -o BatchMode=yes "$PHONE" \
+elif ssh $PHONE_SSH "$PHONE" \
         'blockdev --setro /dev/nvme0n3 && dd if=/dev/nvme0n3 bs=4096 2>/dev/null' > "$tmp/syscfg" 2>/dev/null \
      && python3 -I "$A13/tools/syscfg.py" "$tmp/syscfg" keys >/dev/null 2>&1; then
     cp "$tmp/syscfg" "$INPUTS/syscfg.bin"
@@ -260,6 +399,8 @@ elif ssh -o ConnectTimeout=5 -o BatchMode=yes "$PHONE" \
 else
     note "not yet: the phone is not reachable at $PHONE -- boot it once and run"
     note "         ./cascadia a13 periphery again (Wi-Fi then gets its calibration)"
+fi
+
 fi
 
 # ---------- internal storage (NVMe) --------------------------------------------
@@ -275,7 +416,7 @@ fi
 #      format, unpack Alpine (and the Wi-Fi networks the phone knows)
 
 say "internal storage (NVMe)"
-phone() { ssh -o ConnectTimeout=5 -o BatchMode=yes "$PHONE" "$@"; }
+phone() { ssh $PHONE_SSH "$PHONE" "$@"; }
 erase_ok() {
     ans=${NVME:-}
     if [ -z "$ans" ] && [ -t 0 ]; then
@@ -335,4 +476,4 @@ else
     fi
 fi
 
-say "done -- next: ./cascadia a13 pack"
+if [ "$BOARD" = j181 ]; then say "done -- next: ./cascadia a13 --device ipad9 pack"; else say "done -- next: ./cascadia a13 pack"; fi

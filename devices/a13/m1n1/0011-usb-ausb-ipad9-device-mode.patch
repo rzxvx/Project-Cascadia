@@ -1,0 +1,74 @@
+From: Project Cascadia <noreply@cascadia>
+Subject: [PATCH] usb: iPad 9 (J181AP) AUSB PHY into device mode, as iOS does
+
+Cascadia downstream patch, not for upstream m1n1.
+
+m1n1 only powers the A13 atc-phy on and leaves the mode field in reg0 at its
+reset value (4 = isolation); on the iPad 9 the controller then never sees the
+cable (UDC "not attached"), in m1n1 proxy mode and in Linux. This is the
+sequence of iOS AppleT8027TypeCPhy::configureUSB2: power on, DEVICE mode,
+tunables, exit reset. It runs only when the ADT root is compatible with
+J181AP; the iPhone 11 keeps the sequence of patch 0009.
+---
+diff --git a/src/usb.c b/src/usb.c
+index 4c87426..557e984 100644
+--- a/src/usb.c
++++ b/src/usb.c
+@@ -89,8 +89,57 @@ static const char *usb_bare_path(char *path, size_t size, const char *bare, u32
+     return path;
+ }
+ 
++/*
++ * iPad 9 (J181AP): what iOS AppleT8027TypeCPhy::configureUSB2 does (from the iOS 16.4 kext): power the
++ * PHY on, then put it into DEVICE mode. The mode field in atc-phy reg0 (phy - 0x60, low 3 bits) is what
++ * makes the controller see the cable; left at its reset value (4 = isolation) the UDC stays "not attached".
++ */
++static void usb_ausb_exit_reset(uintptr_t phy)
++{
++    clear32(phy + AUSB_CTL, AUSB_CTL_RESET);
++    udelay(1000);
++    write32(phy + 0x1c, 904);
++    udelay(10);
++    write32(phy + 0x1c, 9096);
++    udelay(10);
++    write32(phy + 0x1c, 904);
++}
++
++static void usb_ausb_bringup_ipad(uintptr_t phy, const char *phy_path)
++{
++    int node = adt_path_offset(adt, phy_path);
++    u32 len;
++    const u32 *tun = adt_getprop(adt, node, "tunable-device", &len);
++
++    /* power on */
++    set32(phy + AUSB_CTL, BIT(0) | BIT(1));
++    clear32(phy + AUSB_CTL, 0x36);
++    udelay(20);
++    usb_ausb_exit_reset(phy);
++
++    /* mode: device (orientation 0 -> reg0[2:0] = 2) */
++    set32(phy + AUSB_CTL, BIT(4));
++    clear32(phy + AUSB_CTL, BIT(3));
++    mask32(phy - 0x60, 7, 2);
++
++    /* entries {width, offset, mask, value}; Linux writes the same values */
++    for (u32 i = 0; tun && i + 4 <= len / 4; i += 4)
++        mask32(phy + tun[i + 1], tun[i + 2], tun[i + 3]);
++
++    set32(phy + AUSB_CTL, AUSB_CTL_RESET);
++    udelay(20);
++    usb_ausb_exit_reset(phy);
++    set32(phy + AUSB_SIG, AUSB_SIG_VBUSDET_FORCE_EN | BIT(4) | BIT(5));
++    printf("usb: AUSB phy @0x%lx up, device mode (%u tunables)\n", phy, tun ? len / 16 : 0);
++}
++
+ static void usb_ausb_bringup(uintptr_t phy, const char *phy_path)
+ {
++    if (adt_is_compatible(adt, 0, "J181AP")) {
++        usb_ausb_bringup_ipad(phy, phy_path);
++        return;
++    }
++
+     int node = adt_path_offset(adt, phy_path);
+     u32 len;
+     const u32 *tun = adt_getprop(adt, node, "tunable-device", &len);

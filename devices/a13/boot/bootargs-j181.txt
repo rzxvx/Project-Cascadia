@@ -1,0 +1,1 @@
+chosen.bootargs=earlycon=applefb keep_bootcon console=tty0 fbcon=logo-pos:center ignore_loglevel loglevel=8 pd_ignore_unused clk_ignore_unused rdinit=/init panic=0 cpufreq.off=1 pcie_aspm.policy=performance spi_apple_s5l.config=16414

@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * iPad (9th generation) Wi-Fi, iPad12,1 / J181AP, Apple A13 (T8030).
+ *
+ * USB gadget, serial, the loader-filled framebuffer (the J181 panel is eDP,
+ * the iPhone 11's MIPI; iBoot's framebuffer works with either), touch, Wi-Fi
+ * (PCIe) and Bluetooth (UART). Backlight and audio are not done; see
+ * docs/ipad9/hoolock_a13_gap.md, Part B.
+ */
+/dts-v1/;
+
+#include "t8030.dtsi"
+
+/ {
+	compatible = "apple,j181", "apple,t8030", "apple,arm-platform";
+	model = "Apple iPad (9th generation) Wi-Fi";
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		stdout-path = "serial0:115200n8";
+
+		framebuffer@0 {
+			compatible = "apple,simple-framebuffer", "simple-framebuffer";
+			reg = <0 0 0 0>; /* To be filled by loader */
+
+			/* Format properties will be added by loader */
+			status = "disabled";
+		};
+	};
+};
+
+/* Same ATC/USB-DRD hardware as the iPhone 11: reuse n104's PHY values. */
+&usb2phy {
+	apple,cfg0-device = <0x27373bf3>;
+	apple,cfg1-device = <0x00020c44>;
+	apple,cfg0-host = <0x27373b53>;
+	apple,cfg1-host = <0x00020c44>;
+	status = "okay";
+};
+
+&usb_dart0 {
+	status = "okay";
+};
+
+&usb_dart1 {
+	status = "okay";
+};
+
+&usb_drd {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	status = "okay";
+};
+
+/*
+ * The SMC's I2C master ("smc-i2c1" in the ADT, 0x23ed08000, SDA/SCL on SMC GPIOs 4/5). The Lightning
+ * port's Tristar (cbtl1614, 7-bit address 0x1a) sits on it. No power-domain node: its state register is
+ * in the SMC's own PMGR block, outside what the pmgr driver here manages. No child device either: it is
+ * read from user space (i2c-dev) first. The ADT says "iic,soft": the pads are on the SMC, left as iBoot
+ * set them. The node is NOT named i2c@...: m1n1 disables every "i2c@" node that has no /arm-io/i2cN
+ * ADT counterpart at the same address (kboot.c dt_disable_missing_devs), and smc-i2c1 is not an i2cN.
+ */
+/ {
+	soc {
+		i2c_smc1: smc-i2c@23ed08000 {
+			compatible = "apple,t8030-i2c", "apple,i2c";
+			reg = <0x2 0x3ed08000 0x0 0x1000>;
+			clocks = <&clkref>;
+			interrupt-parent = <&aic>;
+			interrupts = <AIC_IRQ 257 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+	};
+};
+
+/*
+ * Multitouch bring-up probe (user space first: spidev + GPIO + SMC keys). SPI3 is the controller of the
+ * iPad's touch ("multi-touch" on /arm-io/spi3, 0x23510c000, IRQ 447, K1F19,12, HBPP bootloader). PMGR
+ * state registers: ps-regs[map].off + 8*index (SIO_BUSIF/SIO/SPI_P as on the iPhone, SPI3 = map 3, index 1
+ * -> 0x80200 + 8). GPIO numbers are the ADT's AP GPIO ones: reset 134, enable_cs 66, interrupt 142.
+ */
+&pmgr {
+	/* ADT TCLK [8 us, 100 us, 24 MHz]: the touch group at PMGR + 0x78000 reads like the T8020's */
+	j181_touch_clk: clock-controller@78000 {
+		compatible = "apple,t8020-touch-clock";
+		reg = <0x78000 4>;
+		#clock-cells = <0>;
+		clocks = <&clkref>;
+		clock-frequency = <24000000>;
+		clock-output-names = "j181-touch-ref";
+	};
+
+	ps_sio_busif: power-controller@80180 {
+		compatible = "apple,t8030-pmgr-pwrstate", "apple,t8103-pmgr-pwrstate";
+		reg = <0x80180 4>;
+		#power-domain-cells = <0>;
+		#reset-cells = <0>;
+		label = "sio_busif";
+	};
+
+	ps_sio: power-controller@80188 {
+		compatible = "apple,t8030-pmgr-pwrstate", "apple,t8103-pmgr-pwrstate";
+		reg = <0x80188 4>;
+		#power-domain-cells = <0>;
+		#reset-cells = <0>;
+		label = "sio";
+		power-domains = <&ps_sio_busif>;
+	};
+
+	ps_spi_p: power-controller@801c8 {
+		compatible = "apple,t8030-pmgr-pwrstate", "apple,t8103-pmgr-pwrstate";
+		reg = <0x801c8 4>;
+		#power-domain-cells = <0>;
+		#reset-cells = <0>;
+		label = "spi_p";
+		power-domains = <&ps_sio>;
+	};
+
+	ps_spi3: power-controller@80208 {
+		compatible = "apple,t8030-pmgr-pwrstate", "apple,t8103-pmgr-pwrstate";
+		reg = <0x80208 4>;
+		#power-domain-cells = <0>;
+		#reset-cells = <0>;
+		label = "spi3";
+		power-domains = <&ps_spi_p>;
+	};
+};
+
+/ {
+	soc {
+		spi3: spi@23510c000 {
+			compatible = "apple,t8030-spi", "apple,s5l-spi";
+			reg = <0x2 0x3510c000 0x0 0x4000>;
+			interrupt-parent = <&aic>;
+			interrupts = <AIC_IRQ 447 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&ps_spi3>;
+			cs-gpios = <&pinctrl_ap 66 GPIO_ACTIVE_LOW>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/* K1F19,12 (ADT + firmware plist): SPI mode 3, CS postamble 10000 ns; power = SMC rLDd then rBK3 */
+			touchscreen: touchscreen@0 {
+				compatible = "apple,j171a-z2-touchscreen";
+				reg = <0>;
+				spi-max-frequency = <1000000>;
+				spi-cs-hold-delay-ns = <10000>;
+				reset-gpios = <&pinctrl_ap 134 GPIO_ACTIVE_LOW>;
+				interrupts-extended = <&pinctrl_ap 142 IRQ_TYPE_EDGE_FALLING>;
+				interrupt-gpios = <&pinctrl_ap 142 GPIO_ACTIVE_HIGH>;
+				display-sync-gpios = <&pinctrl_ap 209 GPIO_ACTIVE_HIGH>;
+				display-sync1-gpios = <&pinctrl_ap 210 GPIO_ACTIVE_HIGH>;
+				clocks = <&j181_touch_clk>;
+				pinctrl-names = "display-sync-active";
+				pinctrl-0 = <&j181_touch_sync_pins>;
+				firmware-name = "apple/j181-mtfw.bin";
+				apple,hbpp-version = <0x104>;
+				apple,z2-bpw16-min-len = <17>;
+				apple,smc-function = <&smc 0x724c4464 0>;
+				apple,smc-function2 = <&smc 0x72424b33 0x5020000>;
+				touchscreen-size-x = <16200>;
+				touchscreen-size-y = <21600>;
+			};
+
+		};
+	};
+};
+
+&pinctrl_ap {
+	j181_touch_sync_pins: j181-touch-sync-pins {
+		/* ADT display_sync / display_sync1: GPIO function type 3, peripheral 2 (209, 210) */
+		pinmux = <APPLE_PINMUX(209, 2)>, <APPLE_PINMUX(210, 2)>;
+	};
+};
+
+/*
+ * Wi-Fi: one BCM4355 module ("longana", the ADT's wlan module-instance) on apcie port 0 (ADT pci-bridge0:
+ * PERST GPIO 0x7c = 124, CLKREQ 0x79, DEVICE_WAKE 0x84; the port's DART is dart-apcie0 at 0x601008000,
+ * irq 533). Like the iPhone 11's (Cascadia n104 patch 0004), but port 0 instead of port 2. The module's
+ * power is the ADT's function-reg_on: SMC key gP05, written ARG | 1 by pcie-apple. PCIe-block power as in
+ * n104: APCIE_GP's parents are APCIE and PCIE_REF, APCIE's is IMX.
+ */
+/ {
+	aliases {
+		wifi0 = &wifi0;
+		bluetooth0 = &bluetooth0;
+	};
+};
+
+&pmgr {
+	ps_pcie_ref: power-controller@80178 {
+		compatible = "apple,t8030-pmgr-pwrstate", "apple,t8103-pmgr-pwrstate";
+		reg = <0x80178 4>;
+		#power-domain-cells = <0>;
+		#reset-cells = <0>;
+		label = "pcie_ref";
+	};
+
+	ps_imx: power-controller@802d0 {
+		compatible = "apple,t8030-pmgr-pwrstate", "apple,t8103-pmgr-pwrstate";
+		reg = <0x802d0 4>;
+		#power-domain-cells = <0>;
+		#reset-cells = <0>;
+		label = "imx";
+		apple,always-on;	/* the NVMe sits behind it too */
+	};
+};
+
+&ps_apcie {
+	power-domains = <&ps_imx>;
+};
+
+&ps_apcie_gp {
+	power-domains = <&ps_apcie>, <&ps_pcie_ref>;
+};
+
+/ {
+	soc {
+		pcie_dart0: iommu@601008000 {
+			compatible = "apple,t8103-dart";
+			reg = <0x6 0x01008000 0x0 0x4000>;
+			interrupts = <AIC_IRQ 533 IRQ_TYPE_LEVEL_HIGH>;
+			#iommu-cells = <1>;
+			power-domains = <&ps_apcie_gp>;
+		};
+	};
+};
+
+&pcie0 {
+	status = "okay";
+
+	/* t8030.dtsi lists phy2 (port 2); this module is on port 0, PHY at rc + 0x88000 */
+	reg = <0x6 0x10000000 0x0 0x1000000>,
+	      <0x6 0x00000000 0x0 0x4000>,
+	      <0x6 0x01000000 0x0 0x8000>,
+	      <0x6 0x02000000 0x0 0x8000>,
+	      <0x6 0x03000000 0x0 0x8000>,
+	      <0x6 0x04000000 0x0 0x8000>,
+	      <0x6 0x00088000 0x0 0x4000>;
+	reg-names = "config", "rc", "port0", "port1", "port2", "port3", "phy0";
+	iommu-map = <0x100 &pcie_dart0 0 2>;
+
+	/delete-node/ pci@2,0;
+
+	port00: pci@0,0 {
+		device_type = "pci";
+		reg = <0x0 0x0 0x0 0x0 0x0>;
+		reset-gpios = <&pinctrl_ap 124 GPIO_ACTIVE_LOW>;
+		max-link-speed = <1>;
+		bus-range = <1 1>;
+		apple,power-function = <&smc 0x67503035 0x0>;
+
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+
+		interrupt-controller;
+		#interrupt-cells = <1>;
+
+		interrupt-map-mask = <0 0 0 7>;
+		interrupt-map = <0 0 0 1 &port00 0 0 0 0>,
+				<0 0 0 2 &port00 0 0 0 1>,
+				<0 0 0 3 &port00 0 0 0 2>,
+				<0 0 0 4 &port00 0 0 0 3>;
+
+		wifi0: wifi@0,0 {
+			compatible = "pci14e4,43dc";
+			reg = <0x10000 0x0 0x0 0x0 0x0>;
+			/* to be filled by the packer from the iPad's own data */
+			local-mac-address = [00 00 00 00 00 00];
+			apple,antenna-sku = "XX";
+			brcm,board-type = "apple,longana";
+		};
+	};
+};
+
+/*
+ * Bluetooth: the BCM4355's Bluetooth side is on UART3 (ADT arm-io/uart3/bluetooth), not on PCIe like the
+ * iPhone 11's. UART3: reg 0x23520c000, IRQ 438, pins AP GPIO 5 (TX) / 6 (RX) / 7 (RTS) / 8 (CTS) -- the ADT
+ * lists function-tx GPIO(5) and function-rts GPIO(7), peripheral function 2. Power (PMGR, parents as the SPI
+ * chain): UART3 0x80230 <- UART_N 0x80210 <- UART_P 0x801d0 <- SIO. The module's power is the ADT's
+ * function-power_enable: SMC key gP08, written ARG | 1 (done from user space for now: bt-power).
+ */
+&pmgr {
+	ps_uart_p: power-controller@801d0 {
+		compatible = "apple,t8030-pmgr-pwrstate", "apple,t8103-pmgr-pwrstate";
+		reg = <0x801d0 4>;
+		#power-domain-cells = <0>;
+		#reset-cells = <0>;
+		label = "uart_p";
+		power-domains = <&ps_sio>;
+	};
+
+	ps_uart_n: power-controller@80210 {
+		compatible = "apple,t8030-pmgr-pwrstate", "apple,t8103-pmgr-pwrstate";
+		reg = <0x80210 4>;
+		#power-domain-cells = <0>;
+		#reset-cells = <0>;
+		label = "uart_n";
+		power-domains = <&ps_uart_p>;
+	};
+
+	ps_uart3: power-controller@80230 {
+		compatible = "apple,t8030-pmgr-pwrstate", "apple,t8103-pmgr-pwrstate";
+		reg = <0x80230 4>;
+		#power-domain-cells = <0>;
+		#reset-cells = <0>;
+		label = "uart3";
+		power-domains = <&ps_uart_n>;
+	};
+};
+
+&pinctrl_ap {
+	uart3_pins: uart3-pins {
+		/* ADT GPIO(5, 0x102) / GPIO(7, 0x2): peripheral function 1 (iBoot leaves UART0's pins at periph=1 for the same flags) */
+		pinmux = <APPLE_PINMUX(5, 1)>, <APPLE_PINMUX(6, 1)>,
+			 <APPLE_PINMUX(7, 1)>, <APPLE_PINMUX(8, 1)>;
+	};
+};
+
+/ {
+	soc {
+		uart3: serial@23520c000 {
+			compatible = "apple,s5l-uart";
+			reg = <0x2 0x3520c000 0x0 0x4000>;
+			reg-io-width = <4>;
+			interrupts = <AIC_IRQ 438 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clkref>, <&clkref>;
+			clock-names = "uart", "clk_uart_baud0";
+			power-domains = <&ps_uart3>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&uart3_pins>;
+			uart-has-rtscts;
+			status = "okay";
+
+			/*
+			 * BCM4355C1 Bluetooth, N88 over H4 (the iPad 8 has the same node on UART1). As Cascadia's A12 tree:
+			 * the chip comes up at 115200 and is moved to 3 Mbaud (needs the Apple UART oversampling patch);
+			 * power is the ADT's SMC function gP08 (patch: apple,power-function); firmware is the LonganA
+			 * patchram brcm/BCM.apple,j181.hcd (from BlueTool, tools: hcdpack); the BD address is filled by
+			 * the packer from the iPad's own data.
+			 */
+			bluetooth0: bluetooth {
+				compatible = "brcm,bcm4329-bt";
+				/* LonganA MUR build 1338 advertises but rejects opcode 0x204b, as MagnoliaA 1334 does on the iPad 8 */
+				brcm,broken-read-transmit-power;
+				brcm,use-bdaddr-property;
+				current-speed = <115200>;
+				max-speed = <3000000>;
+				apple,power-function = <&smc 0x67503038 0>;
+				device-wakeup-gpios = <&pinctrl_ap 110 GPIO_ACTIVE_HIGH>;
+				local-bd-address = [00 00 00 00 00 00];
+			};
+		};
+	};
+};

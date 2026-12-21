@@ -1,4 +1,6 @@
-# Cascadia on Apple A13 — iPhone 11
+# Cascadia on Apple A13 — iPhone 11 (and iPad 9)
+
+The iPad 9 Wi-Fi (J181AP) shares this tree: `./cascadia a13 --device ipad9 ...`, see [docs/ipad9/README.md](docs/ipad9/README.md). The rest of this page is the iPhone 11.
 
 Linux on the iPhone 11 (iPhone12,1 / N104AP, T8030): an Alpine system on the
 phone's own internal storage (or in RAM, or over NFS), Wi-Fi and Bluetooth,
@@ -165,7 +167,7 @@ tools/       make-inputs.sh, ipsw-partial.py, mtfw.py (touch firmware plist ->
              works; peek/: peek (physical read/write), dvfs-time, spin, and the
              touch bring-up tools spix, hbpp-load, spihid (on the phone)
 docs/        ROADMAP.md, research/ (one file per investigation, the first dmesg),
-             ipad9/ (iPad 9, same T8030: recon notes)
+             ipad9/ (iPad 9, same T8030: README, recon notes); its files are the *j181* ones in dts/, kernel/, boot/, tools/
 ```
 
 Build output goes to `devices/a13/build/` (not tracked).

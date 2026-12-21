@@ -1,0 +1,12 @@
+--- a/makez2fw.c
++++ b/makez2fw.c
+@@ -127,7 +127,8 @@
+      * policy; no parser behavior is inherited from the process environment.
+      */
+     load_options.dynamic_calibration = dynamic_calibration;
+     load_options.otp_preflight = true;
+-    load_options.j171_packetization = !strcmp(personality, "K1F19,9");
++    load_options.j171_packetization = !strcmp(personality, "K1F19,9") ||
++                                      !strcmp(personality, "K1F19,12");
+ 
+     items = mtfw_load_firmware(personality, mtfw, syscfg, &load_options);
