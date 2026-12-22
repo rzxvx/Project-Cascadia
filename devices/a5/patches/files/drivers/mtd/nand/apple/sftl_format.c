@@ -32,13 +32,15 @@ void sftl_btoc_append(struct sftl_btoc_entry *ent, u32 *n, u64 first_weave,
 }
 
 /*
- * img must hold 2 pages.  force_nb, when non-zero, overrides the choice of 4
- * or 8.  Returns the bytes used (nb LBAs).
+ * img must hold SFTL_BTOC_MAX_LBAS.  force_nb, when non-zero, overrides the
+ * number of pages needed for the entries.  Returns the bytes used (nb LBAs).
  */
 u32 sftl_btoc_build(const struct sftl_btoc_entry *ent, u32 n, u8 *img, u32 *nb_out,
 		    u32 force_nb)
 {
-	u32 nb = force_nb ? force_nb : (n + 1 <= SFTL_PAGE_SIZE / 16 ? 4 : 8);
+	u32 nb = force_nb ? force_nb :
+		((n + 1 + SFTL_PAGE_SIZE / 16 - 1) / (SFTL_PAGE_SIZE / 16)) *
+		SFTL_LBAS_PER_PAGE;
 	u32 i;
 
 	memset(img, 0, nb * SFTL_LBA_SIZE);

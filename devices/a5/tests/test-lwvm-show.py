@@ -54,7 +54,7 @@ class LwvmShowTest(unittest.TestCase):
                     self.assertIn(f"chunk size {chunk_size} bytes, backup LBA {backup_lba}", result.stdout)
                     self.assertRegex(result.stdout, r"System\s+\d+ \.\.\s+\d+\s+2 chunks")
 
-    def test_validation_and_planning_keep_the_16gb_limit(self):
+    def test_validation_and_planning_default_to_16gb(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "header.bin"
             plan = Path(tmp) / "plan.bin"
@@ -67,6 +67,34 @@ class LwvmShowTest(unittest.TestCase):
                         self.assertEqual(result.returncode, 1)
                         self.assertIn("expected 16000000000", result.stderr)
                         self.assertFalse(plan.exists())
+
+    def test_backup_lba_requires_a_supported_size_and_valid_crc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "header.bin"
+            for gb, lba in [(16, 4095), (32, 8191), (64, 16383)]:
+                with self.subTest(gb=gb):
+                    raw = header(gb * 10**9, gb << 20)
+                    path.write_bytes(raw)
+                    result = self.run_lwvm("backup-lba", path)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), str(lba))
+                    raw[-1] ^= 1
+                    path.write_bytes(raw)
+                    result = self.run_lwvm("backup-lba", path)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("CRC mismatch", result.stderr)
+
+    def test_other_media_remain_inspection_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "header.bin"
+            path.write_bytes(header(24 * 10**9, 32 << 20))
+            result = self.run_lwvm("show", path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("media size 24000000000", result.stdout)
+            for args in (("backup-lba", path), ("validate", path, "--ios-build", "13G36")):
+                result = self.run_lwvm(*args)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("unsupported media size", result.stderr)
 
 
 if __name__ == "__main__":

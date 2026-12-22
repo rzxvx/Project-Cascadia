@@ -78,7 +78,7 @@ static void check(enum operation op)
 int main(void)
 {
 	for (int i = 0; i < 2; i++) {
-		if (i ? sftl_geo_select(2088, 128, 64) : sftl_geo_select(1064, 256, 128))
+		if (i ? sftl_geo_select(2088, 128, 64, 2) : sftl_geo_select(1064, 256, 128, 2))
 			return 1;
 		check(DATA);
 		check(PADDING);

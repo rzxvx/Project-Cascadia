@@ -6,9 +6,9 @@
 
 #define ROWS (SFTL_MLC_PAGES * SFTL_BANKS)
 #define HIDDEN (SFTL_TOTAL_LBAS - 16)
-enum { BASE = 2100000, COUNT = 128 };
+enum { FIXTURE_BANKS = 4, BASE = 2100000, COUNT = 128 };
 struct payload { u8 data[SFTL_PAGE_SIZE], meta[SFTL_META_PAGE]; };
-struct image { const struct payload *p[SFTL_MAX_SB][SFTL_MAX_PAGES * SFTL_BANKS]; };
+struct image { const struct payload *p[SFTL_MAX_SB][SFTL_MAX_PAGES * FIXTURE_BANKS]; };
 
 /* One synthetic medium per run. The dense test generates untouched pages
  * lazily and delegates SLC and programmed page reads to the same model. */

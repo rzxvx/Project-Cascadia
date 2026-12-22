@@ -1,5 +1,5 @@
 # Offline tests for the Swiss FTL core, against a raw dump of the NAND.
-# Usage: make && ./nandtest <dump-dir> [--write | --rung3 | --rung4 | --rung5 | --rung6 | --rung7 | --lwvm FROM TO | --recover]
+# Usage: make && ./nandtest <dump-dir> [--write | --rung3 | --rung4 | --rung5 | --rung6 | --rung7 | --lwvm FROM TO | --recover | --probe32 | --verify-32g LBA0 BACKUP [SAMPLES]]
 APPLE := ../../patches/files/drivers/mtd/nand/apple
 CC ?= cc
 CFLAGS := -O2 -g -Wall -Wextra -Wno-unused-parameter -I$(APPLE) -I../nand-rung3 -I../nand-rung4 -I../nand-rung5 -I../nand-rung6 -I../nand-rung7 -I../nand-volume -I../nand-recover -std=gnu11

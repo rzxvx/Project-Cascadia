@@ -8,7 +8,17 @@ export MOCK="$t/mock"
 state="$t/a5/build/nand-volume"
 mkdir -p "$t/a5/tools/nand-volume" "$state/mods" "$MOCK/bin"
 cp "$src/nand-volume.sh" "$t/a5/tools/nand-volume/"
-touch "$state/from.bin" "$state/plan.bin" "$state/mods/ppn_lwvmw.ko"
+# The installer reads the LwVM media size before loading the mock writer.
+python3 - "$state/from.bin" <<'PY'
+import struct
+import sys
+from pathlib import Path
+
+header = bytearray(4096)
+struct.pack_into('<Q', header, 0x20, 16_000_000_000)
+Path(sys.argv[1]).write_bytes(header)
+PY
+touch "$state/plan.bin" "$state/mods/ppn_lwvmw.ko"
 export PATH="$MOCK/bin:$PATH" PYTHON_UNICORN=true YES=1
 
 cat > "$MOCK/bin/ssh" <<'SH'

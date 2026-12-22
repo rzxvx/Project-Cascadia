@@ -156,7 +156,7 @@ int recover_run(const struct recover_args *a)
 		}
 		/* What its first pages read as, bank by bank. */
 		for (pg = 0; pg < 6; pg++) {
-			u8 st[SFTL_BANKS] = { 0 }, ty[SFTL_BANKS] = { 0 };
+			u8 st[SFTL_MAX_BANKS] = { 0 }, ty[SFTL_MAX_BANKS] = { 0 };
 
 			for (b = 0; b < fs->shape[s].width && b < SFTL_BANKS; b++) {
 				if (fs->ops->read_page(fs->hw, fs->shape[s].bank[b], s, pg, false,

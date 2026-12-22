@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Ladder rung 2 of the P105 NAND specification (section 8.2): program, erase
- * and read cycles on the six reserved blocks the VFL marks as available, and
- * nowhere else.  It drives apple_ppn directly; the FTL is not involved.
+ * and read cycles on reserved blocks identified by the exact package profile.
+ * It drives apple_ppn directly; the FTL is not involved.
  *
  * Actions (module parameter "action"), all reported in the kernel log:
- *   survey  read only: status summary of the six blocks and a checksum of each
+ *   survey  read only: status summary of the selected blocks and a checksum of each
  *           of them and of their neighbours on the same bank;
  *   page    one block: erase, program page 0, read it back, erase again;
  *   cycle   one block: erase, program every page, read all back, erase, and
  *           check that every page reads erased.
  * The module stays loaded whatever the outcome; read the "result" parameter,
  * then rmmod it.  "page" and "cycle" take bank=, block= and slc=, need apple_ppn loaded with
- * allow_write=1, and refuse a block that is not one of the six or that does
+ * allow_write=1, and refuse a block that is not in the selected set or that does
  * not read fully erased first.
  *
  * Credit: the hardware findings this test builds on are crystal-lized's.
@@ -50,9 +50,18 @@ static int result = 1;
 module_param(result, int, 0444);
 MODULE_PARM_DESC(result, "Outcome of the action: 0 = passed, negative errno = failed");
 
-static const struct { u8 bank; u16 block; } reserved[] = {
+struct reserved_block { u8 bank; u16 block; };
+
+static const struct reserved_block reserved_reference[] = {
 	{ 0, 1054 }, { 1, 1054 }, { 1, 1055 }, { 1, 1056 }, { 3, 1055 }, { 3, 1056 },
 };
+/* Captured VFL usage is 0xbff0 and both MLC and SLC views are fully erased.
+ * This list is admitted only after the exact 32 GB package check in init. */
+static const struct reserved_block reserved_sandisk_32g[] = {
+	{ 1, 1052 }, { 7, 1052 },
+};
+static const struct reserved_block *reserved;
+static unsigned int nreserved;
 
 static struct apple_ppn *ppn;
 static u8 *rdata, *rmeta, *wdata, *wmeta;
@@ -61,7 +70,7 @@ static bool is_reserved(unsigned int bk, unsigned int bl)
 {
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(reserved); i++)
+	for (i = 0; i < nreserved; i++)
 		if (reserved[i].bank == bk && reserved[i].block == bl)
 			return true;
 	return false;
@@ -118,8 +127,10 @@ static int block_summary(unsigned int bk, unsigned int bl, bool s, u32 *crc, boo
 		c = crc32_le(c, rmeta, PAGE_META);
 		if (st != ST_ERASED)
 			*erased = false;
-		if (!all_ff(rdata, PAGE_DATA) || !all_ff(rmeta, PAGE_META))
+		if (!all_ff(rdata, PAGE_DATA) || !all_ff(rmeta, PAGE_META)) {
 			not_ff++;
+			*erased = false;
+		}
 	}
 	*crc = ~c;
 	pr_info("rung2: bank %u block %u %s: crc %08x, %u pages not all-FF, statuses:",
@@ -138,7 +149,7 @@ static int do_survey(void)
 	u32 crc;
 	int ret;
 
-	for (i = 0; i < ARRAY_SIZE(reserved); i++) {
+	for (i = 0; i < nreserved; i++) {
 		unsigned int bk = reserved[i].bank, bl = reserved[i].block;
 
 		ret = block_summary(bk, bl, false, &crc, &erased);
@@ -221,7 +232,9 @@ static int do_page(void)
 	u8 st;
 	int ret;
 
-	ret = check_erased(bank, block, slc);
+	ret = check_erased(bank, block, false);
+	if (!ret)
+		ret = check_erased(bank, block, true);
 	if (!ret)
 		ret = erase(bank, block);
 	if (!ret) {
@@ -238,7 +251,9 @@ static int do_page(void)
 	if (!ret)
 		ret = erase(bank, block);
 	if (!ret)
-		ret = check_erased(bank, block, slc);
+		ret = check_erased(bank, block, false);
+	if (!ret)
+		ret = check_erased(bank, block, true);
 	return ret;
 }
 
@@ -248,7 +263,9 @@ static int do_cycle(void)
 	ktime_t t0;
 	int ret;
 
-	ret = check_erased(bank, block, slc);
+	ret = check_erased(bank, block, false);
+	if (!ret)
+		ret = check_erased(bank, block, true);
 	if (!ret)
 		ret = erase(bank, block);
 	if (ret)
@@ -279,12 +296,28 @@ static int do_cycle(void)
 
 static int __init rung2_init(void)
 {
+	struct apple_ppn_geo geo;
 	int ret;
 
 	ppn = apple_ppn_get();
 	if (!ppn) {
 		pr_err("rung2: no PPN controller bound\n");
 		return -ENODEV;
+	}
+	apple_ppn_geometry(ppn, &geo);
+	if (geo.reference) {
+		reserved = reserved_reference;
+		nreserved = ARRAY_SIZE(reserved_reference);
+	} else if (!memcmp(geo.firmware, "040471P_SNDSK_19", 16) &&
+		   geo.version == 0x010505 && geo.caus == 4 && geo.blocks == 1056 &&
+		   geo.mlc_pages == 256 && geo.slc_pages == 128 && geo.units == 4 &&
+		   geo.page_bits == 8 && geo.block_bits == 11 && geo.cau_bits == 4) {
+		reserved = reserved_sandisk_32g;
+		nreserved = ARRAY_SIZE(reserved_sandisk_32g);
+	} else {
+		pr_err("rung2: no reserved-block plan for package %s\n", geo.firmware);
+		ret = -ENODEV;
+		goto out;
 	}
 	rdata = vmalloc(PAGE_DATA);
 	wdata = vmalloc(PAGE_DATA);

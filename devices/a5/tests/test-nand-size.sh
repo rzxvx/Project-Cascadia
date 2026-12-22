@@ -8,21 +8,41 @@ ROOT="$tmp/a5"
 INSTALL_CONF="$ROOT/build/install.conf"
 IMAGE=unused
 mkdir -p "$ROOT/tools/nand-volume" "$ROOT/build/nand-volume" "$tmp/bin"
-cp "$src/nand-volume.sh" "$ROOT/tools/nand-volume/"
+cp "$src/nand-volume.sh" "$src/lwvm.py" "$ROOT/tools/nand-volume/"
 printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/ssh"
 chmod +x "$tmp/bin/ssh"
 export PATH="$tmp/bin:$PATH"
 touch "$ROOT/build/nand-volume/cascadia-hfs"
 chmod +x "$ROOT/build/nand-volume/cascadia-hfs"
+# Use the real backup-lba calculation against matching synthetic header copies.
+export MOCK_HEADER="$tmp/header.bin" MOCK_BUILD=12H321 MOCK_BACKUP=4095
+make_header() {
+    python3 - "$MOCK_HEADER" "$1" <<'PY'
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+header = bytearray(4096)
+header[:16] = bytes.fromhex('6a9088cf8afd630ae351e24887e0b98b')
+struct.pack_into('<Q', header, 0x20, int(sys.argv[2]))
+struct.pack_into('<I', header, 0x2c, zlib.crc32(header))
+Path(sys.argv[1]).write_bytes(header)
+PY
+}
+make_header 16000000000
 cat > "$ROOT/tools/ios-ssh.sh" <<'SH'
 ios_setup() { :; }
 ios_check_model() { :; }
 ios() {
     case "$1" in
-        'sysctl -n kern.osversion') echo 12H321 ;;
+        'sysctl -n kern.osversion') echo "$MOCK_BUILD" ;;
+        'dd if=/dev/rdisk0 bs=4096 count=1 2>/dev/null'|\
+        "dd if=/dev/rdisk0 bs=4096 skip=$MOCK_BACKUP count=1 2>/dev/null") cat "$MOCK_HEADER" ;;
         'cat > /tmp/cascadia-hfs '*) : ;;
         '/tmp/cascadia-hfs info')
-            printf 'signature=HX\nblocksize=4096\nattributes=0x2000\ntotal=%s\nfree=%s\n' "$TOTAL" "$FREE" ;;
+            printf 'signature=HX\nblocksize=4096\nattributes=0x2000\ntotal=%s\nfree=%s\n' "$TOTAL" "$FREE"
+            printf 'alt_signature=HX\nalt_total=%s\n' "$TOTAL" ;;
         *) exit 1 ;;
     esac
 }
@@ -71,4 +91,12 @@ for flow in create done-create; do
     # Data may already be smaller. Resumption must keep the original size.
     [ "$(TOTAL=$((2*g+g/2)) FREE=$g NAND_SIZE=4 install_nand_size </dev/null)" = 10 ]
 done
+
+# The same Data minimum applies to iOS 9 on 32 GB, with a different backup LBA.
+MOCK_BUILD=13G36
+if NV space >/dev/null 2>&1; then fail "accepted 13G36 on 16 GB"; fi
+make_header 32000000000
+MOCK_BACKUP=8191
+space $((27*g+g/2)) $((27*g)) 25
+space $((27*g)) $((5*g-1)) 3
 echo "NAND size checks passed"

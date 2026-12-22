@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds build/app/cascadia.deb: the app and its root helper for the iPad's own
-# jailbroken iOS 8.4.1.  macOS with Xcode, ldid and dpkg-deb.  The SDK has no
+# jailbroken iOS 8.4.1 or 9.3.5 (IOS_BUILD=13G36). macOS with Xcode,
+# ldid and dpkg-deb.  The SDK has no
 # armv7 slices, so the link goes against stubs/*.tbd (add a symbol there when
 # the linker asks); -marm for the Thumb entryoff bug; ldid fake-signs, with no
 # entitlements (they panic this jailbreak).
@@ -15,6 +16,8 @@ set -e
 cd "$(dirname "$0")"
 B=../build/app
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+IOS_BUILD=${IOS_BUILD:-12H321}
+case "$IOS_BUILD" in 12H321|13G36) ;; *) echo "unsupported IOS_BUILD=$IOS_BUILD" >&2; exit 1 ;; esac
 CFLAGS="-arch armv7 -miphoneos-version-min=8.0 -isysroot $SDK -marm -Os -Wall -fno-stack-protector"
 LD="clang -arch armv7 -miphoneos-version-min=8.0 -nostdlib"
 
@@ -43,7 +46,7 @@ rm -rf "$B"
 mkdir -p "$B/pkg/DEBIAN" "$B/pkg/usr/libexec" "$B/pkg/Applications/Cascadia.app/www"
 A="$B/pkg/Applications/Cascadia.app"
 
-clang $CFLAGS -c helper.c -o "$B/helper.o"
+clang $CFLAGS "-DCASCADIA_BUILD=\"$IOS_BUILD\"" -c helper.c -o "$B/helper.o"
 clang $CFLAGS -c pcless.c -o "$B/pcless.o"
 $LD "$B/helper.o" "$B/pcless.o" stubs/libSystem.tbd -o "$B/pkg/usr/libexec/cascadia-helper"
 ldid -S "$B/pkg/usr/libexec/cascadia-helper"
@@ -60,6 +63,24 @@ ldid -S "$A/Cascadia"
 
 cp Info.plist "$A/Info.plist"
 cp www/index.html "$A/www/index.html"
+if [ "$IOS_BUILD" = 13G36 ]; then
+    python3 - "$A/www/index.html" "$A/Info.plist" <<'PY'
+import plistlib, sys
+from pathlib import Path
+html = Path(sys.argv[1])
+s = html.read_text()
+old = "var TARGET_BUILD = '12H321', TARGET_VERSION = '8.4.1';"
+assert s.count(old) == 1
+html.write_text(s.replace(old, "var TARGET_BUILD = '13G36', TARGET_VERSION = '9.3.5';"))
+info = Path(sys.argv[2])
+with info.open('rb') as f:
+    p = plistlib.load(f)
+p['CFBundleURLTypes'] = [{'CFBundleURLName': 'org.cascadia.boot',
+                          'CFBundleURLSchemes': ['cascadia-boot']}]
+with info.open('wb') as f:
+    plistlib.dump(p, f)
+PY
+fi
 cp "$BSSL/LICENSE.txt" "$A/LICENSE-BearSSL.txt"
 # Tux holding a tablet that runs Cascadia (nothing of Apple on it), cut square
 # around the head and the tablet.
@@ -69,6 +90,12 @@ sips -z 152 152 "$B/icon-square.png" --out "$A/icon@2x.png" >/dev/null
 
 cp DEBIAN-control "$B/pkg/DEBIAN/control"
 cp DEBIAN-postinst "$B/pkg/DEBIAN/postinst"
+if [ "$IOS_BUILD" = 13G36 ]; then
+    sed -i.bak 's/^Version: 0\.7$/Version: 0.7+ios9/' "$B/pkg/DEBIAN/control"
+    rm -f "$B/pkg/DEBIAN/control.bak"
+    sed -i.bak 's|su -c uicache mobile|uicache -p /Applications/Cascadia.app|' "$B/pkg/DEBIAN/postinst"
+    rm -f "$B/pkg/DEBIAN/postinst.bak"
+fi
 chmod 755 "$B/pkg/DEBIAN/postinst"
 # iOS 8's dpkg reads gzip, not the zstd or xz of a current dpkg-deb.
 dpkg-deb --root-owner-group -Zgzip -b "$B/pkg" "$B/cascadia.deb" >/dev/null

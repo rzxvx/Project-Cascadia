@@ -8,6 +8,10 @@
 struct rung4_args {
 	const struct sftl_ops *ops;
 	void *hw;
+	bool require_target;
+	u32 target_sb;
+	bool plan_only;
+	bool leave_context;
 };
 
 int rung4_run(const struct rung4_args *a);

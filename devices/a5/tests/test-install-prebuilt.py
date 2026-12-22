@@ -47,6 +47,11 @@ esac
         tools.mkdir(parents=True)
         (tools / "install-steps.sh").write_text("""
 install_ask_disk() { echo nand; }
+NV() {
+    [ "$*" = probe ] || return 1
+    echo ios_build=12H321
+    echo media_size=16000000000
+}
 nv_filled() { return 1; }
 ask() { return 0; }
 lx_up() { echo device >> steps; exit 0; }

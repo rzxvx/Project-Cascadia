@@ -47,7 +47,10 @@
 #define MOBILE		501
 #define VOLUME		"/dev/rdisk0s1s3"
 #define MODEL		"iPad2,5"
-#define BUILD		"12H321"
+#ifndef CASCADIA_BUILD
+#define CASCADIA_BUILD	"12H321"
+#endif
+#define BUILD		CASCADIA_BUILD
 #define MAX_FILES	8
 #define MIN_VOLUME_MIB	1024
 
@@ -603,7 +606,8 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (!strcmp(argv[1], "update") || !strcmp(argv[1], "rollback")) {
-		if (!root || strcmp(model, MODEL) || strcmp(build, BUILD)) {
+		/* Releases currently carry the 12H321 kernel image only. */
+		if (!root || strcmp(model, MODEL) || strcmp(build, "12H321")) {
 			say("no", "not root, or not iPad2,5 on 12H321");
 			return 1;
 		}

@@ -16,11 +16,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-_Static_assert(SFTL_BANKS == 4 && SFTL_LBA_SIZE == 4096 &&
+_Static_assert(SFTL_LBA_SIZE == 4096 &&
                SFTL_LBAS_PER_PAGE == 4 && SFTL_BATCH_PAGES == 32, "unexpected layout");
 
 #define SIG (sftl_geo.vfl_a - 1)
-enum { MAXOPS = SFTL_MAX_PAGES * SFTL_BANKS + SFTL_CTX_MAX_PAGES + 16 };
+enum { MAXOPS = SFTL_MAX_PAGES * FIXTURE_BANKS + SFTL_CTX_MAX_PAGES + 16 };
 /* Markers stand in for two header copies, two unrelated volume sectors,
  * and both adjacent sectors. No filesystems, private identifiers or dumps. */
 static const u32 guards[] = {0, 4095, 16384, 655360, BASE - 1, BASE + COUNT};
@@ -722,7 +722,8 @@ int main(int argc, char **argv)
     for (unsigned i = 1; i < 6; i++)
         for (unsigned j = 0; j < COUNT; j++) pattern(samples[i][j], BASE+j, i);
     for (unsigned layout = 0; layout < 2; layout++) {
-        REQUIRE(!(layout ? sftl_geo_select(2088, 128, 64) : sftl_geo_select(1064, 256, 128)));
+        REQUIRE(!(layout ? sftl_geo_select(2088, 128, 64, 2) : sftl_geo_select(1064, 256, 128, 2)));
+        REQUIRE(SFTL_BANKS == FIXTURE_BANKS);
         /* Exercise the VFL override on the first profile. */
         media_sb = layout ? SFTL_NUM_SB : 1056;
         profile = SFTL_CTX_TREE_VBA + SFTL_TREE_PAD;

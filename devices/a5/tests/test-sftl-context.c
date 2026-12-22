@@ -132,7 +132,7 @@ static void check(struct layout l, enum fault fault, u32 row, bool older, int ex
 	u8 data[SFTL_LBA_SIZE];
 	int ret;
 
-	assert(sftl_geo_select(l.blocks, l.pages, l.pages / 2) == 0);
+	assert(sftl_geo_select(l.blocks, l.pages, l.pages / 2, 2) == 0);
 	assert(sftl_init(&fs, &ops, &disk) == 0);
 	ret = sftl_mount(&fs);
 	assert(disk.hits == (fault == SCAN_ERROR ? 0 : 1));
