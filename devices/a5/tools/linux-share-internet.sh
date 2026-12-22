@@ -20,13 +20,13 @@
 set -euo pipefail
 
 LAN="${LAN:-10.55.0.0/24}"
-TAG=cascadia
-STATE="${XDG_RUNTIME_DIR:-/tmp}/cascadia-ip_forward"   # the value `on` found, for `off`
+TAG="${CASCADIA_NET_TAG:-cascadia}"
+STATE="${CASCADIA_NET_STATE:-${XDG_RUNTIME_DIR:-/tmp}/cascadia-ip_forward}"   # the value `on` found, for `off`
 
 [ "$(uname -s)" = "Linux" ] || { echo "this one runs on a Linux host; on macOS it is mac-share-internet.sh" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${CASCADIA_DEVICE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # Downstream: the gadget, found by the MAC pinned in the bootargs, as
 # host-link.sh does -- its name on Linux depends on the USB port it sits on.
 find_down() {

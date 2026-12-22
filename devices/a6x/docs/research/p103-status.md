@@ -2,6 +2,10 @@
 <!-- Copyright (C) 2026 Danro / danrogit -->
 # iPad 4 Wi-Fi + Cellular (iPad3,6 / P103AP, A6X): status
 
+This is the historical fork bring-up record. For the main-tree implementation
+and its current verification state, see [A6X README](../../README.md) and
+[roadmap](../../ROADMAP.md).
+
 In the source fork, `./cascadia p103 ...` selected this board: `dts/p103ap.dts`, `config/p103ap.config`,
 and the P102's A6X loader flags, early boot console and tools. A manual RAM boot was confirmed on one P103
 using P103 iBEC images from iOS 8.4.1 (12H321). The device was started from clean DFU with the host-side

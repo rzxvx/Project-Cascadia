@@ -16,7 +16,9 @@
 # /etc/exports is never touched.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${CASCADIA_DEVICE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+NFS_STAGE2="${CASCADIA_NFS_STAGE2:-p105-stage2}"
+COMMAND_DEVICE="${CASCADIA_COMMAND_DEVICE:-a5}"
 KEEP="${BOARD_KEEP:-$ROOT/build/keep}"     # survives a rootfs rebuild; the assembly
                                            # copies it back over the fresh tree (the
                                            # board's: the iPad 2's is build/k93/keep)
@@ -31,7 +33,7 @@ DST="${DST:-/srv/cascadia-root}"           # not under $HOME: a 0700 home, an
                                            # is no place for nfsd
 LAN="${LAN:-10.55.0.0/24}"
 IP_HOST="${IP_HOST:-10.55.0.1}"
-EXPORTS=/etc/exports.d/cascadia.exports
+EXPORTS="${CASCADIA_NFS_EXPORTS:-/etc/exports.d/cascadia.exports}"
 
 [ "$(uname -s)" = "Linux" ] || { echo "this one runs on a Linux host; on macOS it is mac-nfs-export.sh" >&2; exit 1; }
 fail() { echo "error: $*" >&2; exit 1; }
@@ -55,8 +57,8 @@ firewall_note() {
 
 case "${1:-}" in
 on)
-    [ -d "$SRC" ] || fail "no rootfs at $SRC -- run ./cascadia a5 rootfs first (or set SRC=)"
-    [ -x "$SRC/sbin/p105-stage2" ] || fail "$SRC has no /sbin/p105-stage2 -- stage 1 would refuse it"
+    [ -d "$SRC" ] || fail "no rootfs at $SRC -- run ./cascadia $COMMAND_DEVICE rootfs first (or set SRC=)"
+    [ -x "$SRC/sbin/$NFS_STAGE2" ] || fail "$SRC has no /sbin/$NFS_STAGE2 -- stage 1 would refuse it"
     [ -x "$SRC/sbin/mount.nfs" ] || echo "warning: no mount.nfs in the initramfs yet -- run: bash $ROOT/scripts/add-apk-packages.sh nfs-utils" >&2
     have exportfs || fail "no exportfs -- install nfs-utils (Arch: sudo pacman -S nfs-utils)"
     have rsync || fail "no rsync"
@@ -88,7 +90,7 @@ on)
         sudo mkdir -p "$DST/dev" "$DST/proc" "$DST/sys"
     else
         echo "==> copying $SRC -> $DST"
-        [ -f "$DESKTOP_TAR" ] || echo "    (no desktop yet: ./cascadia a5 desktop-root builds a root with the desktop (labwc), the GPU, SuperTux)"
+        [ "${DESKTOP:-1}" = 0 ] || [ -f "$DESKTOP_TAR" ] || echo "    (no desktop yet: ./cascadia a5 desktop-root builds a root with the desktop (labwc), the GPU, SuperTux)"
         sudo mkdir -p "$DST"
         # Device nodes and the kernel's filesystems are left out: stage 1 moves
         # devtmpfs, proc and sys onto the new root itself.
@@ -127,7 +129,7 @@ on)
     echo
     echo "==> /etc/nfsroot in the local layer = $IP_HOST:$DST"
     echo "    Rebuild and flash for it to take effect:"
-    echo "      ./cascadia a5 build && ./cascadia a5 flash"
+    echo "      ./cascadia $COMMAND_DEVICE rootfs && ./cascadia $COMMAND_DEVICE build && ./cascadia $COMMAND_DEVICE flash"
     ;;
 off)
     sudo rm -f "$EXPORTS"

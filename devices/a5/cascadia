@@ -1232,7 +1232,31 @@ if [ "$BOARD" = k93 ]; then
     esac
 fi
 
+cmd_usage() {
+    if [ "$BOARD" = k93 ]; then
+        cat <<'EOF'
+iPad 2 Wi-Fi (iPad2,1 / K93AP, A5) — experimental
+
+Usage: ./cascadia ipad2 <command> [arguments]
+
+  doctor    check host and build inputs
+  firmware  prepare the iPad 2 boot firmware
+  kernel    fetch the pinned Linux source
+  rootfs    assemble the Alpine RAM rootfs
+  build     build the iPad 2 kernel and boot bundle
+  flash --kdfu  boot from jailbroken iOS (see docs/k93-bringup.md)
+  link      configure the USB network link
+  net       manage internet sharing (on|off|status)
+  nfs       manage the NFS root (on|off|status)
+EOF
+    else
+        sed -n '2,40p' "$ROOT/cascadia" | sed 's/^# \{0,1\}//'
+    fi
+}
+
+
 case "${1:-}" in
+    ''|help|-h|--help) [ "$#" -le 1 ] || fail 'help takes no arguments'; cmd_usage ;;
     doctor) cmd_doctor ;;
     kernel) cmd_kernel ;;
     rootfs) cmd_rootfs ;;
@@ -1261,5 +1285,5 @@ case "${1:-}" in
     ssh)    shift; cmd_ssh "$@" ;;
     nand-volume) shift; ensure_image; IMAGE="$IMAGE" bash "$ROOT/tools/nand-volume/nand-volume.sh" "$@" ;;
     mesa|gpu) fail "./cascadia mini1 $1 is ./cascadia mini1 dev $1 now (desktop-root puts both into the root for you)" ;;
-    *)      sed -n '2,40p' "$ROOT/cascadia" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *)      cmd_usage; exit 2 ;;
 esac

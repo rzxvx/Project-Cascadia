@@ -43,7 +43,7 @@ device_info() {
         xr)       echo 'iPhone11,8 | A12 | Linux 7.3; touch, USB/SSH, Wi-Fi, NFS (contributor)' ;;
         xsmax)    echo 'iPhone11,6 | A12 | Linux 7.3; display, touch, Wi-Fi (contributor)' ;;
         ipad8)    echo 'iPad11,6 | A12 | Linux 7.3; display, touch, Wi-Fi (contributor)' ;;
-        ipad4)    echo 'iPad3,6 | A6X | Linux 6.12 RAM/USB-SSH; touch firmware missing' ;;
+        ipad4)    echo 'iPad3,6 | A6X | Linux 6.12 RAM/USB-SSH; touch events confirmed' ;;
         iphone11) echo 'iPhone12,1 | A13 | Linux 7.2; touch, Wi-Fi, BT, internal storage' ;;
         ipad7)    echo 'iPad7,11 | A10 | Linux 7.2 over USB; NVMe, touch, Wi-Fi, BT' ;;
     esac
@@ -77,7 +77,7 @@ Examples:
   ./cascadia mini1 install
   ./cascadia ipad2 firmware
   ./cascadia ipad8 doctor
-  ./cascadia ipad4 status
+  ./cascadia ipad4 firmware
 
 Run ./cascadia <device> help for that device's commands. Old SoC and board
 names such as a5, k93 and a12 remain accepted as aliases.
@@ -101,36 +101,25 @@ run_device() {
     local id=$1; shift
     case "$id" in
         mini1)
-            export CASCADIA_BOARD=p105
+            export CASCADIA_BOARD=p105 BOARD=p105
             exec bash "$REPO/devices/a5/cascadia" "$@" ;;
         ipad2)
-            export CASCADIA_BOARD=k93
+            export CASCADIA_BOARD=k93 BOARD=k93
             exec bash "$REPO/devices/a5/cascadia" "$@" ;;
         ipad7) exec bash "$REPO/devices/a10/cascadia" "$@" ;;
         xr|xsmax|ipad8)
             exec bash "$REPO/devices/a12/cascadia" --device "$id" "$@" ;;
         iphone11) exec bash "$REPO/devices/a13/cascadia" "$@" ;;
-        ipad4)
-            case "${1:-status}" in
-                status|help|-h|--help)
-                    cat <<'EOF'
-iPad 4 P103 (iPad3,6, A6X): experimental.
-Linux 6.12 has booted from RAM and is reachable over USB Ethernet/SSH.
-Touch did not start because P103.mtprops and mtcal.bin were missing.
-Other peripherals and the automated boot flow remain open.
-Notes: devices/a6x/docs/research/p103-status.md
-EOF
-                    ;;
-                *) fail "the P103 command backend is not integrated yet; use './cascadia ipad4 status' for current status" ;;
-            esac
-            ;;
+        ipad4) exec bash "$REPO/devices/a6x/cascadia" "$@" ;;
     esac
 }
 
 case "${1:-}" in
     ''|-h|--help|help)
+        [ "$#" -le 1 ] || fail 'usage: ./cascadia [device] [command]'
         usage; exit 0 ;;
     device)
+        [ "$#" -le 2 ] || fail "usage: ./cascadia device [device]"
         if [ -n "${2:-}" ]; then
             d=$(device_id "$2") || fail "unknown device '$2'"
         elif [ -t 0 ]; then

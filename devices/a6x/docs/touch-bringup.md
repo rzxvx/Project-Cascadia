@@ -55,23 +55,34 @@ Git.
 
 ## Extraction path
 
-The main A5 tree already has a read-only IPSW rootfs extractor at
-`../../a5/scripts/rootfs-extract.py`. It accepts an IPSW, rootfs DMG name, rootfs
-key, internal path and output path. Its firmware build currently hard-codes
-the iPad mini 1's `P105.mtprops`, so do not run the A5 `firmware` command for
-P103. Once the P103 IPSW and its BuildManifest rootfs entry are selected, the
-same extractor can be called for:
+The main A5 tree has a read-only IPSW rootfs extractor at
+`../../a5/scripts/rootfs-extract.py`. The P103 command wraps that shared
+extractor with the iPad3,6 / iOS 8.4.1 rootfs name and key, and also copies the
+P103 boot inputs unchanged. Run `./cascadia ipad4 firmware`; it searches
+`devices/a6x` for the expected IPSW, then offers to download it or open a
+folder picker. You can also pass a path explicitly:
 
-```text
-/usr/share/firmware/multitouch/P103.mtprops
+```sh
+./cascadia ipad4 firmware /path/to/iPad3,6_8.4.1_12H321_Restore.ipsw
 ```
 
-For `mtcal.bin`, the A5 tree has an armv7 helper that reads the running iOS
-IORegistry, but its wrapper also checks for an A5 model and writes under the
-A5 build directory. Treat the helper's extraction logic as a candidate only:
-first adapt and verify it on P103, then save the result under the A6X build
-directory. If the running iOS is available, also compare the captured value
-with the live DeviceTree's `multi-touch-calibration` property.
+The outputs are under ignored `devices/a6x/build/firmware/`. For this panel's
+calibration, boot its jailbroken iOS with OpenSSH and run:
+
+```sh
+./cascadia ipad4 mtcal
+# Or over Wi-Fi: IOS_HOST=<iPad address> ./cascadia ipad4 mtcal
+./cascadia ipad4 rootfs
+./cascadia ipad4 build
+```
+
+This uses the A5 iOS SSH transport and the same open-source `mtcal.c` reader,
+rebuilt with the P103 SPI3 fallback. It checks for `iPad3,6`, saves only this
+unit's calibration under ignored `devices/a6x/build/touch/`, and keeps a copy
+of a previous calibration before replacing it. The armv7 helper is included
+for users without Xcode; it can be rebuilt on a Mac with
+`bash devices/a6x/tools/build-mtcal.sh`. A missing calibration does not block
+USB/SSH boot, but stage 2 then leaves the touchscreen off.
 
 ## Controlled test
 

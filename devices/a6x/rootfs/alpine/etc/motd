@@ -1,0 +1,6 @@
+Welcome to Alpine on Apple @MODEL@.
+
+  USB network and SSH are available; @ROOT@
+  Touch events have been observed on P103. Other peripherals are experimental.
+
+  ssh root@10.55.0.2   connect from the host after ./cascadia ipad4 link

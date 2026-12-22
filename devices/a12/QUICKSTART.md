@@ -20,8 +20,10 @@ export A12_DEVICE=ipad8    # iPad11,6 / J171aAP / A2270 Wi-Fi only
 ```
 
 An explicit `./cascadia ipad8 doctor` also works. `A12_PROFILE` is a
-compatibility alias for older Debian commands; conflicting selections are an
-error. Selection alone does not build anything or create another Debian root.
+compatibility alias for older Debian commands. A device named in the root
+`./cascadia` command takes precedence over stale A12 environment selectors;
+direct backend calls still reject conflicting selectors. Selection alone does
+not build anything or create another Debian root.
 
 Required tools include Python 3/PyUSB/libusb, git, bash, curl, SSH, `ipsw`, `img4`,
 `irecovery`, dtc (`dtc`, `fdtget`, `fdtput`), cpp, C/LLVM build tools, make,
