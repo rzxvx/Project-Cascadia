@@ -28,7 +28,7 @@ postmarketOS covers A8+, Project Sandcastle targeted A10; the A5 has been a
 blind spot. Cascadia aims to change that.
 
 The goal is not just to boot Linux — it's to build a foundation for future
-ports to A6, A10 and eventually A12/A13, documenting everything along the way,
+ports to A6X, A10, A12 and A13, documenting everything along the way,
 including the parts that didn't work.
 
 ## Why A5?
@@ -45,7 +45,6 @@ including the parts that didn't work.
 |--------|-------|------|----------|--------|-------|
 | iPad mini 1 (Wi-Fi) | iPad2,5 / A1432 | Apple A5 (S5L8942X) | p105ap | desktop, touch, Wi-Fi, GPU, both cameras | this README, repository root |
 | iPad 2 (Wi-Fi) *(experimental)* | iPad2,1 / A1395 | Apple A5 (S5L8940X) | k93ap | desktop (NFS), touch, Wi-Fi, Bluetooth, speaker, headphones, built-in and headset microphones, both cameras, volume buttons, GPU, sensors; boots from iOS without a computer | [docs/k93-bringup.md](docs/k93-bringup.md) |
-| iPhone 11 | iPhone12,1 | Apple A13 (T8030) | n104ap | shell, network over USB, touch, XFCE, Wi-Fi, Bluetooth, internal storage | [`a13/`](../a13/README.md) |
 
 The iPad 2 is the tree's second board, tested on one device (iOS 6.1.3,
 jailbroken): it starts from that iOS, which stays installed and working --
@@ -897,7 +896,7 @@ Build products (`output/`) and stock firmware are not tracked; everything in
   moving to it) → ~~the cameras~~ ✓ (V4L2, both, with their picture
   controls) → NAND as Linux's own storage → USB host.
 
-The iPhone 11 and the devices planned next: the
+Roadmap for the other device families: the
 [project README](../../README.md#roadmap).
 
 
