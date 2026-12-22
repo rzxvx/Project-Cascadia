@@ -1,0 +1,980 @@
+// SPDX-License-Identifier: GPL-2.0 OR MIT
+// Copyright (C) 2026 Danro / danrogit
+/*
+ * Apple iPad 4th generation (Wi-Fi + Cellular, MM) -- iPad3,6 / P103AP /
+ * S5L8955X (Apple A6X).
+ *
+ * The P102 tree (p102ap.dts) with what the P103 measures differently; the SoC,
+ * panel, PMU, digitizer and Wi-Fi/Bluetooth chip are the same.  Checked against
+ * the P103's own ADT (iOS 8.4.1, 12H321) and on the device:
+ *   - framebuffer: iBoot scans out at 0xBDB00000 here too (the last byte of
+ *     System RAM is 0xBDAFFFFF); 2048x1536 landscape, stride 8192
+ *   - 2 cores (PMGR core enable), BCM4334 Wi-Fi over HSIC port 2
+ *   - i2c2: an ST LIS331DLH at 0x19 (the P102 tree has none)
+ *   - speakers: MCA0 -> two CS35L19 (s5l-audio, "apple,s5l8955x-audio")
+ *   - GPU: SGX554MP4, CORE_ID 0x011a4301, revision 1.2.5 ("apple,s5l8955x-sgx")
+ *   - NAND: 4 CAUs of 1056 blocks x 256 pages (not P102's 2088 x 128); off here
+ * The cellular modem (MDM6600 / MDM9615 class baseband) is not described.
+ * docs/research/p103-status.md.
+ *
+ * Boot protocol (32-bit ARM): r0 = 0, r1 = ~0, r2 = <dtb physical address>
+ */
+
+/dts-v1/;
+
+/ {
+	compatible = "apple,ipad3,6", "apple,p103ap", "apple,s5l8955x";
+	model = "Apple iPad 4 (iPad3,6)";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&aic>;
+
+	chosen {
+		/* As p102ap; gadget MACs pinned (...:01 host, ...:02 device), locally administered,
+		 * a 03 board byte so a P102 and a P103 on one host do not collide. */
+		bootargs = "fbcon=rotate:1 earlycon=s3c6400,0x32500000 keep_bootcon root=/dev/ram0 rw rootwait panic=10 loglevel=8 ignore_loglevel g_cdc.host_addr=02:10:5a:03:00:01 g_cdc.dev_addr=02:10:5a:03:00:02";
+		linux,initrd-start = <0x88000000>;
+		linux,initrd-end   = <0x88000000>;
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x3db00000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		fb_region: framebuffer@bdb00000 {
+			reg = <0xbdb00000 0x024fc000>;
+			no-map;
+		};
+
+		/* Where a core starts when the PMGR lets it out of reset (physical 0
+		 * aliases this page).  Reserved but NOT no-map: no-map here splits RAM
+		 * and prepare_page_table() wipes the kernel's own mapping. */
+		cpu_reset_page: cpu-reset@80000000 {
+			reg = <0x80000000 0x1000>;
+		};
+
+	};
+
+	/* The scanout buffer iBoot leaves is 2048x1536 at 0xBDC00000, 128 rows
+	 * (1 MB) above the start of the reserved region; the first 128 rows are not
+	 * on the glass.  Do NOT add memory-region back: simple-framebuffer then uses
+	 * the region's start and the picture shifts 128 rows (measured with a ruler
+	 * pattern).  The region above stays reserved so nothing else takes it.
+	 * iBoot scans out a LANDSCAPE buffer (stride 8192 = 2048 px); the panel shows
+	 * it rotated 90 degrees counter-clockwise when the iPad is held upright, and
+	 * fbcon=rotate:1 on the command line undoes that. */
+	framebuffer0: framebuffer@bdc00000 {
+		compatible = "simple-framebuffer";
+		reg = <0xbdc00000 0x00c00000>;
+		width = <2048>;
+		height = <1536>;
+		stride = <8192>;
+		format = "a8r8g8b8";
+		status = "okay";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		apple,cpu-reset-page = <&cpu_reset_page>;
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "apple,swift";
+			reg = <0>;
+			enable-method = "apple,pmgr-core";
+			#cooling-cells = <2>;
+		};
+		cpu1: cpu@1 {
+			device_type = "cpu";
+			compatible = "apple,swift";
+			reg = <1>;
+			enable-method = "apple,pmgr-core";
+			#cooling-cells = <2>;
+		};
+	};
+
+	/* The UART's clock as the samsung_tty driver sees it: a fixed 24 MHz placeholder. */
+	uart_clk: clock-24000000 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+
+	refclk24mhz: refclk24mhz {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+
+	/*
+	 * Die temperature guardrails.  The ADT's sochot node (hardware thermal
+	 * mitigation) lists sochot_temp0/1 = 105 / 115 C; these software limits
+	 * sit well below that.  passive has no cooling device yet (no cpufreq);
+	 * critical powers the board off through the PMU.
+	 */
+	thermal-zones {
+		soc-die0 {
+			polling-delay = <1000>;
+			polling-delay-passive = <1000>;
+			thermal-sensors = <&tempsensor 0>;
+			trips {
+				die0_passive: trip-passive {
+					temperature = <75000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+				die0_crit: trip-critical {
+					temperature = <90000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+			cooling-maps {
+				map0 {
+					trip = <&die0_passive>;
+					cooling-device = <&cpu0 0xffffffff 0xffffffff>;
+				};
+			};
+		};
+		soc-die1 {
+			polling-delay = <1000>;
+			polling-delay-passive = <1000>;
+			thermal-sensors = <&tempsensor 1>;
+			trips {
+				die1_passive: trip-passive {
+					temperature = <75000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+				die1_crit: trip-critical {
+					temperature = <90000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+			cooling-maps {
+				map1 {
+					trip = <&die1_passive>;
+					cooling-device = <&cpu0 0xffffffff 0xffffffff>;
+				};
+			};
+		};
+	};
+
+	/*
+	 * Buttons, as measured on the iPad 4 with tools/p102/bprobe.c (each pressed
+	 * three times): Home pin 0, Hold pin 1, Volume Up pin 3, Volume Down pin 12.
+	 * The ADT /buttons node suggested Volume Down on pin 4, which never moved;
+	 * the side switch showed nothing on pins 0-31, so it is not wired here yet.
+	 * All active low (flag 1).  Read by /sbin/p105-keys (volume = backlight,
+	 * Hold = screen off/on).
+	 */
+	gpio-keys {
+		compatible = "gpio-keys";
+		autorepeat;
+
+		home {
+			label = "Home";
+			gpios = <&gpio 0 1>;
+			linux,code = <172>;
+			debounce-interval = <20>;
+		};
+		hold {
+			label = "Hold";
+			gpios = <&gpio 1 1>;
+			linux,code = <116>;
+			debounce-interval = <20>;
+		};
+		volume-up {
+			label = "Volume Up";
+			gpios = <&gpio 3 1>;
+			linux,code = <115>;
+			debounce-interval = <20>;
+		};
+		volume-down {
+			label = "Volume Down";
+			gpios = <&gpio 12 1>;
+			linux,code = <114>;
+			debounce-interval = <20>;
+		};
+	};
+
+	soc: soc@30000000 {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0x0 0x30000000 0x10000000>;
+
+		aic: interrupt-controller@f200000 {
+			compatible = "aic,1";
+			reg = <0xf200000 0x10000>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+			#address-cells = <0>;
+			apple,main-cpus = <2>;
+		};
+
+		gpio: gpio@fa00000 {
+			compatible = "apple,s5l8940x-gpio";
+			reg = <0xfa00000 0x100000>;
+			interrupt-parent = <&aic>;
+			interrupts = <119>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			#address-cells = <0>;
+			/* ADT #gpio-ports = 31, eight pins each */
+			pin-count = <248>;
+			status = "okay";
+
+			/* UART3, the Bluetooth chip's: TX 96, RX 97, RTS 98, CTS 99 (the ADT's uart3 function-tx is
+			 * pin 0 / port 0x0c = 96, function-rts pin 2 / port 0x0c = 98). */
+			uart3_pins: uart3-pins {
+				pins = "gpio96", "gpio97", "gpio98", "gpio99";
+				function = "periph";
+			};
+
+			/* ADT multi-touch function-enable_download (07 -> pin 6, port 0x1c: 230).  The Z2 only
+			 * talks (HBPP status words on MISO) with it LOW at reset; iBoot leaves it high. */
+			touch_download {
+				gpio-hog;
+				gpios = <230 0>;
+				output-low;
+				line-name = "touch-enable-download";
+			};
+		};
+
+		/* I2C0 (power-state reg 0x3f101118, already on after iBoot) and the D2018 PMU on it. */
+		i2c0: i2c@3200000 {
+			compatible = "apple,s5l8940x-i2c";
+			reg = <0x3200000 0x1000>;
+			clock-frequency = <100000>;
+			interrupt-parent = <&aic>;
+			interrupts = <10>;
+			clocks = <&refclk24mhz>;
+			clock-names = "i2c";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			pmu: pmu@3c {
+				compatible = "apple,pmu-d2018";
+				reg = <0x3c>;
+				gpio-controller;
+				#gpio-cells = <2>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				/* ADT multi-touch function-power_ldo = <pmu Lump 0x0200>: flags 0x02, LDO 0.
+				 * AppleD2018PMU LDO table entry 0: enable register 0x24, bit 0x80. */
+				touch_ldo: touch_ldo@24 {
+					compatible = "apple,pmu-pwrsw";
+					reg = <0x24>;
+					mask = <0x80>;
+					enable = <0x80>;
+				};
+
+				/* ADT multi-touch function-clock_enable = <pmu GPIO pin 0, flags 01 01 00 02>: PMU GPIO0, whose
+				 * config register is 0x68 + n on the D2018.  AppleD2018PMU::_setGPIOFunction (kext 0x807d4aa0)
+				 * sets cfg = (cfg & 0x1d) | 0x40 for function 2 = the 32 kHz clock output (verified on
+				 * hardware: with it the Z2 firmware runs; any of 0x40..0x53 works). */
+				touch_clk_en: touch_clk_en@68 {
+					compatible = "apple,pmu-pwrsw";
+					reg = <0x68>;
+					mask = <0x40>;
+					enable = <0x40>;
+				};
+
+				/* The Wi-Fi chip's REG_ON: ADT wlan function-device_reset = PMU GPIO 3, whose config
+				 * register is 0x68 + 3 on the D2018.  Linux leaves 0x09, iOS with Wi-Fi up has 0x0b
+				 * (logs/ios-pmu-touch-active.txt): bit 1 is the output level.  The host PHY takes
+				 * it as hsic-supply. */
+				wlan_reg_on: wlan_reg_on@6b {
+					compatible = "apple,pmu-pwrsw";
+					reg = <0x6b>;
+					mask = <0x02>;
+					enable = <0x02>;
+				};
+
+				/* Backlight: the D2018's WLED block is the D1946's moved up by 8 (live PMU dump after iBoot:
+				 * 0xd8/0xd9 = 0xd2/0x06 = 1686, the ADT backlight-level 1687; 0xdc = 0x3f = wled-enables;
+				 * 0xd0..0xd2 are zero).  Verified on hardware: writing 0xd8 dims the panel.  apple-pmu-wled.c. */
+				backlight: wled@d8 {
+					compatible = "apple,pmu-wled";
+					reg = <0xd8>;
+					apple,enable-reg = <0xdc>;
+					apple,wled-enables = <0x3f>;
+				};
+			};
+
+			/* ADT audio_speaker0@40 / audio_speaker1@41.  Shared reset GPIO 205 (0x1905, active low),
+			 * keep-alive GPIO 206 (0x1906) on the primary.  apple,speaker-config: the ADT's board default,
+			 * one 20-byte record each (no per-unit calibration).  No speaker protection under Linux: both
+			 * capped at -6 dB (192 steps of 0.5 dB from -102 dB; 204 = 0 dB). */
+			spk_left: amp@40 {
+				compatible = "cirrus,cs35l19";
+				reg = <0x40>;
+				reset-gpios = <&gpio 205 1>;
+				cirrus,keepalive-gpios = <&gpio 206 0>;
+				clocks = <&audio>;
+				clock-names = "mclk";
+				#sound-dai-cells = <0>;
+				sound-name-prefix = "Left";
+				cirrus,volume-limit = <192>;
+				apple,speaker-config = [00 26 02 70 6a 80 30 1e 02 04
+							14 8a 8b 10 74 03 05 00 00 40];
+			};
+
+			spk_right: amp@41 {
+				compatible = "cirrus,cs35l19";
+				reg = <0x41>;
+				reset-gpios = <&gpio 205 1>;
+				clocks = <&audio>;
+				clock-names = "mclk";
+				#sound-dai-cells = <0>;
+				sound-name-prefix = "Right";
+				cirrus,volume-limit = <192>;
+				apple,speaker-config = [00 26 02 70 6a 80 30 1e 02 04
+							14 8a 8b 10 74 03 05 00 00 40];
+			};
+		};
+
+
+		pmgr: pmgr@f100000 {
+			compatible = "apple,s5l8940x-pmgr", "apple,s5l8940x-pmgr";
+			reg = <0xf100000 0x7000 0xf800000 0x1000 0x8c00000 0x1000 0x8d00000 0x1000 0x8e00000 0x1000 0x8f00000 0x1000 0xa500000 0x1000 0xa600000 0x1000>;
+			#bridges = <3>;
+			#performance-domains = <2>;
+			amc-optmradjen = <541065472>;
+			amc-pwrmntparam = <268439807>;
+			boost-performance1 = <47080>;
+			bridge-settings = [00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00];
+			clock-ids = <317 318 319>;
+			cpu-max-core-count = <2>;
+			device-clocks = [08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ed 7c 00 00 00 00 00 00 43 50 55 30 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ed 7c 00 00 00 00 00 00 43 50 55 31 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 08 02 01 00 00 00 00 00 00 0b 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 48 50 45 52 46 2d 4e 52 54 00 00 00 00 00 00 00 00 00 00 09 02 02 00 00 00 00 00 00 13 18 00 00 00 00 00 00 00 00 00 00 00 00 00 00 48 50 45 52 46 2d 52 54 00 00 00 00 00 00 00 00 00 00 00 0a 00 00 00 00 09 00 00 00 14 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 48 50 45 52 46 2d 49 53 50 00 00 00 00 00 00 00 00 00 00 0b 00 00 00 00 00 00 00 00 28 00 00 00 00 00 00 00 00 00 05 00 00 00 00 00 41 55 44 49 4f 00 00 00 00 00 00 00 00 00 00 00 01 00 08 0e 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 52 47 42 4f 55 54 2d 4c 41 52 47 45 00 00 00 00 01 00 08 0f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 44 55 41 4c 2d 44 49 53 50 4c 41 59 00 00 00 00 00 00 00 10 00 00 00 00 00 00 00 00 2f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 44 49 4f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 11 00 00 00 00 00 00 00 00 30 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 48 41 2d 31 00 00 00 00 00 00 00 00 00 00 00 00 00 00 12 00 00 00 00 00 00 00 00 31 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 48 41 2d 32 00 00 00 00 00 00 00 00 00 00 00 01 00 00 14 00 00 00 00 00 00 00 00 32 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 46 4d 49 30 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 15 00 00 00 00 00 00 00 00 33 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 46 4d 49 30 2d 42 43 48 00 00 00 00 00 00 00 00 01 00 00 16 00 00 00 00 00 00 00 00 34 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 46 4d 49 31 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 17 00 00 00 00 00 00 00 00 35 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 46 4d 49 31 2d 42 43 48 00 00 00 00 00 00 00 00 00 00 00 18 00 00 00 00 00 00 00 00 36 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 46 4d 49 2d 44 4c 4c 00 00 00 00 00 00 00 00 00 00 00 00 1a 00 00 00 00 00 00 00 00 39 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 50 49 30 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 1b 00 00 00 00 00 00 00 00 3a 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 50 49 31 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 1c 00 00 00 00 00 00 00 00 3b 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 50 49 32 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 1d 00 00 00 00 00 00 00 00 3c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 50 49 33 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 1e 00 00 00 00 00 00 00 00 3d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 50 49 34 00 00 00 00 00 00 00 00 00 00 00 00 00 00 03 1f 00 00 00 00 00 00 00 00 3e 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 41 52 54 30 00 00 00 00 00 00 00 00 00 00 00 00 00 00 20 00 00 00 00 00 00 00 00 3f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 41 52 54 31 00 00 00 00 00 00 00 00 00 00 00 00 00 00 21 00 00 00 00 00 00 00 00 40 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 41 52 54 32 00 00 00 00 00 00 00 00 00 00 00 00 00 00 22 00 00 00 00 00 00 00 00 41 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 41 52 54 33 00 00 00 00 00 00 00 00 00 00 00 00 00 00 23 00 00 00 00 00 00 00 00 42 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 41 52 54 34 00 00 00 00 00 00 00 00 00 00 00 00 00 00 24 00 00 00 00 00 00 00 00 43 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 41 52 54 35 00 00 00 00 00 00 00 00 00 00 00 00 00 03 25 00 00 00 00 00 00 00 00 44 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 41 52 54 36 00 00 00 00 00 00 00 00 00 00 00 00 00 00 28 00 00 00 00 00 00 00 00 45 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 50 4b 45 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 29 00 00 00 00 00 00 00 00 46 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 49 32 43 30 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 2a 00 00 00 00 00 00 00 00 47 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 49 32 43 31 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 2b 00 00 00 00 00 00 00 00 48 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 49 32 43 32 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 2c 00 00 00 00 00 00 00 00 49 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 50 57 4d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 03 30 00 00 00 00 00 00 00 00 1e 00 00 00 00 00 00 00 51 f8 3d 00 00 00 00 00 43 44 49 4f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 03 31 00 00 00 00 00 00 00 00 1f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 43 44 4d 41 00 00 00 00 00 00 00 00 00 00 00 00 00 00 10 32 00 00 00 00 00 00 00 00 20 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 49 4f 50 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 04 00 00 00 00 00 00 00 00 21 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 50 45 52 46 00 00 00 00 00 00 00 00 00 00 00 05 00 00 05 00 00 00 00 04 00 00 00 24 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 53 42 31 31 48 4f 53 54 00 00 00 00 00 00 00 00 00 00 06 00 00 00 00 04 00 00 00 27 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 53 42 52 45 47 30 00 00 00 00 00 00 00 00 00 00 00 00 07 00 00 00 00 00 00 00 00 00 00 00 00 5a 00 00 00 00 00 00 00 00 00 00 00 55 53 42 2d 46 52 45 45 2d 43 4c 4b 00 00 00 00 00 00 00 34 00 00 00 00 04 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 53 42 2d 50 48 59 00 00 00 00 00 00 00 00 00 01 00 00 35 00 00 00 00 04 00 00 00 22 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 53 42 4f 54 47 30 00 00 00 00 00 00 00 00 00 00 00 00 36 00 00 00 00 04 07 00 00 23 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 53 42 32 48 4f 53 54 30 00 00 00 00 00 00 00 00 00 00 37 00 00 00 00 04 06 00 00 25 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 53 42 32 48 4f 53 54 30 5f 4f 48 43 49 00 00 00 00 00 38 00 00 00 00 04 05 06 00 26 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 53 42 31 31 48 4f 53 54 5f 4f 48 43 49 00 00 00 00 00 3a 00 00 00 00 04 07 00 00 50 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 53 42 32 48 4f 53 54 31 00 00 00 00 00 00 00 00 00 00 3b 00 00 00 00 04 06 00 00 51 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 53 42 32 48 4f 53 54 31 5f 4f 48 43 49 00 00 00 00 00 3c 00 00 00 00 00 00 00 00 00 00 00 00 53 00 00 00 00 00 00 00 00 00 00 00 55 53 42 2d 50 48 59 30 2d 43 4c 4b 00 00 00 00 00 00 00 3d 00 00 00 00 00 00 00 00 00 00 00 00 59 00 00 00 00 00 00 00 00 00 00 00 55 53 42 2d 50 48 59 31 2d 43 4c 4b 00 00 00 00 01 00 00 3e 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 55 53 42 32 2d 46 41 53 54 00 00 00 00 00 00 00 01 00 00 40 00 00 00 00 00 00 00 00 09 0a 00 00 00 00 00 00 00 00 c4 09 00 00 00 00 47 46 58 00 00 00 00 00 00 00 00 00 00 00 00 00 80 00 00 41 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 47 46 58 2d 46 41 53 54 00 00 00 00 00 00 00 00 00 00 00 48 02 00 00 00 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 44 41 52 54 2d 4e 52 54 00 00 00 00 00 00 00 00 01 00 00 49 00 00 00 00 08 00 00 00 0c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 56 44 45 43 00 00 00 00 00 00 00 00 00 00 00 00 80 00 00 4a 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 56 44 45 43 2d 46 41 53 54 00 00 00 00 00 00 00 01 00 00 4b 00 00 00 00 08 00 00 00 12 00 00 00 00 00 00 00 00 00 64 00 00 00 00 00 56 45 4e 43 00 00 00 00 00 00 00 00 00 00 00 00 80 01 00 4c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 64 00 00 00 00 00 56 45 4e 43 2d 46 41 53 54 00 00 00 00 00 00 00 01 00 00 4d 00 00 00 00 08 00 00 00 0d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 43 41 4c 45 52 30 00 00 00 00 00 00 00 00 00 80 00 00 4e 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 43 41 4c 45 52 30 2d 46 41 53 54 00 00 00 00 01 00 00 4f 00 00 00 00 08 00 00 00 0e 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 43 41 4c 45 52 31 00 00 00 00 00 00 00 00 00 80 00 00 50 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 43 41 4c 45 52 31 2d 46 41 53 54 00 00 00 00 01 00 00 51 00 00 00 00 08 00 00 00 0f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 4a 50 45 47 30 00 00 00 00 00 00 00 00 00 00 00 80 00 00 52 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 4a 50 45 47 30 2d 46 41 53 54 00 00 00 00 00 00 01 00 00 53 00 00 00 00 08 00 00 00 10 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 4a 50 45 47 31 00 00 00 00 00 00 00 00 00 00 00 80 00 00 54 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 4a 50 45 47 31 2d 46 41 53 54 00 00 00 00 00 00 00 00 01 5c 03 00 00 00 09 0f 00 00 16 1a 00 00 00 00 00 00 00 00 c4 01 00 00 00 00 43 4c 43 44 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 5e 03 00 00 00 09 0e 0f 00 17 1c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 52 47 42 4f 55 54 00 00 00 00 00 00 00 00 00 00 00 00 04 5f 00 00 00 00 0e 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 52 47 42 4f 55 54 2d 53 4d 41 4c 4c 00 00 00 00 00 00 01 60 00 00 00 00 09 00 00 00 1d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 44 50 4c 49 4e 4b 00 00 00 00 00 00 00 00 00 00 00 00 00 61 00 00 00 00 09 00 00 00 1b 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 54 56 2d 4f 55 54 00 00 00 00 00 00 00 00 00 00 00 00 01 62 00 00 00 00 09 00 00 00 15 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 45 44 50 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 64 00 00 00 00 0a 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 44 41 52 54 2d 52 54 00 00 00 00 00 00 00 00 00 01 00 10 65 00 00 00 00 0a 00 00 00 00 00 00 00 00 00 00 00 00 00 c8 00 00 00 00 00 49 53 50 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 10 68 00 00 00 00 0b 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 41 45 32 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 69 00 00 00 00 0b 00 00 00 29 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 49 32 53 30 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 6a 00 00 00 00 0b 00 00 00 2a 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 49 32 53 31 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 6b 00 00 00 00 0b 00 00 00 2b 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 49 32 53 32 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 6c 00 00 00 00 0b 00 00 00 2c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 49 32 53 33 2f 4d 43 41 31 00 00 00 00 00 00 00 00 00 00 6d 00 00 00 00 0b 00 00 00 2d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 50 44 49 46 00 00 00 00 00 00 00 00 00 00 00 00 00 00 6e 00 00 00 00 0b 00 00 00 38 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 4d 43 41 00 00 00 00 00 00 00 00 00 00 00 00 00 05 00 00 7e 00 00 00 00 00 00 00 00 4c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 53 57 49 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 03 7f 00 00 00 00 00 00 00 00 4d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 44 57 49 00 00 00 00 00 00 00 00 00 00 00 00 00];
+			device-clocks-max = <128>;
+			device-clocks-min = <16>;
+			dvb-boost-timeout = <4000>;
+			dvb-relax-timeout = <12000>;
+			dvb-thermal-period = <1000000>;
+			dvc-active-timeout = <4000>;
+			dvc-grace-period = "d";
+			dvd-period = <8000>;
+			dvd-threshold = <1000>;
+			firmware-m-perf-states = [00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00];
+			firmware-p-perf-state = <0>;
+			firmware-v-perf-states = [00 00 00 00 00 00 00 00];
+			nominal-performance0 = <65536>;
+			nominal-performance1 = <54613>;
+			pdmvr-rules = <16842754>;
+			performance-domain-features = [01 00 01 00 00 07 01 00];
+			turbolag-timeout = <100000>;
+			voltage-states0 = [00 00 01 00 00 00 00 00 00 80 00 00 00 00 00 00];
+			voltage-states1 = [00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00];
+		};
+
+		wdt: timer@f103020 {
+			compatible = "apple,s5l8940x-wdt-timer";
+			reg = <0xf103020 0x10>;
+			interrupts = <4>;
+			clock-frequency = <24000000>;
+			status = "okay";
+		};
+
+		spi1: spi1@2100000 {
+			compatible = "apple,s5l8940x-spi-1";
+			device_type = "spi";
+			reg = <0x2100000 0x1000>;
+			interrupt-parent = <&aic>;
+			interrupts = <29>;
+			#address-cells = <1>;
+			#size-cells = <7>;
+			clock-gates = <27>;
+			clock-ids = <295 308>;
+			dma-coherent = <1>;
+			spi-version = <1>;
+		};
+
+		/* SPI3 (clock-gates id 29 -> power-state reg 0x3f1010f0), the digitizer's bus. */
+		spi3_ps: spi3-ps@f1010f0 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf1010f0 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "spi3_ps";
+		};
+
+		/* The digitizer's 32 kHz comes from PMU GPIO0 (touch_clk_en), not a SoC clock; this is
+		 * only the handle apple-z2 wants. */
+		touchclk: touchclk {
+			compatible = "fixed-clock";
+			#clock-cells = <0>;
+			clock-frequency = <32768>;
+			clock-output-names = "touchclk";
+		};
+
+		spi3: spi3@2300000 {
+			compatible = "apple,s5l8940x-spi";
+			reg = <0x2300000 0x1000>;
+			interrupt-parent = <&aic>;
+			interrupts = <31>;
+			clocks = <&spi3_ps>;
+			apple,spi-config = <0x4018>;	/* 0x4000 | mode bits 4:3 (CPHA/CPOL); tuned for the Z2 */
+			apple,clkdiv = <4>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			/* ADT multi-touch@0 (multi-touch,j1, AppleMultitouchZ2SPI, Z2F13,3).
+			 * GPIO numbers are port*8+pin from the ADT's (pin, port) bytes:
+			 * function-reset 07 1c -> 231, function-enable_cs 03 1c -> 227 (also spi3's cs0),
+			 * function-enable_download 06 1c -> 230; ATTN interrupt 203. */
+			touch@0 {
+				compatible = "apple,z2-multitouch";
+				reg = <0>;
+				spi-max-frequency = <5000000>;
+				generation = <2>;
+				hv-supply = <&touch_ldo>;
+				core-supply = <&touch_ldo>;
+				pmuclk-supply = <&touch_clk_en>;
+				reset-gpios = <&gpio 231 0>;
+				cs-gpios = <&gpio 227 0>;
+				irq-gpios = <&gpio 203 1>;
+				/* Held upright (Home at the bottom) raw x grows left to right and raw y
+				 * bottom to top (corners TL 330,18900 / BR 14000,300).  The framebuffer is
+				 * landscape, upright top = buffer right edge (square test 2026-11-15), so the
+				 * input must be in buffer orientation: ABS_X = raw y, ABS_Y = raw x. */
+				apple,panel-size = <14400 19200>;
+				touchscreen-swapped-x-y;
+				clocks = <&touchclk>;
+			};
+		};
+
+		/* UART5, as the battery gauge's HDQ bus: a bq27540 (ADT uart5@2A00000, gas-gauge,bq27540 / gas-gauge,hdq; the
+		 * same chip and address as the iPad mini's).  Not a serial port for Linux: apple-hdq-battery talks HDQ through
+		 * the UART's registers (57600 8N2, one frame per HDQ bit) with iBoot's pin mux.  Read-only.
+		 * Gives /sys/class/power_supply/battery. */
+		battery: hdq@2a00000 {
+			compatible = "apple,s5l8940x-hdq-battery";
+			reg = <0x2a00000 0x1000>;
+			status = "okay";
+		};
+
+		/* UART3: the BCM4334's Bluetooth half (ADT uart3/bluetooth, "bluetooth,n88", transport-speed
+		 * 0x2dc6c0 = 3 Mbaud, product-id 0x129f).  24 MHz / 16 is 1.5 Mbaud, so that is max-speed.
+		 * From the ADT: function-power_enable = PMU GPIO 2 (D2018 register 0x6a), function-bt_wake =
+		 * SoC GPIO 5.  The ADT's local-mac-address is iBoot's to fill and reads zero here. */
+		uart3: serial@2800000 {
+			compatible = "apple,s5l8940x-uart", "apple,s5l-uart", "samsung,s3c6400-uart";
+			reg = <0x2800000 0x1000>;
+			interrupts = <24>;
+			clocks = <&uart_clk>, <&uart_clk>;
+			clock-names = "uart", "clk_uart_baud0";
+			pinctrl-names = "default";
+			pinctrl-0 = <&uart3_pins>;
+			status = "okay";
+
+			bluetooth {
+				compatible = "brcm,bcm4334-bt";
+				shutdown-gpios = <&pmu 2 0>;
+				device-wakeup-gpios = <&gpio 5 0>;
+				max-speed = <1500000>;
+			};
+		};
+
+		uart4: uart4@2900000 {
+			compatible = "apple,s5l8940x-uart-1";
+			device_type = "uart";
+			reg = <0x2900000 0x1000>;
+			interrupt-parent = <&aic>;
+			interrupts = <25>;
+			clock-gates = <35>;
+			clock-ids = <295 4>;
+			dma-coherent = <1>;
+			no-flow-control;
+			uart-version = <1>;
+			wlan_debug: wlan_debug {
+				device_type = "wlan-debug";
+			};
+
+		};
+
+		uart6: uart6@2b00000 {
+			compatible = "apple,s5l8940x-uart-1";
+			device_type = "uart";
+			reg = <0x2b00000 0x1000>;
+			interrupt-parent = <&aic>;
+			interrupts = <27>;
+			boot-console;
+			clock-gates = <37>;
+			clock-ids = <295 4>;
+			dma-coherent = <1>;
+			uart-version = <1>;
+			debug_console: debug_console {
+			};
+
+		};
+
+		/* The usb-complex gates of the A6X's pmgr table are one register above the A5's (ADT
+		 * device-clocks power-state indexes OTG 0x22, EHCI 0x23, OHCI0 0x25, OHCI1 0x26), so the
+		 * PHY driver's A5 defaults would hit the wrong registers. */
+		otgphy: phy@6000000 {
+			compatible = "apple,s5l8940x-otgphy";
+			reg = <0x6000000 0x1000>,	/* otgphyctrl */
+			      <0xf108000 0x1000>;	/* usb-complex */
+			#phy-cells = <1>;
+			apple,usb-gates = <0x1088 0x108c 0x1094 0x1098>;
+			hsic-supply = <&wlan_reg_on>;
+			status = "okay";
+		};
+
+		/* ADT usb-device: phys 0x36100000, IRQ 11, 14 eps, fifo-depth 0x820 (same as A5) */
+		dwc2: usb@6100000 {
+			compatible = "apple,s5l8940x-dwc2", "snps,dwc2";
+			reg = <0x6100000 0x10000>;
+			interrupts = <11>;
+			phys = <&otgphy 0>;
+			phy-names = "usb2-phy";
+			dr_mode = "peripheral";
+			g-rx-fifo-size = <512>;
+			g-np-tx-fifo-size = <128>;
+			g-tx-fifo-size = <128 128 128 128 128 128 128 128>;
+			status = "okay";
+		};
+
+		/* EHCI is the host side, for one device: the BCM4334 Wi-Fi part on HSIC port 2 (ADT
+		 * usb-ehci0/wlan: port 2, phy-port 2, port-type 3).  Its out-of-band lines from the
+		 * ADT's wlan node: function-host_ready = GPIO 11 (pin 3, port 1), function-device_ready =
+		 * GPIO 196 (pin 4, port 0x18), function-remote_wake = GPIO 204; function-device_reset is
+		 * PMU GPIO 3 (REG_ON, wlan_reg_on).  Port n is bit n-1 of apple,hsic-ports. */
+		ehci: usb@6400000 {
+			compatible = "apple,s5l8940x-ehci", "generic-ehci";
+			reg = <0x6400000 0x10000>;
+			interrupts = <12>;
+			phys = <&otgphy 1>;
+			phy-names = "usb";
+			apple,hsic-ports = <0x2>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			wifi@2 {
+				compatible = "usba5c,bd1a";
+				reg = <2>;
+				apple,host-ready-gpios = <&gpio 11 0>;
+				apple,device-ready-gpios = <&gpio 196 0>;
+			};
+		};
+
+		usb_ohci0: usb_ohci0@6500000 {
+			compatible = "usb-ohci,s5l8955x", "usb-ohci,s5l8950x", "usb-ohci,s5l8930x";
+			device_type = "usb-ohci";
+			reg = <0x6500000 0x10000>;
+			interrupt-parent = <&aic>;
+			interrupts = <13>;
+			bus-number = <3>;
+			clock-mask = <65542>;
+			companion-id = <0>;
+			location = <3>;
+			port-count = <1>;
+			publish-criteria = <4>;
+		};
+
+		usb_ehci1: usb_ehci1@6c00000 {
+			compatible = "usb-ehci,s5l8955x", "usb-ehci,s5l8950x", "usb-synopsys_ehci,s5l8930x";
+			device_type = "usb-ehci";
+			reg = <0x6c00000 0x10000>;
+			interrupt-parent = <&aic>;
+			interrupts = <35>;
+			bus-number = <2>;
+			clock-mask = <128>;
+			disable-park-mode;
+			location = <2>;
+			publish-criteria = <8>;
+		};
+
+		usb_ohci2: usb_ohci2@6600000 {
+			compatible = "usb-ohci,s5l8955x", "usb-ohci,s5l8950x", "usb-ohci,s5l8930x";
+			device_type = "usb-ohci";
+			reg = <0x6600000 0x10000>;
+			interrupt-parent = <&aic>;
+			interrupts = <14>;
+			bus-number = <4>;
+			clock-mask = <65544>;
+			location = <4>;
+			publish-criteria = <16>;
+			removable = <0>;
+		};
+
+		clcd: clcd@a100000 {
+			compatible = "apple,s5l8940x-clcd";
+			device_type = "clcd";
+			reg = <0xa100000 0x7000 0x9200000 0x2000 0x9300000 0x1000 0x9900000 0x1000 0x9380000 0x1000 0x9a00000 0x7000 0x9b00000 0x4000>;
+			interrupt-parent = <&aic>;
+			interrupts = <43 42 36>;
+			clock-gates = <92>;
+			clock-ids = <280 282>;
+			display-default-color = <0>;
+			dma-channels = [28 00 00 00 3c 10 20 3a 04 00 08 00 01 00 00 00];
+			dma-coherent = [00 00 00 00 01 00 00 00];
+			dma-parent = <301989888>;
+			dot-pitch = <0>;
+			enable-aap;
+			power-gates = "\\";
+		};
+
+		edp: edp@9500000 {
+			compatible = "edp,s5l8955x", "edp,s5l8945x";
+			device_type = "edp";
+			reg = <0x9500000 0x2000>;
+			interrupt-parent = <&aic>;
+			interrupts = <144 145>;
+			analog_ctl_2 = <13>;
+			analog_ctl_3 = "`";
+			clock-gates = <98>;
+			config_flags = <17>;
+			downspread_support = <0>;
+			embedded = <1>;
+			max_lane_count = <4>;
+			max_link_rate = <10>;
+			min_lane_count = <4>;
+			min_link_rate = <6>;
+			pll_ctl = <20>;
+			power-gates = "b";
+			pre_configured = <0>;
+			lcd: lcd {
+				compatible = "lcd,edp";
+				device_type = "lcd";
+				#address-cells = <1>;
+				#size-cells = <1>;
+				lcd-panel-id = <0>;
+				raw-panel-id = [00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00];
+			};
+
+		};
+
+		i2s0: i2s0@4190000 {
+			compatible = "i2s-1,samsung";
+			device_type = "i2s";
+			reg = <0x4190000 0x1000>;
+			interrupt-parent = <&aic>;
+			interrupts = <99>;
+			#address-cells = <0>;
+			#size-cells = <8>;
+			clock-gates = <105>;
+			dma-channels = [1b 00 00 00 10 00 19 34 02 00 04 00 01 00 00 00 1c 00 00 00 38 00 19 34 02 00 04 00 00 00 00 00 1b 00 00 00 10 00 19 34 04 00 04 00 01 00 00 00 1c 00 00 00 38 00 19 34 04 00 04 00 00 00 00 00];
+			dma-coherent = <1>;
+			dma-parent = <301989888>;
+			i2s-version = <3>;
+		};
+
+		i2s1: i2s1@4191000 {
+			compatible = "i2s-1,samsung";
+			device_type = "i2s";
+			reg = <0x4191000 0x1000>;
+			interrupt-parent = <&aic>;
+			interrupts = <100>;
+			#address-cells = <0>;
+			#size-cells = <8>;
+			clock-gates = <106>;
+			dma-channels = [1d 00 00 00 10 10 19 34 02 00 04 00 03 00 00 00 1e 00 00 00 38 10 19 34 02 00 04 00 02 00 00 00 1d 00 00 00 10 10 19 34 04 00 04 00 03 00 00 00 1e 00 00 00 38 10 19 34 04 00 04 00 02 00 00 00];
+			dma-coherent = <1>;
+			dma-parent = <301989888>;
+			i2s-version = <3>;
+		};
+
+		jpeg0: jpeg0@8200000 {
+			compatible = "jpeg,s5l8955x", "jpeg,s5l8950x", "jpeg,s5l8920x";
+			device_type = "jpeg";
+			reg = <0x8200000 0x1000>;
+			interrupt-parent = <&aic>;
+			interrupts = <118>;
+			clock-gates = <81 82>;
+			clock-ids = <284>;
+			coprovider-group = "jpeg";
+			hw-type = "o5d04";
+			iommu-parent = <1325400064>;
+			power-gates = "Q";
+		};
+
+		jpeg1: jpeg1@8500000 {
+			compatible = "jpeg,s5l8955x", "jpeg,s5l8950x", "jpeg,s5l8920x";
+			device_type = "jpeg";
+			reg = <0x8500000 0x1000>;
+			interrupt-parent = <&aic>;
+			interrupts = <126>;
+			clock-gates = <83 84>;
+			clock-ids = <284>;
+			coprovider-group = "jpeg";
+			hw-type = "o5d04";
+			iommu-parent = <1325400064>;
+			power-gates = "S";
+		};
+
+		tempsensor0: tempsensor0@f10c000 {
+			compatible = "tempsensor,s5l8945x";
+			device_type = "tempsensor0";
+			reg = <0xf10c000 0x1000>;
+			interrupt-parent = <&aic>;
+			interrupts = <170>;
+			alarm-temp = <0>;
+			location-id = "s0ST";
+			location-name = "PMGR SOC Die Temp Sensor0";
+			sensor-AvgMax = <1>;
+			sensor-accuracy = <1>;
+			sensor-offset-CTL0 = <0>;
+			sensor-offset-CTL1 = <4>;
+			sensor-offset-CTL2 = <8>;
+			sensor-offset-fuseslope = <12>;
+			sensor-offset-readBK = <16>;
+			sensor-offset-readBK1 = <20>;
+			sensor-offset-readCnt = <28>;
+			sensor-offset-readSum = <24>;
+			sensor-offset-statMask = <16>;
+		};
+
+		tempsensor1: tempsensor1@f10c000 {
+			compatible = "tempsensor,s5l8945x";
+			device_type = "tempsensor1";
+			reg = <0xf10c000 0x1000>;
+			interrupt-parent = <&aic>;
+			interrupts = <171>;
+			alarm-temp = <0>;
+			location-id = "s3ST";
+			location-name = "PMGR SOC Die Temp Sensor1";
+			sensor-AvgMax = <1>;
+			sensor-accuracy = <1>;
+			sensor-offset-CTL0 = "@";
+			sensor-offset-CTL1 = "D";
+			sensor-offset-CTL2 = "H";
+			sensor-offset-fuseslope = "L";
+			sensor-offset-readBK = "P";
+			sensor-offset-readBK1 = "T";
+			sensor-offset-readCnt = "\\";
+			sensor-offset-readSum = "X";
+			sensor-offset-statMask = <16>;
+		};
+
+		scctemp0: scctemp0@f101600 {
+			compatible = "scctempsensor,s5l8950x";
+			device_type = "scctemp0";
+			reg = <0xf101600 0x1000>;
+			calibration_address = <0>;
+			location-id = "s6ST";
+			location-name = "DVFM SCC0";
+			offset = <441580>;
+			scc = <0>;
+			scc_tmp_sen_rslt = <132>;
+			slope = <11801>;
+		};
+
+		scctemp1: scctemp1@f101600 {
+			compatible = "scctempsensor,s5l8950x";
+			device_type = "scctemp1";
+			reg = <0xf101600 0x1000>;
+			calibration_address = <0>;
+			location-id = "s7ST";
+			location-name = "DVFM SCC1";
+			offset = <441580>;
+			scc = <1>;
+			scc_tmp_sen_rslt = <136>;
+			slope = <11801>;
+		};
+
+		/* The GPU's two power states, the parents of the ADT's GPU gate (device-clocks GFX, byte 12/13 of its
+		 * entry = power-state register indices 9 and 10): the same two registers as on the A5.  Both read 0x300
+		 * (off) at boot.  apple-sgx enables them in this order. */
+		gfx_sys_ps: gfx-sys-ps@f101024 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf101024 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "gfx_sys_ps";
+		};
+
+		gfx_ps: gfx-ps@f101028 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf101028 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "gfx_ps";
+		};
+
+		/* PowerVR SGX554MP4 (ADT /arm-io/sgx, "gpu,s5l8955x", same window and IRQ 49 as the A5's).  With the two
+		 * gates on, the master bank answers CORE_ID 0x011a4301, revision 1.2.5.  The ADT's second window
+		 * (0x3f10b000) reads zero and is left out.  docs/research/p102-gpu.md.
+		 * P103: the SGX554 variant.  It binds and touches nothing until asked:
+		 * apple_sgx.stage=1..3 (docs/research/p103-gpu.md); apple/sgx554.fw from
+		 * scripts/extract-sgx554-firmware.py and the user's own kernelcache. */
+		sgx: gpu@5100000 {
+			compatible = "apple,s5l8955x-sgx";
+			reg = <0x5100000 0x18000>;
+			interrupts = <49>;
+			clocks = <&gfx_sys_ps>, <&gfx_ps>;
+			clock-names = "gfx_sys", "gfx";
+		};
+
+		/* P103: OFF.  The same controller and windows, but the 32 GB P103 measures 4 CAUs of 1056 blocks x
+		 * 256 pages x 16 KiB per bus (page bits 8, block bits 11), not the P102's 2088 x 128 that
+		 * mtd-apple-h2fmi's "apple,s5l8955x-fmi" geometry assumes.  docs/research/p103-status.md.
+		 * P102's note: two Hynix PPN packages (ADT /arm-io/flash-controller0, "fmi,s5l8955x"), CE0 of each bus,
+		 * 4 CAUs of 2088 blocks x 128 pages x 16 KiB each (~32 GB).  Same six windows as the A5's, in the ADT's
+		 * order: FMI, FMC, ECC for bus 0, then bus 1.  Interrupts 33 and 34 (unused, the driver polls).
+		 * PMGR gates (A6X): FMI0 0x3f1010c8, FMI0-BCH 0xcc, FMI1 0xd0, FMI1-BCH 0xd4, FMI-DLL 0xd8.
+		 * The driver turns nothing on: iBEC's own NAND init (the "nand" step of the autogo trampoline,
+		 * scripts/patch-ibec-autogo-p102.py) has to have run, or every PPN command reports an error.
+		 * Read-only.  docs/research/p102-nand.md. */
+		nand: flash-controller@1200000 {
+			compatible = "apple,s5l8955x-fmi";
+			reg = <0x1200000 0x1000>,	/* FMI0 */
+			      <0x1240000 0x1000>,	/* FMC0 */
+			      <0x1280000 0x1000>,	/* ECC0 */
+			      <0x1300000 0x1000>,	/* FMI1 */
+			      <0x1340000 0x1000>,	/* FMC1 */
+			      <0x1380000 0x1000>;	/* ECC1 */
+			interrupts = <33>, <34>;
+			status = "disabled";
+		};
+
+		/* i2c2 (ADT /arm-io/i2c2, IRQ 0x14): the motion sensor, accelerometer,lis331dlh at 0x19 (an ST
+		 * LIS331DLH, upstream st_accel).  Its clock gate is on from iBoot.  The mount matrix takes the chip's
+		 * axes to the screen's (x right, y up away from Home, z out), measured on a P103 by turning it. */
+		i2c2: i2c@3400000 {
+			compatible = "apple,s5l8940x-i2c";
+			reg = <0x3400000 0x1000>;
+			clock-frequency = <100000>;
+			interrupt-parent = <&aic>;
+			interrupts = <20>;
+			clocks = <&refclk24mhz>;
+			clock-names = "i2c";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			accelerometer@19 {
+				compatible = "st,lis331dlh-accel";
+				reg = <0x19>;
+				mount-matrix = "1", "0", "0",
+					       "0", "-1", "0",
+					       "0", "0", "1";
+			};
+		};
+
+		/* Speakers: MCA0 -> two CS35L19 amplifiers on i2c0, as on the iPad mini, with the A6X's NCO control
+		 * sequence and CDMA version 5 (s5l-audio, "apple,s5l8955x-audio"; docs/research/p103-audio.md).
+		 * pmgr/device-clocks: AUDIO (power state 0x28) is the parent of both port gates; CDMA (0x1f) is on
+		 * from iBoot and held on.  clock-output-names must be the node's name: clk-s5l8940x-pmgr registers
+		 * each gate under its node name, and a child finds its parent by the parent's clock-output-names,
+		 * so any other name leaves i2s1-ps and mca-ps orphaned and the audio node never probes. */
+		audio_ps: audio-ps@f1010a0 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf1010a0 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "audio-ps";
+		};
+
+		i2s1_ps: i2s1-ps@f1010a8 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf1010a8 0x4>;
+			clocks = <&audio_ps>;
+			clock-output-names = "i2s1-ps";
+		};
+
+		mca_ps: mca-ps@f1010e0 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf1010e0 0x4>;
+			clocks = <&audio_ps>;
+			clock-output-names = "mca-ps";
+		};
+
+		cdma_ps: cdma-ps@f10107c {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf10107c 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "cdma-ps";
+		};
+
+		/* MCA0, I2S1 (MCLK only), AE2 MCS and ACS, the i2s-switch, the PMGR NCO bank (7 x 16 bytes at
+		 * PMGR + 0x2b0), CDMA window 0. */
+		audio: audio-controller@4196000 {
+			compatible = "apple,s5l8955x-audio";
+			reg = <0x4196000 0x1000>, <0x4191000 0x1000>,
+			      <0x41e0000 0x1000>, <0x41a0000 0x1000>,
+			      <0xfa01000 0x1000>, <0xf1002b0 0x70>,
+			      <0x7000000 0x2d000>;
+			reg-names = "mca", "i2s", "mcs", "acs", "switch", "nco", "cdma";
+			clocks = <&mca_ps>, <&i2s1_ps>, <&cdma_ps>;
+			clock-names = "mca", "i2s", "cdma";
+			#clock-cells = <0>;
+			#sound-dai-cells = <0>;
+			/* ADT mca0 dma-channels: TX channel 0x23, request line 0xb */
+			apple,dma-channel = <0x23 0xb>;
+			/* PLL4 1026 MHz / 3, from iBoot's clock setup */
+			apple,nco-reference-hz = <342000000>;
+			apple,speaker-amps = <&spk_left>, <&spk_right>;
+		};
+
+		cpufreq: cpufreq@f101700 {
+			compatible = "apple,s5l8955x-cpufreq";
+			/* PMGR performance-state selector; the AMC (ADT 0x0f800000) page from offset 0x200 */
+			reg = <0xf101700 0x4>, <0xf800200 0x240>;
+			/* iOS's AMC 0x20c / 0x438 values above the lowest CPU state (ADT amc-optmradjen, amc-pwrmntparam) */
+			apple,amc-values = <0x20400100 0x100010ff>;
+		};
+
+		tempsensor: tempsensor@f10c000 {
+			compatible = "apple,s5l8955x-tempsensor";
+			reg = <0xf10c000 0x80>;
+			#thermal-sensor-cells = <1>;
+		};
+
+		sochot: sochot@f10d000 {
+			compatible = "sochot,s5l8955x";
+			device_type = "sochot";
+			reg = <0xf10d000 0x1000>;
+			interrupt-parent = <&aic>;
+			interrupts = <112 113>;
+			assert_count_0 = <12>;
+			assert_count_1 = <16>;
+			deassert_count_0 = <20>;
+			deassert_count_1 = <24>;
+			failsafe_ctrl = <3473423>;
+			gfx_divider_0 = "$";
+			gfx_divider_1 = "(";
+			mitigation_mode = <0>;
+			scc_divider_0 = ",";
+			scc_divider_1 = "0";
+			sochot_ctl = <0>;
+			sochot_temp0 = "i";
+			sochot_temp1 = "s";
+			trip_temp_0 = <4>;
+			trip_temp_1 = <8>;
+		};
+
+		sccdebug: sccdebug@d220400 {
+			device_type = "sccdebug";
+			reg = <0xd220400 0x400 0xd220800 0x400 0xd226000 0x1000>;
+		};
+
+		cpu_debug_interface: cpu_debug_interface {
+			device_type = "cpu-debug-interface";
+			cpu_halt = [00 10 20 0d 00 04 00 00 14 00 00 00 03 00 00 00];
+			enable_alt_trace = [00 00 22 0d 00 64 00 00 30 60 00 00 01 00 00 00 00 60 00 00 00 00 00 00 00 05 00 00 14 00 00 00 00 09 00 00 14 00 00 00 2c 04 00 00 00 00 00 00 2c 08 00 00 00 00 00 00 30 60 00 00 01 01 00 00];
+			enable_trace = [00 00 22 0d 00 64 00 00 30 60 00 00 01 00 00 00 00 05 00 00 11 00 00 00 00 09 00 00 11 00 00 00 2c 04 00 00 91 00 00 00 2c 08 00 00 91 00 00 00 30 60 00 00 01 01 00 00];
+			trace_halt = [00 60 22 0d 00 04 00 00 00 00 00 00 01 00 00 00];
+		};
+
+	};
+
+};

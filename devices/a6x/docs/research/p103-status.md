@@ -38,9 +38,11 @@ hole it reserved for itself).
   NVRAM has to be inside the firmware image: `scripts/trx-add-nvram.py <fw.trx> <nvram.txt> <out>` with the
   firmware and NVRAM of the module iOS uses on that unit.  The 4-way handshake offload is unreliable: use
   `brcmfmac feature_disable=0x2000` (host supplicant).  Scans 2.4 and 5 GHz, joins WPA2.
-- Touch: not working in the confirmed boot. Stage 2 logged `no /lib/firmware/P103.mtprops or mtcal.bin,
-  not started`; therefore `z2-boot -J` did not run. The P103 firmware and calibration path still needs
-  to be supplied and tested before judging the digitizer driver.
+- Touch: working through the Linux input path in a later P103 RAM boot. With this iPad's `P103.mtprops`
+  and panel `mtcal.bin`, `z2-boot -J` loaded firmware and calibration and reached `READY`. Linux registered
+  `S5L8940X Capacitive TouchScreen` as `event0`; a 20-second capture while the panel was touched recorded
+  33 contact starts/releases and coordinates. UI orientation and edge behavior still need checking. See
+  [touch bring-up](../touch-bringup.md). The earlier boot skipped touch because both files were absent.
 - Buttons: Home 0, Hold 1, Volume Up 3, Volume Down 12 (SoC GPIO, active low), as on the P102.
 - Accelerometer: `iio:device*`, flat reads about (0, 0, -1 g) before the mount matrix.
 - Battery gauge (HDQ), backlight (D2018 WLED: 11-bit value, 0xd8 bits 10:3 then 0xd9 bits 2:0; 0xdc = 0x3f).

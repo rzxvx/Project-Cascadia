@@ -14,7 +14,7 @@ Photos and screenshots of every device: [gallery/](gallery/README.md).
 | Device | Model | Chip | What works | Start here |
 |---|---|---|---|---|
 | iPad mini 1 (Wi-Fi) | iPad2,5 / A1432 / p105ap | Apple A5 (S5L8942X) | Linux 6.12: both cores, both cameras, usb-host, touch, Wi-Fi, Bluetooth, speakers, battery, the GPU (OpenGL ES 2.0 / GL 2.1), a Wayland desktop (labwc); on the iPad's own NAND next to iOS 8.4.1 (the only version checked), started from the Cascadia app without a computer (or over the cable from an NFS root); iOS's files readable | [devices/a5](devices/a5/README.md) · [quickstart](devices/a5/docs/QUICKSTART.md) |
-| iPad 4 (Wi-Fi + Cellular) | iPad3,6 / P103AP | Apple A6X (S5L8955X) | Experimental: Linux 6.12 boots from RAM and is reachable over USB Ethernet/SSH; touchscreen did not start because P103 touch firmware/calibration was missing. Other peripherals not yet checked on this unit | [devices/a6x](devices/a6x/README.md) · [P103 status](devices/a6x/docs/research/p103-status.md) |
+| iPad 4 (Wi-Fi + Cellular) | iPad3,6 / P103AP | Apple A6X (S5L8955X) | Experimental: Linux 6.12 RAM boot over USB Ethernet/SSH; Z2 touch firmware loads and Linux receives multitouch events. Other peripherals not yet checked on this unit | [devices/a6x](devices/a6x/README.md) · [roadmap](devices/a6x/ROADMAP.md) |
 | iPad 2 (Wi-Fi) | iPad2,1 / A1395 / k93ap | Apple A5 (S5L8940X) | Linux 6.12: both cores, touch, Wi-Fi, Bluetooth, the speaker, headphones, the built-in and a headset's microphone, both cameras, the volume buttons, battery and charging, sensors (autorotate), the GPU, XFCE over NFS; boots from its jailbroken iOS without a computer | [K93 bring-up](devices/a5/docs/k93-bringup.md) |
 | iPhone XR | iPhone11,8 / N841AP | Apple A12 (T8020) | as its author reports it: Linux 7.3, framebuffer, touch, USB networking/SSH, Wi-Fi, UART Bluetooth, Debian/XFCE over NFS -- not built or tested by the maintainer | [devices/a12](devices/a12/README.md) · [Debian/XFCE](devices/a12/DEBIAN_XFCE_NFS.md) |
 | iPad 7 (Wi-Fi + Cellular) | iPad7,11 / J171AP + iPad7,12 / J172AP | Apple A10 (T8010) | an open boot chain (checkm8 by gaster, patched iBSS, m1n1, no checkra1n); Linux 7.2 over USB (shell, network, SSH), the internal NVMe (read-only), battery, multi-touch with the on-screen keyboard, Alpine on its own 10 GB partition next to iPadOS (APFS shrunk by iPadOS itself), the Mac's internet over USB, labwc (Wayland) drawn by the CPU, GPU, Wi-Fi and Bluetooth; sound and rotation in progress | [devices/a10](devices/a10/README.md) |
@@ -94,8 +94,9 @@ your machine.
   built-in and a headset's microphone and both cameras included.
   [devices/a5/docs/k93-bringup.md](devices/a5/docs/k93-bringup.md)
 - **iPad 4 Cellular (A6X)** — experimental P103 bring-up: Linux 6.12 boots
-  from RAM over USB; touch firmware/calibration and the automated boot flow
-  remain open. See [devices/a6x](devices/a6x/README.md) and its
+  from RAM over USB and Linux receives touch input; orientation and the
+  automated boot flow remain open. See [devices/a6x](devices/a6x/README.md), the
+  [roadmap](devices/a6x/ROADMAP.md) and
   [P103 bring-up notes](devices/a6x/docs/research/p103-status.md).
 - **iPad 7 (A10)** — bring-up started 2026-11-22: Linux over USB with the
   NVMe, touch, Alpine on its own partition, Wi-Fi & Bluetooth, labwc and GPU up
