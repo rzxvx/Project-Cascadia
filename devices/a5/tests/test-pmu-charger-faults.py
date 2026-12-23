@@ -66,12 +66,15 @@ static void mutex_unlock(struct mutex *m) {assert(m->held);m->held=0;}
 static int writes, reads, fail_write, fail_read, missing, temp_error;
 static int temperature=250, put_count, scheduled;
 static u8 regs[256];
+struct pmu_chg_variant;
+VARIANTS
+static const struct pmu_chg_variant *var=&pmu_chg_d1946;
 static struct power_supply battery;
 static int regmap_write(struct regmap *m,unsigned int r,unsigned int v) {
- (void)m;assert(r==0x3d);writes++;if(fail_write)return -EIO;regs[r]=v;return 0;
+ (void)m;assert(r==var->ilim);writes++;if(fail_write)return -EIO;regs[r]=v;return 0;
 }
 static int regmap_read(struct regmap *m,unsigned int r,unsigned int *v) {
- (void)m;assert(r==0x3d||r==0x0a);reads++;if(fail_read)return -EIO;*v=regs[r];return 0;
+ (void)m;assert(r==var->ilim||r==var->status);reads++;if(fail_read)return -EIO;*v=regs[r];return 0;
 }
 static struct power_supply *power_supply_get_by_name(const char *name) {(void)name;return missing?NULL:&battery;}
 static int power_supply_get_property(struct power_supply *p,int prop,union power_supply_propval *v) {
@@ -85,17 +88,21 @@ static void schedule_delayed_work(struct delayed_work *w,unsigned int delay) {(v
 static bool armed;
 static int max_input_ma=1000;
 '''
+        variants = re.search(r'struct pmu_chg_variant \{.*?\n\};', src, re.S).group() + '\n'
+        variants += '\n'.join(re.findall(r'^static const struct pmu_chg_variant .*;$', src, re.M))
+        fixture = fixture.replace('struct pmu_chg_variant;\nVARIANTS', variants)
         fixture += '\n'.join(re.findall(r'^#define .*$', src, re.M)) + '\n'
         fixture += re.search(r'struct pmu_chg \{.*?\n\};', src, re.S).group() + '\n'
-        for name in ['pmu_chg_ma_to_code', 'pmu_chg_code_to_ma', 'pmu_chg_write',
+        for name in ['pmu_chg_d2018_correct', 'pmu_chg_ma_to_code', 'pmu_chg_code_to_ma', 'pmu_chg_write',
                      'pmu_chg_read', 'pmu_chg_sagged', 'pmu_chg_ramp',
                      'pmu_chg_battery_hot', 'pmu_chg_target', 'pmu_chg_work']:
             fixture += function(src, name) + '\n'
         fixture += r'''
 int main(int argc,char **argv) {
  assert(argc==2);int which=atoi(argv[1]);
- struct pmu_chg c={.req_ma=500,.ceiling=0xff,.probe_code=2};
- regs[0x0a]=0x40;regs[0x3d]=2;
+ if(which>=7)var=&pmu_chg_d2018;
+ struct pmu_chg c={.v=var,.rev=0x49,.req_ma=500,.ceiling=0xff,.probe_code=2};
+ regs[var->status]=0x40;regs[var->ilim]=2;
  switch(which) {
  case 0: /* Disarmed must never ramp. */
   pmu_chg_work(&c.work.work);assert(writes==0);break;
@@ -117,6 +124,18 @@ int main(int argc,char **argv) {
   missing=1;assert(pmu_chg_target(&c)==2 && c.hot);
   missing=0;temperature=420;assert(pmu_chg_target(&c)==2 && c.hot);
   temperature=390;assert(pmu_chg_target(&c)==0x22 && !c.hot);break;
+ case 7: /* D2018: 0x42 and 0x0b, 500mA then 1000mA as read back on a P103. */
+  armed=true;pmu_chg_work(&c.work.work);assert(regs[0x42]==0x23 && writes==5);
+  c.req_ma=1000;pmu_chg_work(&c.work.work);assert(regs[0x42]==0x4c && regs[0x3d]==0);
+  regs[0x0b]=0;regs[0x42]=2;writes=0;pmu_chg_work(&c.work.work);assert(writes==0 && !c.online);break;
+ case 8: /* D2018: the PMU's own drop to 0x02 backs off 8 codes until unplugged. */
+  c.req_ma=1000;armed=true;pmu_chg_work(&c.work.work);regs[0x42]=2;
+  pmu_chg_work(&c.work.work);assert(regs[0x42]==0x44 && c.ceiling==0x44);break;
+ case 9: /* D2018: iBEC's correction by chip revision, never under 0x02. */
+  assert(pmu_chg_ma_to_code(&c,50)==2 && pmu_chg_ma_to_code(&c,100)==2 && pmu_chg_ma_to_code(&c,2100)==0xa5);
+  c.rev=0x39;assert(pmu_chg_ma_to_code(&c,500)==0x22 && pmu_chg_ma_to_code(&c,1000)==0x48 && pmu_chg_ma_to_code(&c,2100)==0x9c);
+  c.rev=0x48;assert(pmu_chg_ma_to_code(&c,1000)==0x48);
+  c.rev=0x41;assert(pmu_chg_ma_to_code(&c,1000)==0x4a);break;
  default:assert(0);
  }
  assert(!c.lock.held);puts("PASS synthetic I/O; no physical cutoff claim");return 0;
@@ -145,6 +164,9 @@ int main(int argc,char **argv) {
     def test_failed_disarm_restore(self): self.case(4)
     def test_disarm_without_status_reads(self): self.case(5)
     def test_error_hysteresis(self): self.case(6)
+    def test_d2018_registers(self): self.case(7)
+    def test_d2018_sag(self): self.case(8)
+    def test_d2018_revisions(self): self.case(9)
 
 
 if __name__ == '__main__':
