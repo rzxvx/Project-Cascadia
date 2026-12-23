@@ -67,11 +67,16 @@ find_if() {
     return 0
 }
 
+same_gadget() {
+    [ "$OS" = Darwin ] || [ "$(cat "/sys/class/net/$1/address" 2>/dev/null)" = "$MAC" ]
+}
+
 has_ip() {
     if [ "$OS" = Darwin ]; then
         ifconfig "$1" 2>/dev/null | grep -q "inet $IP_HOST "
     else
-        ip -4 addr show dev "$1" 2>/dev/null | grep -q "inet $IP_HOST/"
+        same_gadget "$1" && ip -4 addr show dev "$1" 2>/dev/null |
+            awk -v want="$IP_HOST/24" '$1 == "inet" && $2 == want { found=1 } END { exit !found }'
     fi
 }
 
@@ -83,42 +88,76 @@ has_ip() {
 # So NM is told about the link instead: one profile, cascadia-usb, bound to
 # the gadget's MAC, 10.55.0.1/24, never a default route, no IPv6.  NM then puts
 # the address on by itself every time the interface appears -- including the
-# re-enumerations after this script has exited.  Made once, kept; remove with
-#   sudo nmcli connection delete cascadia-usb
+# re-enumerations after this script has exited. Made once and kept. If a
+# profile by that name already exists, check its UUID and settings first.
 NM_PROFILE=cascadia-usb
 nm_running() {
-    command -v nmcli >/dev/null 2>&1 && nmcli -t -f RUNNING general 2>/dev/null | grep -q running
+    command -v nmcli >/dev/null 2>&1 && LC_ALL=C nmcli -t -f RUNNING general 2>/dev/null | grep -qx running
 }
+
+# Names need not be unique. Never activate or edit a profile belonging to
+# another board, or mistake a failed lookup for permission to create one.
+nm_ids() {
+    nmcli -t -f NAME,UUID connection show 2>/dev/null |
+        awk -F: -v name="$NM_PROFILE" '$1 == name && NF == 2 { print $2 }'
+}
+warned=0
 nm_assign() {
-    if ! nmcli -t -f NAME connection show 2>/dev/null | grep -qx "$NM_PROFILE"; then
+    local id settings
+    id=$(nm_ids) || return 1
+    if [ -z "$id" ]; then
         echo "    NetworkManager: adding connection '$NM_PROFILE' ($MAC -> $IP_HOST/24, no default route)"
         sudo nmcli connection add type ethernet con-name "$NM_PROFILE" ifname '*' \
             ethernet.mac-address "$MAC" ipv4.method manual ipv4.addresses "$IP_HOST/24" \
             ipv4.never-default yes ipv6.method ignore \
             connection.autoconnect yes connection.autoconnect-priority 100 >/dev/null || return 1
+        id=$(nm_ids) || return 1
+    fi
+    if [[ ! "$id" =~ ^[0-9A-Fa-f-]{36}$ ]] ||
+       ! settings=$(LC_ALL=C nmcli -e no -g 802-3-ethernet.mac-address,ipv4.method,ipv4.addresses,ipv4.never-default,ipv6.method \
+           connection show uuid "$id" 2>/dev/null | tr 'A-F' 'a-f') ||
+       [ "$settings" != "$(printf '%s\n' "$MAC" manual "$IP_HOST/24" yes ignore)" ]; then
+        if [ "$warned" = 0 ]; then
+            echo "    NetworkManager: '$NM_PROFILE' is ambiguous or does not match $MAC and $IP_HOST/24." >&2
+            echo "    Leaving the profile alone. Trying a temporary address on $1." >&2
+            warned=1
+        fi
+        return 1
     fi
     # An older version of this script marked the interface unmanaged; undo
     # that, then hand it the profile instead of whatever NM had started.
+    same_gadget "$1" || return 1
     sudo nmcli device set "$1" managed yes 2>/dev/null || true
-    sudo nmcli connection up "$NM_PROFILE" ifname "$1" >/dev/null
+    same_gadget "$1" || return 1
+    sudo nmcli --wait 5 connection up uuid "$id" ifname "$1" >/dev/null
 }
 
 assign() {
     if [ "$OS" = Darwin ]; then
         sudo ifconfig "$1" "$IP_HOST" netmask 255.255.255.0 up
-    elif nm_running && nm_assign "$1"; then
+    elif nm_running && nm_assign "$1" && has_ip "$1"; then
         :
     else
-        sudo ip addr replace "$IP_HOST/24" dev "$1"
+        same_gadget "$1" || return 1
+        sudo ip addr replace "$IP_HOST/24" dev "$1" || return 1
+        same_gadget "$1" || return 1
         sudo ip link set "$1" up
     fi
+}
+
+ensure_ip() {
+    has_ip "$1" && return 0
+    # A successful command is no guarantee that this is still the same link.
+    assign "$1" || return 1
+    has_ip "$1" || return 1
+    echo "    $1 = $IP_HOST/24"
 }
 
 answers() {
     if [ "$OS" = Darwin ]; then
         ping -c 1 -t 1 "$IP_DEV" >/dev/null 2>&1
     else
-        ping -c 1 -W 1 "$IP_DEV" >/dev/null 2>&1
+        ping -I "$1" -c 1 -W 1 "$IP_DEV" >/dev/null 2>&1
     fi
 }
 
@@ -133,10 +172,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
         # interface, and the address goes with it.
         # Not fatal: the interface can vanish between finding it and
         # configuring it, which is exactly the re-enumeration being waited out.
-        if ! has_ip "$IF"; then
-            if assign "$IF"; then echo "    $IF = $IP_HOST/24"; fi
-        fi
-        if answers; then
+        if ensure_ip "$IF" && answers "$IF" && has_ip "$IF"; then
             echo "==> link: $IP_DEV answers"
             # Plain ssh: the host key is baked into the image now and stays put
             # across boots, so there is nothing to switch checking off for.
@@ -147,9 +183,18 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     sleep 1
 done
 
-if [ -z "$last" ]; then
+IF=$(find_if)
+if [ -z "$IF" ] && [ -z "$last" ]; then
     echo "error: no interface with MAC $MAC appeared in ${LINK_WAIT}s --" >&2
     echo "       the gadget never enumerated as a network device." >&2
+elif [ -z "$IF" ]; then
+    echo "error: the USB network interface disappeared (last seen as $last)." >&2
+elif [ -z "$last" ]; then
+    echo "error: $IF appeared just as the wait expired. Retry the link." >&2
+elif [ "$IF" != "$last" ]; then
+    echo "error: the USB network interface changed from $last to $IF at timeout. Retry the link." >&2
+elif ! has_ip "$IF"; then
+    echo "error: could not confirm $IP_HOST/24 on $IF. Check the USB link and address settings." >&2
 else
     echo "error: $last has $IP_HOST, but $IP_DEV never answered." >&2
 fi
