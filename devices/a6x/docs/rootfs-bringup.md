@@ -26,10 +26,15 @@ have to be in the built-in rootfs **before** the kernel is compiled.
    Preserve the expected SHA-256 values from `touch-bringup.md`.
 4. Place `/lib/firmware/apple/sgx554.fw` in the tree. The IPSW extractor now
    derives this file from the P103 kernelcache with section hash checks.
-5. After the first USB/SSH boot, identify this unit's BCM4334 Wi-Fi/Bluetooth
-   module before selecting a TRX/NVRAM pair and patchram. The P103 IPSW
-   contains Centennial and Randall candidates, not the Borg image used by the
-   A5 example. The Wi-Fi image needs matching NVRAM appended for USB brcmfmac.
+5. The first USB/SSH boot identified this unit's BCM4334 as
+   `M=HEIN m=6.9 V=m`. Centennial firmware with `heineken-m-ms.txt` appended
+   brought up `wlan0` and scanned 2.4/5 GHz networks. Confirm its RF
+   calibration and association before treating the selection as final. The
+   P103 IPSW also contains Randall candidates; other units may differ.
+   Bluetooth answers HCI without patchram on this unit. Centennial-Murata
+   patchram loads, but after reload the controller reports a default address
+   and BlueZ does not see it. The cause is not yet isolated, so the patchram
+   remains out of the RAM image.
 6. Keep P103 NAND read-only and optional during the first main-tree RAM boot.
 
 ## Order of work
@@ -40,9 +45,9 @@ It also includes `mount.nfs`; `./cascadia ipad4 nfs on` writes the host export
 and `build/keep/etc/nfsroot`, which rootfs copies into the next built-in
 initramfs. Run `./cascadia ipad4 build` after changing NFS state. The P103
 source build now produces a DTB, zImage and loader with that rootfs embedded.
-The new bundle has booted on the P103 via a manual ipwnder/iBEC handoff and
-answered over USB/SSH. `./cascadia ipad4 flash` follows that sequence; its
-revised one-command path still needs an end-to-end check from clean DFU.
+The P103 bundle has booted through both clean DFU and kDFU. The NFS root now
+mounts over USB at boot, and the iPad's package database contains packages
+installed with `apk`. Keep NAND optional and read-only during this work.
 
 The source clone on the current macOS volume reported case-colliding Linux
 filenames. A clean kernel build must account for that filesystem behavior.

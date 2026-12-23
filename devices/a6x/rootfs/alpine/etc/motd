@@ -1,6 +1,9 @@
-Welcome to Alpine on Apple @MODEL@.
+Cascadia on @MODEL@
+Root: @ROOT@
 
-  USB network and SSH are available; @ROOT@
-  Touch events have been observed on P103. Other peripherals are experimental.
-
-  ssh root@10.55.0.2   connect from the host after ./cascadia ipad4 link
+  ssh root@10.55.0.2    USB link; run ./cascadia ipad4 link on the host
+  3 fingers held       show or hide the on-screen keyboard
+  wifi                 status, scan, connect (matching firmware required)
+  bluetooth            status, power, scan (experimental)
+  aplay -l              list audio devices
+  reboot                restart; poweroff is not supported on A6X yet

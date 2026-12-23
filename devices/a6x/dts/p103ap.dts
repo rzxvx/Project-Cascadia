@@ -32,7 +32,7 @@
 	chosen {
 		/* As p102ap; gadget MACs pinned (...:01 host, ...:02 device), locally administered,
 		 * a 03 board byte so a P102 and a P103 on one host do not collide. */
-		bootargs = "fbcon=rotate:1 earlycon=s3c6400,0x32500000 keep_bootcon root=/dev/ram0 rw rootwait panic=10 loglevel=8 ignore_loglevel g_cdc.host_addr=02:10:5a:03:00:01 g_cdc.dev_addr=02:10:5a:03:00:02";
+		bootargs = "fbcon=rotate:1 earlycon=s3c6400,0x32500000 keep_bootcon root=/dev/ram0 rw rootwait panic=10 loglevel=8 ignore_loglevel brcmfmac.feature_disable=0x2000 g_cdc.host_addr=02:10:5a:03:00:01 g_cdc.dev_addr=02:10:5a:03:00:02";
 		linux,initrd-start = <0x88000000>;
 		linux,initrd-end   = <0x88000000>;
 	};

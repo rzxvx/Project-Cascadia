@@ -7,13 +7,13 @@ kernel config, firmware extraction, an Alpine rootfs builder and host commands.
 The kernel and boot-chain build flow is available as an experimental source
 build. Its new image booted on the P103 and answered over USB/SSH.
 
-The first confirmed result on the current P103 is Linux 6.12 booted from RAM
-and reachable over USB Ethernet/SSH. The touchscreen did not start because
-`P103.mtprops` and `mtcal.bin` were missing from the ramdisk. Both matching
-files have since been captured from this iPad, added to a rebuilt P103 RAM
-image, and used to start the Z2 controller. Linux registered the touchscreen
-and reported multitouch events. Other peripherals have not yet been checked on
-this unit. The revised one-command boot flow still needs an end-to-end check.
+The current P103 boots Linux 6.12 from RAM and answers over USB Ethernet/SSH.
+With its panel calibration in the image, touch and the on-screen keyboard work;
+stereo audio was heard, Wi-Fi scanned nearby networks, and Bluetooth answered
+HCI commands. Both clean-DFU and kDFU boot paths have reached Linux. An NFS
+root boots over USB and `apk` installs packages there. Wi-Fi association and
+Bluetooth pairing still need device tests. See the [roadmap](ROADMAP.md) for
+individual checks.
 
 The research notes were carried over from **danrogit**'s
 [`cascadia-ipad4-a6x` fork, `ipad4-p103` branch](https://github.com/danrogit/cascadia-ipad4-a6x/tree/ipad4-p103),
@@ -48,9 +48,8 @@ On macOS, `boot` prepares ipwnder and gaster automatically. If the USB link
 does not come up, run `./cascadia ipad4 link` in a terminal; it may ask for the
 Mac's administrator password to set `10.55.0.1/24`. Then connect with
 `ssh -i ~/.ssh/cascadia root@10.55.0.2` (use the private key matching the
-public key embedded by `rootfs`). A built image reached Linux 6.12 and SSH on
-our P103 through the same step-by-step USB handoff. The revised one-command
-`boot` still needs its own end-to-end repeat.
+public key embedded by `rootfs`). Both the clean-DFU `boot` command and the
+`boot --kdfu` path from jailbroken iOS have reached Linux on the P103.
 
 **Touch is optional for this first boot.** With this iPad running jailbroken
 iOS and OpenSSH, run `./cascadia ipad4 mtcal` over USB or set
@@ -76,9 +75,10 @@ stock P103 iBSS, iBEC, DeviceTree and kernelcache inputs, then extracts
 touch firmware, both Wi-Fi module firmware families and their NVRAM files,
 Bluetooth patchram candidates, the SGX554 microkernel and the cellular modem
 package. Outputs stay under the ignored `devices/a6x/build/firmware/`.
-The matching local IPSW completed this extraction successfully. The Wi-Fi and
-Bluetooth module must be identified before choosing one candidate, and the
-per-panel `mtcal.bin` still comes from this iPad's iOS.
+The matching local IPSW completed this extraction successfully. Match Wi-Fi
+and Bluetooth candidates to each unit's module before building an image; the
+per-panel `mtcal.bin` comes from that iPad's iOS. The pair tested on this P103
+is described below.
 The SGX554 extractor is adapted from danrogit's fork and retains its credit.
 Camera ISP files still need P103-specific sensor identification and extraction.
 
@@ -94,8 +94,43 @@ console scripts, SSH, the A6X Z2 touch helper and P103 firmware under ignored
 `devices/a6x/build/initramfs-root/`. It embeds this panel's calibration when
 `./cascadia ipad4 mtcal` has captured it. The boot scripts
 and Z2 helper were adapted from danrogit's P103 work; their source lives here
-under `initramfs/` and `tools/`. The Wi-Fi module remains to be identified
-before adding a matching TRX/NVRAM pair to the image.
+under `initramfs/` and `tools/`. The RAM image also includes `iw`,
+`wpa_supplicant`, `fbkeyboard` with its font, `touchd` (three-finger keyboard
+toggle and idle dimming), BlueZ/D-Bus, ALSA tools, I2C tools and udev. On the
+console, hold three fingers on the touchscreen to show or hide the keyboard.
+The keyboard needs this panel's `mtcal.bin` and working touch events.
+
+Wi-Fi needs the **matching** firmware and NVRAM for this unit's BCM4334 module.
+The P103 IPSW contains Centennial and Randall variants. Once the hardware
+variant is known, build the RAM image with, for example:
+
+```sh
+P103_WIFI_MODULE=centennial P103_WIFI_NVRAM=heineken-m-ms.txt \
+  ./cascadia ipad4 rootfs
+./cascadia ipad4 build
+```
+
+On the current P103, the USB chip reported `M=HEIN m=6.9 V=m`. This
+Centennial/`heineken-m-ms.txt` pair brought up `wlan0` and scanned five networks
+across 2.4 and 5 GHz in a RAM boot. Association and throughput still need a
+test. Choose the actual NVRAM filename under
+`devices/a6x/build/firmware/wifi/` for any other unit; this pair is **not** a
+P103-wide default. The builder appends that NVRAM to
+the matching TRX as required by USB brcmfmac. It uses a locally administered
+MAC address by default; set `P103_WIFI_MAC=xx:xx:xx:xx:xx:xx` to use this
+iPad's Wi-Fi address. In Linux, use `wifi scan`, `wifi connect SSID PASSWORD`
+and `wifi auto on`; remembered networks in a RAM boot disappear at reboot.
+Without a selected variant, Wi-Fi tools are present but no chip firmware is
+installed and `wlan0` is not expected.
+
+For Bluetooth, `P103_BT_MODULE=Centennial-Murata` (or the matching candidate
+listed in `build/firmware/bluetooth/`) embeds its patchram. This P103 answered
+HCI commands and BlueZ powered the controller without patchram. A five-second
+scan found no nearby discoverable devices. The Centennial-Murata patchram
+loaded and identified itself, but BlueZ lost the controller when it fell back
+to the chip's default address. The cause of the BlueZ failure is not yet
+isolated; keep patchram out of the image until the address and controller
+state are understood. Pairing remains unverified.
 
 Run `./cascadia ipad4 kernel` to fetch a separate Linux 6.12 source tree into
 `devices/a6x/build/linux`. Set `KERNEL_SRC=/path/to/linux` to use an existing
@@ -146,9 +181,9 @@ uses a plaintext iBEC without a KBAG. Both routes require the P103 staging
 bundle and loader produced by `./cascadia ipad4 build`. `flash`
 checks those inputs before touching USB and accepts `--ibss`, `--ibec`,
 `--bundle` and `--loader` for manual bring-up.
-The wrapper has passed a dry run with the new main-tree bundle. The same
-ipwnder, iBEC and bundle sequence booted Linux when run step by step; rerun the
-revised wrapper from clean DFU to check its full handoff.
+The clean-DFU and kDFU wrappers have both booted Linux on the P103. The NFS
+root also mounts at boot; the current iPad's `/` is served from the Mac over
+USB, and `apk` has installed `fastfetch` into that root.
 
-See the [roadmap](ROADMAP.md) for milestones and the recommended next step,
+See the [roadmap](ROADMAP.md) for the remaining device checks,
 and [P103 status](docs/research/p103-status.md) for detailed boot evidence.
