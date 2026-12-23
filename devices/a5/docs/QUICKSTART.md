@@ -323,10 +323,22 @@ IPSW` when it found it. On the iPad:
 ```sh
 wifi                          # where things stand, and what to type next
 wifi scan
-wifi connect "Home" secret    # leave the password out for an open network
+wifi connect-secure "Home"    # enter the password at the hidden prompt
+wifi connect "Home"           # reconnect to a saved network, or join an open one
 wifi auto on                  # join the remembered networks at every boot
 wifi forget "Home"
 ```
+
+For scripts, pipe one newline-terminated password line into
+`wifi connect-secure "Home"`. An empty or interrupted prompt stops the join.
+Menu authors can run `wifi supports-connect-secure` before prompting.
+Use the hidden terminal prompt if your desktop menu still passes passwords
+as command arguments.
+
+The legacy `wifi connect SSID PASSWORD` form is still accepted, but the
+password can be visible in shell history and the command's process arguments.
+Use `connect-secure` to keep it out of both. Protect saved network files as
+credentials because their derived keys can also be used to join.
 
 `iw` and `wpa_supplicant` are in the image, so Wi-Fi works from a RAM boot,
 with no cable network at all. Networks are remembered in `/etc/wifi/networks/`, a WPA password only

@@ -3,8 +3,8 @@
 #
 #   wifi                        where things stand, and what to type next
 #   wifi scan                   the networks in range
-#   wifi connect SSID [PASS]    join (open without PASS, or as remembered),
-#                               get an address, and remember the network
+#   wifi connect-secure SSID    prompt without echo, or read one line on stdin
+#   wifi connect SSID           join an open or remembered network
 #   wifi up                     join the remembered networks
 #   wifi down                   leave; stop wpa_supplicant and DHCP
 #   wifi forget SSID            drop a remembered network
@@ -19,6 +19,9 @@
 # Installed from the image into /usr/bin on every boot (initramfs/init), and
 # `wifi up` runs from stage 2 when /etc/wifi/auto exists.
 
+# Don't trace credentials. The legacy 'connect SSID PASS' form still exposes
+# PASS in the caller's command history and the wifi process arguments.
+set +ax
 IF=wlan0
 DIR=/etc/wifi
 NETS=$DIR/networks
@@ -31,8 +34,8 @@ die()  { printf 'wifi: %s\n' "$*" >&2; exit 1; }
 # The chip's power and bus below are the iPad mini's (BCM4334 on HSIC behind
 # EHCI).  The iPad 2's BCM4329 sits on SDIO, where brcmfmac and the MMC core
 # do the bring-up themselves; only the join part of this applies there.
-BOARD=$(cascadia-board 2>/dev/null || echo unknown)
-hexof() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n'; }
+BOARD=$(cascadia-board </dev/null 2>/dev/null || echo unknown)
+hexof() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
 
 need_tools() {
     command -v iw >/dev/null 2>&1 && command -v wpa_supplicant >/dev/null 2>&1 && return 0
@@ -89,6 +92,29 @@ need_if() {
 connected() { iw dev $IF link 2>/dev/null | grep -q '^Connected'; }
 addr4() { ip -4 addr show $IF 2>/dev/null | awk '/inet /{ print $2; exit }'; }
 
+# Serialize changing the clients, never the wait for a network. Close fd 9
+# in both daemons so a background join cannot block 'wifi down'.
+lock_join() {
+    mkdir -p "$RUN" || die "cannot create $RUN"
+    exec 9>"$RUN/join.lock"
+    flock 9 || die "cannot lock $RUN/join.lock"
+}
+
+unlock_join() { exec 9>&-; }
+
+# A daemon can return from the launch before its pidfile appears.
+wait_pid() {
+    tries=0
+    while [ ! -s "$1" ] && [ "$tries" -lt 20 ]; do
+        sleep 0.05; tries=$((tries + 1))
+    done
+    [ -s "$1" ]
+}
+
+same_join() {
+    [ -s "$RUN/wpa.pid" ] && [ "$(cat "$RUN/wpa.pid")" = "$joining" ]
+} 2>/dev/null
+
 stop() {
     for p in $RUN/udhcpc.pid $RUN/wpa.pid; do
         [ -s "$p" ] && kill "$(cat "$p")" 2>/dev/null
@@ -107,12 +133,42 @@ stop() {
     fi
 }
 
-# network_block SSID [PASS] -- one wpa_supplicant network, SSID in hex
+# Read before taking the join lock. An empty or interrupted secure prompt
+# must never become a request for an open or previously saved network.
+read_password() {
+    if [ -t 0 ]; then
+        tty_mode=$(stty -g) || die "cannot read terminal settings"
+        trap 'stty "$tty_mode"; printf "\n" >&2' EXIT
+        trap 'exit 1' HUP INT TERM TSTP
+        stty -echo || die "cannot hide input"
+        printf 'Wi-Fi password: ' >&2
+    fi
+    IFS= read -r pass || die "password entry cancelled"
+    if [ -t 0 ]; then
+        stty "$tty_mode" || die "cannot restore terminal settings"
+        trap - EXIT HUP INT TERM TSTP
+        printf '\n' >&2
+    fi
+}
+
+# Shell builtin printf preserves literal characters and leading spaces.
+# wpa_passphrase includes a plaintext comment in its output. Keep it inside
+# this subshell and return only a single validated key to the profile writer.
+derive_psk() {
+    [ "${#pass}" -ge 8 ] && [ "${#pass}" -le 63 ] || die "a WPA password is 8 to 63 bytes"
+    case "$pass" in
+        *"$(printf '\r')"*|*'
+'*) die "the password must fit on one line" ;;
+    esac
+    unset block
+    block=$(printf '%s\n' "$pass" | wpa_passphrase "$1" 2>/dev/null) || die "cannot derive WPA key"
+    printf '%s\n' "$block" | sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p'
+}
+
+# network_block SSID -- one wpa_supplicant network, SSID in hex
 network_block() {
     printf 'network={\n\tssid=%s\n\tscan_ssid=1\n' "$(hexof "$1")"
-    if [ -n "$2" ]; then
-        psk=$(wpa_passphrase "$1" "$2" 2>/dev/null | sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
-        [ -n "$psk" ] || die "a WPA password is 8 to 63 characters"
+    if [ -n "$psk" ]; then
         printf '\tkey_mgmt=WPA-PSK\n\tpsk=%s\n' "$psk"
     else
         printf '\tkey_mgmt=NONE\n'
@@ -120,40 +176,90 @@ network_block() {
     printf '}\n'
 }
 
-# start FILE... -- wpa_supplicant on these networks, then DHCP
-start() {
-    mkdir -p $RUN
-    { echo "ctrl_interface=$RUN/ctrl"; cat "$@"; } > $CONF
+# The live client can still join a forgotten network, even before DHCP
+# starts. Under join.lock, remove its whole block (including the PSK) from
+# the exact set passed to this supplicant. Leave unrelated joins alone.
+forget_live() {
+    [ -f "$CONF" ] || return 0
+    grep -q "^[[:space:]]*ssid=$1$" "$CONF" || return 0
+    tmp="$CONF.$$"
+    trap 'rm -f "$tmp"' EXIT
+    (umask 077; awk -v target="ssid=$1" '
+        NR == 1 { print; next }
+        { block = block $0 "\n" }
+        $1 == target { skip = 1 }
+        /^}$/ {
+            if (!skip) printf "%s", block
+            block = ""; skip = 0
+        }
+    ' "$CONF" >"$tmp") && mv "$tmp" "$CONF" || die "cannot update the active network list"
+    [ -s "$RUN/wpa.pid" ] || return 0
+    if grep -q '^network={' "$CONF" &&
+       reply=$(wpa_cli -p "$RUN/ctrl" -i "$IF" reconfigure 2>/dev/null) && [ "$reply" = OK ]; then
+        return 0
+    fi
+    # Last network or reload failed. Invalidate the waiting join as well.
     stop
-    wpa_supplicant -B -i $IF -c $CONF -P $RUN/wpa.pid >/dev/null 2>&1 \
+}
+
+# Caller holds join.lock while selecting profiles and starting the daemon.
+# start [--remember DEST] FILE... -- wpa_supplicant on these networks, then DHCP
+start() {
+    remember=
+    if [ "$1" = --remember ]; then remember=$2; shift 2; fi
+    (umask 077; { echo "ctrl_interface=$RUN/ctrl"; cat "$@"; } > $CONF) || die "cannot write $CONF"
+    stop
+    wpa_supplicant -B -i $IF -c $CONF -P $RUN/wpa.pid 9>&- >/dev/null 2>&1 \
         || die "wpa_supplicant did not start"
+    wait_pid "$RUN/wpa.pid" || die "missing wpa_supplicant pid"
+    joining=$(cat "$RUN/wpa.pid")
+    # Save a new network once the supplicant starts, still under the lock.
+    # Saving after the wait could undo a newer connect or forget.
+    if [ -n "$remember" ]; then
+        mv "$1" "$remember" || die "cannot remember network"
+    fi
     # brcmfmac starts with power save on, and then, after a minute or so
     # without traffic, the chip stops answering ARP: the iPad is up, but ssh
     # to it says "No route to host" until it sends something itself.  Off
     # costs a little battery; a device nobody can reach costs more.
     iw dev $IF set power_save off 2>/dev/null
-    i=0
+    unlock_join
+    late=0; i=0
     until connected; do
+        same_join || return 1
         if [ $i -ge 40 ]; then
             st=$(wpa_cli -p $RUN/ctrl -i $IF status 2>/dev/null | sed -n 's/^wpa_state=//p')
             say "not connected after 20 s (wpa_state ${st:-?})."
             [ "$st" = "4WAY_HANDSHAKE" ] || [ "$st" = "DISCONNECTED" ] \
                 && say "With a password that usually means a wrong one."
-            say "Still trying in the background; 'wifi down' stops it."
-            return 1
+            late=1
+            break
         fi
         sleep 0.5; i=$((i + 1))
     done
-    setsid udhcpc -f -i $IF -p $RUN/udhcpc.pid -S >$RUN/udhcpc.log 2>&1 </dev/null &
+    # A timeout only ends the foreground wait. BusyBox udhcpc without -n
+    # keeps retrying, so even a later association gets an address. Check the
+    # supplicant again under the lock in case down/reset/another join won.
+    lock_join
+    same_join || { unlock_join; return 1; }
+    setsid udhcpc -f -i $IF -p $RUN/udhcpc.pid -S 9>&- >$RUN/udhcpc.log 2>&1 </dev/null &
+    # Let stop() see the client even if called as soon as we return.
+    wait_pid "$RUN/udhcpc.pid" || die "DHCP client did not start (log: $RUN/udhcpc.log)"
+    unlock_join
+    if [ $late = 1 ]; then
+        say "Still trying in the background; 'wifi down' stops it."
+        return 1
+    fi
     i=0
     until [ -n "$(addr4)" ]; do
+        same_join || return 1
         if [ $i -ge 30 ]; then
             say "joined, but no address from DHCP in 15 s (log: $RUN/udhcpc.log)"
             return 1
         fi
         sleep 0.5; i=$((i + 1))
     done
-    return 0
+    same_join
 }
 
 ssid_of() { sed -n 's/^# ssid: //p' "$1"; }
@@ -190,7 +296,8 @@ status() {
     [ -e $DIR/auto ] && say "Joins at boot: on." || say "Joins at boot: off."
     say ""
     say "  wifi scan                  networks in range"
-    say "  wifi connect SSID [PASS]   join one (quotes around names with spaces)"
+    say "  wifi connect-secure SSID   join with a password (hidden prompt)"
+    say "  wifi connect SSID          join an open or remembered network"
     say "  wifi up | down             join the remembered ones | leave"
     say "  wifi forget SSID           drop one"
     say "  wifi auto on|off           join at boot"
@@ -220,46 +327,63 @@ case "$1" in
         status ;;
     scan)
         scan ;;
-    connect)
-        [ -n "$2" ] || die "usage: wifi connect SSID [PASSWORD]"
-        need_tools; need_if
+    supports-connect-secure) exit 0 ;;
+    connect|connect-secure)
+        [ -n "$2" ] || die "usage: wifi $1 SSID"
+        [ "$1" != connect-secure ] || [ "$#" = 2 ] || die "usage: wifi connect-secure SSID"
+        need_tools </dev/null
+        unset pass psk
+        if [ "$1" = connect-secure ] || [ -n "$3" ]; then
+            if [ "$1" = connect-secure ]; then read_password; else pass=$3; fi
+            psk=$(LC_ALL=C derive_psk "$2") || exit 1
+            unset pass
+            [ "${#psk}" = 64 ] || die "cannot derive WPA key"
+        fi
+        need_if
         mkdir -p $NETS $RUN
+        lock_join
         # a remembered network, no password given: as remembered (its PSK),
         # not written over as an open one
-        if [ -z "$3" ] && [ -f "$NETS/$(hexof "$2").conf" ]; then
+        if [ -z "$psk" ] && [ -f "$NETS/$(hexof "$2").conf" ]; then
             say "Joining \"$2\" (remembered)..."
             start "$NETS/$(hexof "$2").conf" && say "Connected: $(addr4)."
             exit
         fi
-        f=$RUN/new.conf
-        { printf '# ssid: %s\n' "$2"; network_block "$2" "$3"; } > $f || exit 1
+        f=$RUN/new.$$.conf
+        trap 'rm -f "$f"' EXIT
+        (umask 077; { printf '# ssid: %s\n' "$2"; network_block "$2"; } > "$f") || exit 1
         say "Joining \"$2\"..."
-        if start $f; then
-            mv $f "$NETS/$(hexof "$2").conf"
+        start --remember "$NETS/$(hexof "$2").conf" "$f" &&
             say "Connected: $(addr4). Remembered -- 'wifi up' joins it again."
-        else
-            mv $f "$NETS/$(hexof "$2").conf"
-            exit 1
-        fi ;;
+        ;;
     up)
         set -- $NETS/*.conf
-        [ -e "$1" ] || die "no remembered networks: wifi connect SSID [PASSWORD]"
+        [ -e "$1" ] || die "no remembered networks: wifi connect-secure SSID or wifi connect SSID"
         need_tools; need_if
+        lock_join
+        set -- $NETS/*.conf
+        [ -e "$1" ] || die "no remembered networks"
         say "Joining a remembered network..."
         start "$@" && say "Connected: $(iw dev $IF link | sed -n 's/^[[:space:]]*SSID: //p'), $(addr4)" ;;
     down)
-        stop; say "Wi-Fi disconnected." ;;
+        lock_join; stop; unlock_join; say "Wi-Fi disconnected." ;;
     chip)
         need_chip ;;
     reset)
-        stop; say "Power-cycling the Wi-Fi chip..."; chip_cycle; need_chip
+        lock_join; stop
+        say "Power-cycling the Wi-Fi chip..."; chip_cycle; need_chip
+        unlock_join
         say "$IF is back."
         [ -e $DIR/auto ] && exec "$0" up ;;
     forget)
         [ -n "$2" ] || die "usage: wifi forget SSID"
-        f="$NETS/$(hexof "$2").conf"
+        lock_join
+        hex=$(hexof "$2")
+        f="$NETS/$hex.conf"
         [ -e "$f" ] || die "\"$2\" is not remembered"
-        rm -f "$f"; say "Forgot \"$2\"." ;;
+        forget_live "$hex"
+        rm -f "$f" || die "could not forget network"
+        unlock_join; say "Forgot \"$2\"." ;;
     auto)
         case "$2" in
             on)  mkdir -p $DIR; touch $DIR/auto; say "Joins the remembered networks at boot." ;;
