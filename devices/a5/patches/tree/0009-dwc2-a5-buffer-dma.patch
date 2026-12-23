@@ -1,0 +1,37 @@
+dwc2 (A5): the gadget uses buffer DMA, not descriptor DMA.
+
+In descriptor DMA the A5's core (2.72a) does not NAK a bulk OUT endpoint
+when a transfer completes: DCFG.EnDevOutNak, which does, came in core
+2.93a, and here the bit reads back 0 (written at run time, 2026-12-05).
+So when a function stops queueing requests -- u_serial with its tty
+closed -- a packet sent right behind the last request lands in the
+RxFIFO all OUT endpoints share with nowhere to go, and all OUT traffic
+stops until the cable is replugged; 0008's NAK from the driver comes
+microseconds too late for a burst.  Buffer DMA sets the NAK in hardware.
+Measured on the iPad mini 2026-12-05, kernel with 0008, switched at run
+time: 64 KB at once into the ACM port, opened and closed once on the
+iPad, stopped the link in descriptor DMA; in buffer DMA it was refused
+after u_serial's 16 requests and the link lived.  Cost, same boot,
+descriptor -> buffer DMA: TCP over the ECM link 9.87 -> 9.12 MB/s
+host->iPad and 7.71 -> 7.64 MB/s iPad->host; the ACM port 8.25 -> 6.36
+and 7.22 -> 6.22 MB/s.
+
+diff --git a/drivers/usb/dwc2/params.c b/drivers/usb/dwc2/params.c
+--- a/drivers/usb/dwc2/params.c
++++ b/drivers/usb/dwc2/params.c
+@@ -121,6 +121,15 @@
+ 
+ 	p->power_down = DWC2_POWER_DOWN_PARAM_NONE;
+ 	p->no_clock_gating = true;
++	/*
++	 * Buffer DMA, not descriptor DMA.  In descriptor DMA this core (2.72a)
++	 * does not NAK a bulk OUT endpoint when a transfer completes -- only
++	 * 2.93a+ can (DCFG.EnDevOutNak; here the bit reads back 0) -- so a
++	 * packet the host sends right behind the last queued request has
++	 * nowhere to go and stops all OUT traffic: 64 KB at once into the
++	 * closed ACM port did.  Buffer DMA sets that NAK in hardware.
++	 */
++	p->g_dma_desc = false;
+ }
+ 
+ static void dwc2_set_socfpga_agilex_params(struct dwc2_hsotg *hsotg)
