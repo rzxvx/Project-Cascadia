@@ -381,6 +381,15 @@
 				 * digitizer's y and screen y = its x, both growing,
 				 * no inversion */
 				touchscreen-swapped-x-y;
+				/* apple-z2 loads the digitizer itself, the way
+				 * z2-boot -Z -F 0x18da -E 0x10001800 -C 0x1000c000
+				 * -b 9f0b0b02 does: the firmware packet from
+				 * K93.mtprops, then the panel's calibration */
+				firmware-name = "apple/z2-k93.bin", "mtcal.bin";
+				apple,fll-mval = <0x18da>;
+				apple,exec-addr = <0x10001800>;
+				apple,cal-addr = <0x1000c000>;
+				apple,scan-report = [9f 0b 0b 02];
 			};
 		};
 
