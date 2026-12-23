@@ -237,6 +237,36 @@ an NFS root came up, with every Apple file from the 12H321 IPSW
 - The 12H321 touch firmware sends 30-byte touch records, the mini's;
   `apple-z2.c` takes the stride from the frame, as it does for 6.1.3's 28.
 
+### A third iPad 2: iOS 9.3.5, PPN 020076P (2026-12-20)
+
+@mlainez ran main (`f1c6b5f`) on a 16 GB iPad2,1 on iOS 9.3.5 (13G36),
+jailbroken with Carbon and the iocaste untether, RAM root only:
+
+- **`./cascadia k93 firmware`** took touch, Wi-Fi and Bluetooth from iOS
+  9.3.5 over USB; the boot chain is still 12H321's, which kloader starts on
+  9.3.5 as it does on 8.4.1.
+- **`./cascadia k93 flash --kdfu`** from 9.3.5 booted the bundle.  One
+  kloader launch in three did not hand over (the screen stayed dark for
+  minutes); it was started 80 s after iOS had booted, the two that worked
+  later than that.
+- **The flash is PPN `020076P`**, not the 010900P above: `apple_ppn` with
+  `dts/k93ap-nand-ro.dts` reads it as 2 CAUs x 2048 blocks x 256 pages of
+  8 KiB, PPN 1.0.6, a 7-byte read address, read-only; `apple_ftl` has no
+  profile for it and does not mount.  Through `ppn_dump`, 1024 programmed
+  pages (bus 0 CAU 0 block 16, bus 0 CAU 1 block 500, bus 1 CAU 0 and 1
+  block 863) were byte-identical, metadata included, to the same pages read
+  by another reader on 2026-11-25 (the one behind
+  [research/k93-ppn-020076P.md](research/k93-ppn-020076P.md)).  Blocks iOS
+  had rewritten or erased since carried newer sequence numbers or the
+  erased status `0x49`.
+- **A forced restart can cost the activation.**  When the iPad was
+  force-restarted out of a kloader handover that never woke, iOS came back
+  on the Activation Lock screen.  `mobileactivationd`'s log
+  (`/var/mobile/Library/Logs/mobileactivationd/`) said `load_identity:
+  failed to copy identity: -25300` and then deleted its activation record.
+  The boot right after Linux (a reset from Linux) was activated as before.
+  Going through the activation screen on Wi-Fi activated it again.
+
 ### Audio: the speaker, as iOS drives it
 
 The iPad 3's: `sound/soc/apple/s5l-audio.c` (its S5L8940X variant) and
