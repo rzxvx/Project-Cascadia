@@ -152,8 +152,12 @@ Then, on the iPad: `insmod p105-sensors-dt.ko`, then `st_sensors`,
 
 - The gyro: `0xd5` is in no st_gyro table. It is probably an L3GD20 under
   Apple's part number. To check its registers before adding it.
-- The light sensor: Linux's `tsl2583` driver takes `amstaos,tsl2581`.
-  It needs `CONFIG_TSL2583` and a node, then automatic brightness.
+- The TSL2581 now has a node on i2c2 and `CONFIG_TSL2583=y`. To check it
+  on the mini, find `tsl2581` in `/sys/bus/iio/devices/iio:device*/name`.
+  Read that device's `in_illuminance_input` once a second while covering
+  and uncovering the sensor. Ignore the first reading after wake, which
+  can be cached. Check that lux changes and the screen still rotates.
+  Automatic brightness is a separate userspace choice.
 - The compass (AK8963 on i2c1): `CONFIG_AK8975` is built in, but there is
   no i2c1 node.
 - i2c0's interrupt is settled (above). Transfers driven by the interrupt
