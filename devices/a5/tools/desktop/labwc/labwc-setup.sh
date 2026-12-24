@@ -769,6 +769,26 @@ def read_bat_fast():
     return cap, status, curr_ua / 1000.0, volt_uv / 1e6, watts, temp_c, health, cycles
 
 
+CPU1_ONLINE = "/sys/devices/system/cpu/cpu1/online"
+
+
+def set_cpu1_online(on):
+    try:
+        if os.path.exists(CPU1_ONLINE):
+            with open(CPU1_ONLINE, "w") as f:
+                f.write("1" if on else "0")
+    except Exception:
+        pass
+
+
+def get_online_cores():
+    try:
+        s = rd("/sys/devices/system/cpu/online", "0-1")
+        return 2 if "1" in s else 1
+    except Exception:
+        return 2
+
+
 def wifi_ps_on():
     try:
         out = subprocess.check_output(
@@ -1651,6 +1671,7 @@ class BatteryPopup:
         if not os.path.exists(ECO_STATE):
             cur = rd(f"{BL}/brightness", str(MAX_BR // 2))
             open(ECO_STATE, "w").write(cur)
+            set_cpu1_online(False)
             subprocess.Popen(["iw", "dev", "wlan0", "set", "power_save", "on"], stderr=subprocess.DEVNULL)
             open(f"{BL}/brightness", "w").write(str(max(1, int(MAX_BR * 0.25))))
             self._cached_ps = True
@@ -1660,6 +1681,7 @@ class BatteryPopup:
                 os.remove(ECO_STATE)
             except Exception:
                 pass
+            set_cpu1_online(True)
             subprocess.Popen(["iw", "dev", "wlan0", "set", "power_save", "off"], stderr=subprocess.DEVNULL)
             open(f"{BL}/brightness", "w").write(prev)
             self._cached_ps = False
@@ -1667,11 +1689,11 @@ class BatteryPopup:
         self._refresh_async()
 
     def _apply_stats(self, data):
-        cap, status, ma, v, w, temp, health, cycles, ps = data
+        cap, status, ma, v, w, temp, health, cycles, ps, cores = data
         sign = "+" if w >= 0 else ""
         self.title_lbl.set_text(f"Battery: {cap}% ({status})")
         self.info_lbl.set_text(f"Power: {sign}{w:.2f} W ({ma:+.0f} mA @ {v:.2f} V) · {temp:.1f}°C")
-        self.health_lbl.set_text(f"Health: {health}% · {cycles} cycles · Wi-Fi save: {'ON' if ps else 'OFF'}")
+        self.health_lbl.set_text(f"Health: {health}% · {cores}/2 cores · Wi-Fi save: {'ON' if ps else 'OFF'}")
         self._fetching = False
         return False
 
@@ -1684,7 +1706,8 @@ class BatteryPopup:
             cap, status, ma, v, w, temp, health, cycles = read_bat_fast()
             ps = wifi_ps_on() if self._cached_ps is None else self._cached_ps
             self._cached_ps = ps
-            GLib.idle_add(self._apply_stats, (cap, status, ma, v, w, temp, health, cycles, ps))
+            cores = get_online_cores()
+            GLib.idle_add(self._apply_stats, (cap, status, ma, v, w, temp, health, cycles, ps, cores))
 
         threading.Thread(target=worker, daemon=True).start()
         return True
