@@ -582,44 +582,41 @@ cat > /usr/local/bin/cascadia-widgets <<'CASCADIA_WIDGETS_EOF'
 """
 Cascadia Tablet Widgets Daemon
 Single lightweight GTK3 + GtkLayerShell process providing:
-  1. Home Screen Clock Widget (Layer.BOTTOM, toggleable & movable)
-  2. Home Screen Resource Monitor Widget (Layer.BOTTOM, toggleable & movable)
+  1. Home Screen Clock Widget (Layer.BOTTOM, toggleable)
+  2. Home Screen Resource Monitor Widget (Layer.BOTTOM, toggleable)
   3. Instant Widgets Toggle Menu Dropdown (FIFO command: "widgets")
   4. Instant Battery & Power Dropdown (FIFO command: "battery")
   5. Instant Brightness Slider Dropdown (FIFO command: "brightness")
 """
-import glob
-import json
 import os
+import re
+import sys
+import json
+import time
 import fcntl
 import socket
 import struct
 import signal
-import time
 import threading
 import subprocess
 
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
-from gi.repository import Gtk, Gdk, GLib, GtkLayerShell
+from gi.repository import Gtk, Gdk, GLib, Gio, GtkLayerShell
 
 PIDFILE = "/tmp/cascadia-widgets.pid"
 CTLFILE = "/tmp/cascadia-widgets.ctl"
 CFGFILE = "/root/.config/cascadia-widgets.json"
 BAT = "/sys/class/power_supply/battery"
+import glob
+def _find_bl():
+    p = "/sys/class/backlight/apple-pmu-wled"
+    if os.path.isdir(p): return p
+    d = sorted(glob.glob("/sys/class/backlight/*"))
+    return d[0] if d else p
+BL = _find_bl()
 ECO_STATE = "/tmp/cascadia-eco-prev-br"
-
-
-def find_backlight():
-    preferred = "/sys/class/backlight/apple-pmu-wled"
-    if os.path.isdir(preferred):
-        return preferred
-    dirs = sorted(glob.glob("/sys/class/backlight/*"))
-    return dirs[0] if dirs else preferred
-
-
-BL = find_backlight()
 
 with open(PIDFILE, "w") as f:
     f.write(str(os.getpid()))
@@ -803,6 +800,55 @@ def set_br_pct(pct):
         pass
 
 
+def detect_mixer_controls():
+    try:
+        out = subprocess.check_output(["amixer", "scontrols"], text=True, stderr=subprocess.DEVNULL, timeout=1)
+        ctrls = re.findall(r"Simple mixer control '([^']+)'", out)
+        speakers = [c for c in ctrls if "Speaker" in c]
+        if speakers:
+            return speakers
+        for preferred in ("Master", "PCM", "Headphone"):
+            if preferred in ctrls:
+                return [preferred]
+        return ctrls[:2]
+    except Exception:
+        return ["Left Speaker", "Right Speaker"]
+
+
+MIXER_CONTROLS = detect_mixer_controls()
+
+
+def read_vol_pct():
+    if not MIXER_CONTROLS:
+        return 50
+    try:
+        out = subprocess.check_output(
+            ["amixer", "sget", MIXER_CONTROLS[0]],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=1,
+        )
+        m = re.search(r"\[(\d+)%\]", out)
+        if m:
+            return max(0, min(100, int(m.group(1))))
+    except Exception:
+        pass
+    return 50
+
+
+def write_vol_pct(pct):
+    pct = max(0, min(100, int(round(pct))))
+    for ctrl in MIXER_CONTROLS:
+        try:
+            subprocess.run(
+                ["amixer", "-q", "sset", ctrl, f"{pct}%"],
+                stderr=subprocess.DEVNULL,
+                timeout=1,
+            )
+        except Exception:
+            pass
+
+
 CSS = b"""
 window.popup {
     background-color: rgba(31, 35, 41, 0.96);
@@ -822,6 +868,33 @@ window.desktop-card.dragging {
 }
 window.arrange-overlay {
     background-color: rgba(0, 0, 0, 0.01);
+}
+window.vol-osd {
+    background-color: rgba(24, 28, 35, 0.94);
+    color: #ffffff;
+    border: 1px solid rgba(124, 196, 255, 0.45);
+    border-radius: 22px;
+}
+scale.vol-scale trough {
+    min-width: 14px;
+    border-radius: 7px;
+    background-color: rgba(255, 255, 255, 0.16);
+}
+scale.vol-scale highlight {
+    min-width: 14px;
+    border-radius: 7px;
+    background-color: #7cc4ff;
+}
+scale.vol-scale slider {
+    min-width: 24px;
+    min-height: 24px;
+    border-radius: 12px;
+    background-color: #ffffff;
+}
+button.vol-icon {
+    background: transparent;
+    padding: 2px;
+    font-size: 16px;
 }
 .arrange-banner {
     background-color: rgba(24, 30, 40, 0.94);
@@ -951,6 +1024,8 @@ class ArrangeOverlay:
         self.widgets = widgets
         self.active = False
         self._target = None
+        self._grab_dx = 0
+        self._grab_dy = 0
 
         self.win = Gtk.Window(title="Arrange Widgets")
         self.win.get_style_context().add_class("arrange-overlay")
@@ -976,6 +1051,7 @@ class ArrangeOverlay:
             | Gdk.EventMask.TOUCH_MASK
         )
 
+        # Top-center "Done" pill
         overlay_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.win.add(overlay_box)
 
@@ -1010,6 +1086,8 @@ class ArrangeOverlay:
         w = self._hit_widget(sx, sy)
         self._target = w
         if w is not None:
+            self._start_x = sx
+            self._start_y = sy
             self._orig_wx = w.x
             self._orig_wy = w.y
 
@@ -1041,6 +1119,118 @@ class ArrangeOverlay:
         for w in self.widgets:
             w.set_highlight(False)
         self.win.hide()
+
+
+class VolumeOSD:
+    """iPad-style vertical right-edge Volume HUD with touch-slider control."""
+
+    def __init__(self):
+        self.vol = read_vol_pct()
+        self.prev_vol = self.vol if self.vol > 0 else 50
+        self._hide_id = None
+        self._updating = False
+        self._last_hw = 0.0
+
+        self.win = Gtk.Window(title="Volume")
+        self.win.get_style_context().add_class("vol-osd")
+        GtkLayerShell.init_for_window(self.win)
+        GtkLayerShell.set_layer(self.win, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.RIGHT, True)
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, 14)
+        GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.NONE)
+
+        self.win.set_decorated(False)
+        self.win.set_resizable(False)
+        self.win.set_default_size(62, 220)
+        self.win.set_border_width(10)
+
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.win.add(vbox)
+
+        self.pct_lbl = Gtk.Label(label=f"{self.vol}%")
+        self.pct_lbl.get_style_context().add_class("sub")
+        vbox.pack_start(self.pct_lbl, False, False, 0)
+
+        self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, 0, 100, 1)
+        self.scale.set_inverted(True)
+        self.scale.set_draw_value(False)
+        self.scale.set_vexpand(True)
+        self.scale.get_style_context().add_class("vol-scale")
+        self.scale.set_value(self.vol)
+        self.scale.connect("value-changed", self._on_slider_change)
+        vbox.pack_start(self.scale, True, True, 0)
+
+        self.icon_btn = Gtk.Button(label="\uf028")
+        self.icon_btn.get_style_context().add_class("vol-icon")
+        self.icon_btn.connect("clicked", lambda *_: self.toggle_mute())
+        vbox.pack_end(self.icon_btn, False, False, 0)
+
+    def _update_labels(self):
+        if self.vol == 0:
+            self.icon_btn.set_label("\uf6a9")
+            self.pct_lbl.set_text("0%")
+        elif self.vol < 40:
+            self.icon_btn.set_label("\uf027")
+            self.pct_lbl.set_text(f"{self.vol}%")
+        else:
+            self.icon_btn.set_label("\uf028")
+            self.pct_lbl.set_text(f"{self.vol}%")
+
+    def _schedule_hide(self, ms=2200):
+        if self._hide_id is not None:
+            GLib.source_remove(self._hide_id)
+        self._hide_id = GLib.timeout_add(ms, self._auto_hide)
+
+    def _on_slider_change(self, s):
+        if self._updating:
+            return
+        v = max(0, min(100, int(round(s.get_value()))))
+        self.vol = v
+        if v > 0:
+            self.prev_vol = v
+        self._update_labels()
+        self._schedule_hide(2400)
+        now = time.monotonic()
+        if now - self._last_hw >= 0.06:
+            self._last_hw = now
+            threading.Thread(target=write_vol_pct, args=(v,), daemon=True).start()
+
+    def show_level(self, pct):
+        """Display HUD for an externally set volume level (e.g. from p105-keys)."""
+        self.vol = max(0, min(100, int(round(pct))))
+        if self.vol > 0:
+            self.prev_vol = self.vol
+        self._updating = True
+        self.scale.set_value(self.vol)
+        self._updating = False
+        self._update_labels()
+        self.win.show_all()
+        self._schedule_hide(2200)
+
+    def _apply_ui_and_hw(self, new_vol):
+        self.show_level(new_vol)
+        target = self.vol
+        threading.Thread(target=write_vol_pct, args=(target,), daemon=True).start()
+
+    def _auto_hide(self):
+        self.win.hide()
+        self._hide_id = None
+        return False
+
+    def step(self, delta):
+        nxt = max(0, min(100, ((self.vol + delta + 2) // 5) * 5))
+        if nxt == self.vol:
+            nxt = max(0, min(100, self.vol + delta))
+        if nxt > 0:
+            self.prev_vol = nxt
+        self._apply_ui_and_hw(nxt)
+
+    def toggle_mute(self):
+        if self.vol > 0:
+            self.prev_vol = self.vol
+            self._apply_ui_and_hw(0)
+        else:
+            self._apply_ui_and_hw(self.prev_vol or 50)
 
 
 class ClockWidget(DraggableDesktopCard):
@@ -1186,7 +1376,6 @@ class ResourceMonitorWidget(DraggableDesktopCard):
         if on:
             self.tick = 0
             self.refresh()
-            self._apply_pos(clamp=True)
             self.win.show_all()
             if self._timer_id is None:
                 self._timer_id = GLib.timeout_add_seconds(2, self.refresh)
@@ -1249,6 +1438,15 @@ class WidgetsMenuPopup:
         btn_row.pack_start(reset_btn, False, False, 0)
         vbox.pack_start(btn_row, False, False, 2)
 
+    def _on_move(self, _btn):
+        self.hide()
+        self.arrange_cb()
+
+    def _on_reset(self, _btn):
+        sw, _ = get_screen_bounds()
+        self.clock_w.reset_pos(16, 16)
+        self.mon_w.reset_pos(sw - 226, 16)
+
     def _add_toggle(self, parent, title, key, widget_obj):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         lbl = Gtk.Label(label=title)
@@ -1265,15 +1463,6 @@ class WidgetsMenuPopup:
         self.cfg[key] = state
         widget_obj.set_enabled(state)
         save_cfg(self.cfg)
-
-    def _on_move(self, _btn):
-        self.hide()
-        self.arrange_cb()
-
-    def _on_reset(self, _btn):
-        sw, _ = get_screen_bounds()
-        self.clock_w.reset_pos(16, 16)
-        self.mon_w.reset_pos(sw - 226, 16)
 
     def _on_focus_out(self, *_):
         if time.monotonic() - self._shown_at > 0.3:
@@ -1535,11 +1724,6 @@ def main():
     cfg = load_cfg()
     arrange = None
 
-    def hide_others(except_key):
-        for k, p in popups.items():
-            if k != except_key:
-                p.hide()
-
     def start_arrange():
         if arrange:
             hide_others(None)
@@ -1548,8 +1732,15 @@ def main():
     clock_w = ClockWidget(cfg, on_long_press=start_arrange)
     mon_w = ResourceMonitorWidget(cfg, on_long_press=start_arrange)
     arrange = ArrangeOverlay([clock_w, mon_w])
+    vol_osd = VolumeOSD()
 
     popups = {}
+
+    def hide_others(except_key):
+        for k, p in popups.items():
+            if k != except_key:
+                p.hide()
+
     popups["battery"] = BatteryPopup(on_show_cb=lambda: hide_others("battery"))
     popups["brightness"] = BrightnessPopup(on_show_cb=lambda: hide_others("brightness"))
     popups["widgets"] = WidgetsMenuPopup(cfg, clock_w, mon_w, start_arrange, on_show_cb=lambda: hide_others("widgets"))
@@ -1571,6 +1762,12 @@ def main():
             cmd = cmd.strip()
             if cmd in popups:
                 popups[cmd].toggle()
+            elif cmd == "vol_up":
+                vol_osd.step(5)
+            elif cmd == "vol_down":
+                vol_osd.step(-5)
+            elif cmd == "vol_mute":
+                vol_osd.toggle_mute()
             elif cmd == "hide":
                 hide_others(None)
             elif cmd == "quit":
@@ -1578,6 +1775,39 @@ def main():
         return True
 
     GLib.io_add_watch(ctl_fd, GLib.IO_IN, on_ctl)
+
+    # Watch /tmp/p105-keys.log via kernel inotify (Gio.FileMonitor) so hardware
+    # volume button presses handled by /sbin/p105-keys immediately trigger the OSD.
+    keys_log = "/tmp/p105-keys.log"
+    keys_pos = [os.path.getsize(keys_log)] if os.path.exists(keys_log) else [0]
+
+    def check_p105_log(*_):
+        try:
+            if not os.path.exists(keys_log):
+                return
+            sz = os.path.getsize(keys_log)
+            if sz < keys_pos[0]:
+                keys_pos[0] = 0
+            if sz > keys_pos[0]:
+                with open(keys_log, "r", errors="ignore") as f:
+                    f.seek(keys_pos[0])
+                    chunk = f.read()
+                    keys_pos[0] = f.tell()
+                matches = re.findall(r"volume\s+(?:up|down):\s+step\s+(\d+)\s+of\s+(\d+)", chunk)
+                if matches:
+                    step, total = int(matches[-1][0]), max(1, int(matches[-1][1]))
+                    vol_osd.show_level(round(step * 100 / total))
+        except Exception:
+            pass
+
+    keys_monitor = None
+    try:
+        gf = Gio.File.new_for_path(keys_log)
+        keys_monitor = gf.monitor_file(Gio.FileMonitorFlags.NONE, None)
+        keys_monitor.connect("changed", check_p105_log)
+    except Exception:
+        pass
+
     signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(cleanup))
     signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(cleanup))
 
