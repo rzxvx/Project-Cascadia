@@ -43,7 +43,7 @@ apk add --no-progress dropbear dropbear-scp nfs-utils libtirpc-conf busybox-stat
 
 apk add --no-progress labwc seatd xwayland waybar wvkbd fuzzel foot swaybg \
     wlr-randr grim font-dejavu font-awesome dbus adwaita-icon-theme py3-cairo \
-    pcmanfm hicolor-icon-theme
+    pcmanfm hicolor-icon-theme gtk+3.0 gtk-layer-shell py3-gobject3
 
 mkdir -p /etc/xdg/labwc /etc/xdg/waybar-cascadia /etc/xdg/fuzzel /usr/local/bin \
          /usr/local/share/applications /usr/share/backgrounds/cascadia
@@ -158,6 +158,8 @@ NO_AT_BRIDGE=1 waybar -c /etc/xdg/waybar-cascadia/config.jsonc -s /etc/xdg/wayba
 kbd-toggle --hidden &
 [ -x /usr/local/bin/autorotate ] && autorotate >/tmp/autorotate.log 2>&1 &
 [ -x /usr/local/bin/osk-auto ] && osk-auto >/tmp/osk-auto.log 2>&1 &
+[ -x /usr/local/bin/cascadia-widgets ] && /usr/local/bin/cascadia-widgets >/tmp/cascadia-widgets.log 2>&1 &
+iw dev wlan0 set power_save on >/dev/null 2>&1 &
 END
 
 # --- the panel -------------------------------------------------------------
@@ -168,11 +170,21 @@ cat > /etc/xdg/waybar-cascadia/config.jsonc <<'END'
     "height": 40,
     "spacing": 0,
     "modules-left": ["custom/apps", "wlr/taskbar"],
-    "modules-right": ["custom/kbd", "custom/rotate", "network", "bluetooth", "battery", "clock"],
+    "modules-right": ["custom/widgets", "backlight", "custom/kbd", "custom/rotate", "network", "bluetooth", "battery", "clock"],
     "custom/apps": {
         "format": "",
         "tooltip": false,
         "on-click": "pkill -x fuzzel || fuzzel"
+    },
+    "custom/widgets": {
+        "format": "\uf009",
+        "tooltip": false,
+        "on-click": "/usr/local/bin/widgets-menu"
+    },
+    "backlight": {
+        "format": "\uf185 {percent}%",
+        "tooltip": false,
+        "on-click": "/usr/local/bin/brightness-slider"
     },
     "wlr/taskbar": {
         "format": "{title}",
@@ -195,12 +207,11 @@ cat > /etc/xdg/waybar-cascadia/config.jsonc <<'END'
     },
     "network": {
         "interface": "wlan0",
-        "format-wifi": "\uf1eb {essid}",
+        "format-wifi": "\uf1eb",
         "format-ethernet": "\uf1eb",
-        "format-linked": "\uf1eb \u2026",
+        "format-linked": "\uf1eb",
         "format-disconnected": "\uf1eb",
         "format-disabled": "\uf1eb",
-        "max-length": 14,
         "tooltip": false,
         "on-click": "wifi-menu"
     },
@@ -219,7 +230,8 @@ cat > /etc/xdg/waybar-cascadia/config.jsonc <<'END'
         "format": "{icon} {capacity}%",
         "format-charging": " {capacity}%",
         "format-icons": ["", "", "", "", ""],
-        "tooltip": false
+        "tooltip": false,
+        "on-click": "/usr/local/bin/battery-widget"
     },
     "clock": {
         "format": "{:%H:%M}",
@@ -230,7 +242,7 @@ END
 
 cat > /etc/xdg/waybar-cascadia/style.css <<'END'
 * {
-    font-family: "DejaVu Sans", "Font Awesome 6 Free";
+    font-family: "DejaVu Sans", "Font Awesome 7 Free", "Font Awesome 7 Brands", "Font Awesome 6 Free";
     font-size: 15px;
     min-height: 0;
     border: none;
@@ -239,13 +251,14 @@ cat > /etc/xdg/waybar-cascadia/style.css <<'END'
 window#waybar { background: rgba(46, 50, 56, 0.72); color: #ffffff;
                 border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
 button { padding: 0 12px; color: #ffffff; background: transparent; }
-#custom-apps, #custom-kbd, #custom-rotate { padding: 0 14px; font-size: 18px; }
+#custom-apps, #custom-widgets, #custom-kbd, #custom-rotate { padding: 0 14px; font-size: 18px; }
 #taskbar button { padding: 0 10px; color: #c8ced4; }
 #taskbar button.active { background: rgba(255, 255, 255, 0.16); color: #ffffff; }
 #network, #bluetooth { padding: 0 12px; font-size: 17px; }
 #network.disconnected, #network.disabled, #network.linked,
 #bluetooth.off, #bluetooth.disabled, #bluetooth.no-controller { color: #7c838b; }
 #battery, #clock { padding: 0 10px; }
+#backlight { padding: 0 12px; font-size: 16px; }
 END
 
 # The apps' list: large rows a finger can pick, the apps' icons, the
@@ -562,5 +575,1034 @@ setsid sh -c '
 echo "labwc is starting -- a few seconds (log: /tmp/labwc.log)"
 END
 chmod 755 /usr/local/bin/desktop-labwc
+
+# --- tablet widgets daemon (brightness, battery/power, home widgets) ---------
+cat > /usr/local/bin/cascadia-widgets <<'CASCADIA_WIDGETS_EOF'
+#!/usr/bin/env python3
+"""
+Cascadia Tablet Widgets Daemon
+Single lightweight GTK3 + GtkLayerShell process providing:
+  1. Home Screen Clock Widget (Layer.BOTTOM, toggleable & movable)
+  2. Home Screen Resource Monitor Widget (Layer.BOTTOM, toggleable & movable)
+  3. Instant Widgets Toggle Menu Dropdown (FIFO command: "widgets")
+  4. Instant Battery & Power Dropdown (FIFO command: "battery")
+  5. Instant Brightness Slider Dropdown (FIFO command: "brightness")
+"""
+import glob
+import json
+import os
+import fcntl
+import socket
+import struct
+import signal
+import time
+import threading
+import subprocess
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gtk, Gdk, GLib, GtkLayerShell
+
+PIDFILE = "/tmp/cascadia-widgets.pid"
+CTLFILE = "/tmp/cascadia-widgets.ctl"
+CFGFILE = "/root/.config/cascadia-widgets.json"
+BAT = "/sys/class/power_supply/battery"
+ECO_STATE = "/tmp/cascadia-eco-prev-br"
+
+
+def find_backlight():
+    preferred = "/sys/class/backlight/apple-pmu-wled"
+    if os.path.isdir(preferred):
+        return preferred
+    dirs = sorted(glob.glob("/sys/class/backlight/*"))
+    return dirs[0] if dirs else preferred
+
+
+BL = find_backlight()
+
+with open(PIDFILE, "w") as f:
+    f.write(str(os.getpid()))
+
+
+def cleanup(*_):
+    for p in (PIDFILE, CTLFILE):
+        try:
+            if os.path.exists(p):
+                os.remove(p)
+        except Exception:
+            pass
+    Gtk.main_quit()
+
+
+def load_cfg():
+    defaults = {
+        "clock": True,
+        "monitor": True,
+        "clock_pos": [16, 16],
+        "monitor_pos": [542, 16],
+    }
+    try:
+        with open(CFGFILE) as f:
+            data = json.load(f)
+            for k in ("clock", "monitor"):
+                if k in data:
+                    defaults[k] = bool(data[k])
+            for k in ("clock_pos", "monitor_pos"):
+                if k in data and isinstance(data[k], list) and len(data[k]) == 2:
+                    defaults[k] = [int(data[k][0]), int(data[k][1])]
+    except Exception:
+        pass
+    return defaults
+
+
+def save_cfg(cfg):
+    try:
+        os.makedirs(os.path.dirname(CFGFILE), exist_ok=True)
+        with open(CFGFILE, "w") as f:
+            json.dump(cfg, f)
+    except Exception:
+        pass
+
+
+def rd(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except Exception:
+        return default
+
+
+def get_iface_ip(ifname="wlan0"):
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        res = fcntl.ioctl(
+            s.fileno(),
+            0x8915,
+            struct.pack("256s", ifname[:15].encode("utf-8")),
+        )
+        s.close()
+        return socket.inet_ntoa(res[20:24])
+    except Exception:
+        return "offline"
+
+
+def get_uptime_str():
+    try:
+        secs = int(float(rd("/proc/uptime", "0").split()[0]))
+        h, rem = divmod(secs, 3600)
+        m, _ = divmod(rem, 60)
+        return f"up {h}h {m}m" if h > 0 else f"up {m}m"
+    except Exception:
+        return ""
+
+
+def get_mem_info():
+    total = avail = 0
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    total = int(line.split()[1]) // 1024
+                elif line.startswith("MemAvailable:"):
+                    avail = int(line.split()[1]) // 1024
+                if total and avail:
+                    break
+    except Exception:
+        pass
+    used = max(0, total - avail)
+    frac = (used / total) if total else 0.0
+    return used, total, frac
+
+
+def get_disk_info():
+    try:
+        st = os.statvfs("/")
+        total = st.f_blocks * st.f_frsize
+        free = st.f_bavail * st.f_frsize
+        used = max(0, total - free)
+        frac = (used / total) if total else 0.0
+        return used / (1024 ** 3), total / (1024 ** 3), frac
+    except Exception:
+        return 0.0, 0.0, 0.0
+
+
+def get_temp_c():
+    raw = rd("/sys/class/thermal/thermal_zone0/temp", "")
+    if raw:
+        try:
+            return int(raw) / 1000.0
+        except Exception:
+            pass
+    raw = rd(f"{BAT}/temp", "")
+    if raw:
+        try:
+            return int(raw) / 10.0
+        except Exception:
+            pass
+    return 0.0
+
+
+def read_bat_fast():
+    kv = {}
+    for line in rd(f"{BAT}/uevent", "").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            kv[k] = v
+
+    def get_int(key, file_fallback, default=0):
+        val = kv.get(key)
+        if val is None:
+            val = rd(f"{BAT}/{file_fallback}", str(default))
+        try:
+            return int(val)
+        except Exception:
+            return default
+
+    cap = get_int("POWER_SUPPLY_CAPACITY", "capacity", 0)
+    status = kv.get("POWER_SUPPLY_STATUS") or rd(f"{BAT}/status", "Unknown")
+    curr_ua = get_int("POWER_SUPPLY_CURRENT_NOW", "current_now", 0)
+    volt_uv = get_int("POWER_SUPPLY_VOLTAGE_NOW", "voltage_now", 0)
+    temp_c = get_int("POWER_SUPPLY_TEMP", "temp", 0) / 10.0
+    full = get_int("POWER_SUPPLY_CHARGE_FULL", "charge_full", 1)
+    design = get_int("POWER_SUPPLY_CHARGE_FULL_DESIGN", "charge_full_design", 1)
+    cycles = get_int("POWER_SUPPLY_CYCLE_COUNT", "cycle_count", 0)
+    watts = (curr_ua / 1e6) * (volt_uv / 1e6)
+    health = round(full * 100 / max(1, design))
+    return cap, status, curr_ua / 1000.0, volt_uv / 1e6, watts, temp_c, health, cycles
+
+
+def wifi_ps_on():
+    try:
+        out = subprocess.check_output(
+            ["iw", "dev", "wlan0", "get", "power_save"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=1,
+        )
+        return "on" in out.lower()
+    except Exception:
+        return False
+
+
+MAX_BR = int(rd(f"{BL}/max_brightness", "2047") or "2047")
+
+
+def get_br_pct():
+    cur = int(rd(f"{BL}/brightness", str(MAX_BR // 2)) or "1")
+    return max(5, min(100, round(cur * 100 / MAX_BR)))
+
+
+def set_br_pct(pct):
+    pct = max(5, min(100, int(round(pct))))
+    val = max(1, min(MAX_BR, int(round(pct * MAX_BR / 100))))
+    try:
+        with open(f"{BL}/brightness", "w") as f:
+            f.write(str(val))
+    except Exception:
+        pass
+
+
+CSS = b"""
+window.popup {
+    background-color: rgba(31, 35, 41, 0.96);
+    color: #ffffff;
+    border: 1px solid #454d59;
+    border-radius: 14px;
+}
+window.desktop-card {
+    background-color: rgba(18, 22, 28, 0.72);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 16px;
+}
+window.desktop-card.dragging {
+    background-color: rgba(24, 30, 40, 0.88);
+    border: 2px solid #7cc4ff;
+}
+window.arrange-overlay {
+    background-color: rgba(0, 0, 0, 0.01);
+}
+.arrange-banner {
+    background-color: rgba(24, 30, 40, 0.94);
+    border: 1px solid #7cc4ff;
+    border-radius: 20px;
+    padding: 8px 16px;
+}
+label { color: #ffffff; font-size: 14px; }
+.title { font-size: 14px; font-weight: bold; }
+.card-title { font-size: 13px; font-weight: bold; }
+.clock-time { font-size: 40px; font-weight: bold; color: #ffffff; }
+.clock-date { font-size: 13px; color: #c8d2df; }
+.sub { color: #b8c0cc; font-size: 11px; }
+.stat-name { color: #c8d2df; font-size: 11px; font-weight: bold; }
+.stat-val { color: #ffffff; font-size: 11px; }
+progressbar trough {
+    min-height: 5px;
+    border-radius: 3px;
+    background-color: rgba(255, 255, 255, 0.14);
+}
+progressbar progress {
+    min-height: 5px;
+    border-radius: 3px;
+    background-color: #7cc4ff;
+}
+progressbar.ram progress { background-color: #7ee787; }
+progressbar.disk progress { background-color: #d2a8ff; }
+scale trough { min-height: 16px; border-radius: 8px; background: #363c46; }
+scale highlight { min-height: 16px; border-radius: 8px; background: #7cc4ff; }
+scale slider { min-width: 30px; min-height: 30px; border-radius: 15px; background: #ffffff; }
+button { background: #2e343d; color: #ffffff; border-radius: 8px; padding: 7px 12px; font-size: 14px; }
+button:active { background: #7cc4ff; color: #111111; }
+.danger { background: #4a262a; }
+switch { background: #363c46; border-radius: 14px; }
+switch:checked { background: #7cc4ff; }
+"""
+
+
+def get_screen_bounds():
+    try:
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        geo = mon.get_geometry()
+        return geo.width, geo.height
+    except Exception:
+        return 768, 1024
+
+
+class DraggableDesktopCard:
+    """GtkLayerShell.Layer.BOTTOM widget positioned in exact global screen coords."""
+
+    def setup_card(self, title, width, height, border, cfg, pos_key, default_pos, on_long_press=None):
+        self.cfg = cfg
+        self.pos_key = pos_key
+        self.default_pos = default_pos
+        self._card_w = width
+        self._card_h = height
+
+        self.win = Gtk.Window(title=title)
+        self.win.get_style_context().add_class("desktop-card")
+        GtkLayerShell.init_for_window(self.win)
+        GtkLayerShell.set_layer(self.win, GtkLayerShell.Layer.BOTTOM)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.TOP, True)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.LEFT, True)
+        GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.NONE)
+
+        self.win.set_decorated(False)
+        self.win.set_resizable(False)
+        self.win.set_default_size(width, height)
+        self.win.set_border_width(border)
+        self.win.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.TOUCH_MASK
+        )
+
+        pos = cfg.get(pos_key, default_pos)
+        self.x, self.y = int(pos[0]), int(pos[1])
+        self._apply_pos(clamp=True)
+
+        if on_long_press:
+            self._lp = Gtk.GestureLongPress.new(self.win)
+            self._lp.connect("pressed", lambda *_: on_long_press())
+
+    def get_rect(self):
+        alloc = self.win.get_allocation()
+        w = alloc.width if alloc.width > 10 else self._card_w
+        h = alloc.height if alloc.height > 10 else self._card_h
+        return self.x, self.y, w, h
+
+    def set_highlight(self, on):
+        ctx = self.win.get_style_context()
+        if on:
+            ctx.add_class("dragging")
+        else:
+            ctx.remove_class("dragging")
+
+    def move_to(self, x, y):
+        self.x, self.y = int(x), int(y)
+        self._apply_pos(clamp=True)
+
+    def save_pos(self):
+        self.cfg[self.pos_key] = [int(self.x), int(self.y)]
+        save_cfg(self.cfg)
+
+    def _apply_pos(self, clamp=True):
+        if clamp:
+            sw, sh = get_screen_bounds()
+            _, _, w, h = self.get_rect()
+            self.x = max(6, min(sw - w - 6, self.x))
+            self.y = max(6, min(sh - h - 52, self.y))
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.LEFT, int(self.x))
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, int(self.y))
+
+    def reset_pos(self, x, y):
+        self.move_to(x, y)
+        self.save_pos()
+
+
+class ArrangeOverlay:
+    """
+    Stationary full-screen transparent overlay for 1:1 exact touch dragging.
+    Because this surface never moves, touch coordinates are exact global screen coords.
+    """
+
+    def __init__(self, widgets):
+        self.widgets = widgets
+        self.active = False
+        self._target = None
+
+        self.win = Gtk.Window(title="Arrange Widgets")
+        self.win.get_style_context().add_class("arrange-overlay")
+        screen = self.win.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual:
+            self.win.set_visual(visual)
+        self.win.set_app_paintable(True)
+
+        GtkLayerShell.init_for_window(self.win)
+        GtkLayerShell.set_layer(self.win, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.TOP, True)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.BOTTOM, True)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.LEFT, True)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.RIGHT, True)
+        GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.ON_DEMAND)
+
+        self.win.set_decorated(False)
+        self.win.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.TOUCH_MASK
+        )
+
+        overlay_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.win.add(overlay_box)
+
+        banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        banner.get_style_context().add_class("arrange-banner")
+        banner.set_halign(Gtk.Align.CENTER)
+        banner.set_margin_top(14)
+        lbl = Gtk.Label(label="Drag widgets to move")
+        lbl.get_style_context().add_class("title")
+        done_btn = Gtk.Button(label="Done")
+        done_btn.connect("clicked", lambda *_: self.stop())
+        banner.pack_start(lbl, False, False, 0)
+        banner.pack_start(done_btn, False, False, 0)
+        overlay_box.pack_start(banner, False, False, 0)
+
+        self._drag = Gtk.GestureDrag.new(self.win)
+        self._drag.set_touch_only(False)
+        self._drag.connect("drag-begin", self._on_begin)
+        self._drag.connect("drag-update", self._on_update)
+        self._drag.connect("drag-end", self._on_end)
+
+    def _hit_widget(self, x, y):
+        for w in self.widgets:
+            if not getattr(w, "enabled", False):
+                continue
+            wx, wy, ww, wh = w.get_rect()
+            if (wx - 12) <= x <= (wx + ww + 12) and (wy - 12) <= y <= (wy + wh + 12):
+                return w
+        return None
+
+    def _on_begin(self, _g, sx, sy):
+        w = self._hit_widget(sx, sy)
+        self._target = w
+        if w is not None:
+            self._orig_wx = w.x
+            self._orig_wy = w.y
+
+    def _on_update(self, _g, ox, oy):
+        if self._target is None:
+            return
+        self._target.move_to(self._orig_wx + ox, self._orig_wy + oy)
+
+    def _on_end(self, _g, _ox, _oy):
+        if self._target is not None:
+            self._target.save_pos()
+            self._target = None
+
+    def start(self):
+        if self.active:
+            return
+        self.active = True
+        for w in self.widgets:
+            if getattr(w, "enabled", False):
+                w.set_highlight(True)
+        self.win.show_all()
+        self.win.present()
+
+    def stop(self):
+        if not self.active:
+            return
+        self.active = False
+        self._target = None
+        for w in self.widgets:
+            w.set_highlight(False)
+        self.win.hide()
+
+
+class ClockWidget(DraggableDesktopCard):
+    def __init__(self, cfg, on_long_press=None):
+        self.enabled = False
+        self._timer_id = None
+
+        self.setup_card("Cascadia Clock", 195, 96, 12, cfg, "clock_pos", [16, 16], on_long_press)
+
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.win.add(vbox)
+
+        self.time_lbl = Gtk.Label(label="--:--")
+        self.time_lbl.get_style_context().add_class("clock-time")
+        self.time_lbl.set_xalign(0)
+        self.date_lbl = Gtk.Label(label="")
+        self.date_lbl.get_style_context().add_class("clock-date")
+        self.date_lbl.set_xalign(0)
+
+        vbox.pack_start(self.time_lbl, False, False, 0)
+        vbox.pack_start(self.date_lbl, False, False, 0)
+
+        self.set_enabled(cfg.get("clock", True))
+
+    def refresh(self):
+        self.time_lbl.set_text(time.strftime("%H:%M"))
+        self.date_lbl.set_text(time.strftime("%a, %b %d"))
+        return True
+
+    def set_enabled(self, on):
+        on = bool(on)
+        if on == self.enabled:
+            return
+        self.enabled = on
+        if on:
+            self.refresh()
+            self._apply_pos(clamp=True)
+            self.win.show_all()
+            if self._timer_id is None:
+                self._timer_id = GLib.timeout_add_seconds(5, self.refresh)
+        else:
+            self.win.hide()
+            if self._timer_id is not None:
+                GLib.source_remove(self._timer_id)
+                self._timer_id = None
+
+
+class ResourceMonitorWidget(DraggableDesktopCard):
+    def __init__(self, cfg, on_long_press=None):
+        self.enabled = False
+        self._timer_id = None
+        self.prev_total = 0
+        self.prev_idle = 0
+        self.tick = 0
+
+        sw, _ = get_screen_bounds()
+        self.setup_card("Cascadia Monitor", 210, 125, 10, cfg, "monitor_pos", [sw - 226, 16], on_long_press)
+
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        self.win.add(vbox)
+
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        t = Gtk.Label(label="Cascadia Linux")
+        t.get_style_context().add_class("card-title")
+        t.set_xalign(0)
+        self.up_lbl = Gtk.Label(label="")
+        self.up_lbl.get_style_context().add_class("sub")
+        hdr.pack_start(t, True, True, 0)
+        hdr.pack_end(self.up_lbl, False, False, 0)
+        vbox.pack_start(hdr, False, False, 0)
+
+        self.cpu_val, self.cpu_bar = self._add_row(vbox, "CPU", "cpu")
+        self.ram_val, self.ram_bar = self._add_row(vbox, "RAM", "ram")
+        self.disk_val, self.disk_bar = self._add_row(vbox, "NAND", "disk")
+
+        self.foot_lbl = Gtk.Label(label="")
+        self.foot_lbl.get_style_context().add_class("sub")
+        self.foot_lbl.set_xalign(0)
+        vbox.pack_start(self.foot_lbl, False, False, 2)
+
+        self._read_cpu_pct()
+        self.set_enabled(cfg.get("monitor", True))
+
+    def _add_row(self, parent, name, cls):
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        n = Gtk.Label(label=name)
+        n.get_style_context().add_class("stat-name")
+        n.set_xalign(0)
+        v = Gtk.Label(label="--")
+        v.get_style_context().add_class("stat-val")
+        row.pack_start(n, True, True, 0)
+        row.pack_end(v, False, False, 0)
+        parent.pack_start(row, False, False, 0)
+
+        bar = Gtk.ProgressBar()
+        bar.get_style_context().add_class(cls)
+        parent.pack_start(bar, False, False, 0)
+        return v, bar
+
+    def _read_cpu_pct(self):
+        try:
+            line = open("/proc/stat").readline()
+            parts = [int(x) for x in line.split()[1:9]]
+            idle = parts[3] + parts[4]
+            total = sum(parts)
+            dt = total - self.prev_total
+            di = idle - self.prev_idle
+            self.prev_total = total
+            self.prev_idle = idle
+            if dt <= 0:
+                return 0.0
+            return max(0.0, min(100.0, (dt - di) * 100.0 / dt))
+        except Exception:
+            return 0.0
+
+    def refresh(self):
+        cpu = self._read_cpu_pct()
+        self.cpu_val.set_text(f"{cpu:.0f}%")
+        self.cpu_bar.set_fraction(cpu / 100.0)
+
+        used_m, tot_m, ram_f = get_mem_info()
+        self.ram_val.set_text(f"{used_m} / {tot_m} MB")
+        self.ram_bar.set_fraction(ram_f)
+
+        if self.tick % 3 == 0:
+            used_g, tot_g, disk_f = get_disk_info()
+            self.disk_val.set_text(f"{used_g:.2f} / {tot_g:.1f} GB")
+            self.disk_bar.set_fraction(disk_f)
+
+            temp = get_temp_c()
+            ip = get_iface_ip("wlan0")
+            self.up_lbl.set_text(get_uptime_str())
+            self.foot_lbl.set_text(f"{temp:.1f}°C · {ip}")
+
+        self.tick += 1
+        return True
+
+    def set_enabled(self, on):
+        on = bool(on)
+        if on == self.enabled:
+            return
+        self.enabled = on
+        if on:
+            self.tick = 0
+            self.refresh()
+            self._apply_pos(clamp=True)
+            self.win.show_all()
+            if self._timer_id is None:
+                self._timer_id = GLib.timeout_add_seconds(2, self.refresh)
+        else:
+            self.win.hide()
+            if self._timer_id is not None:
+                GLib.source_remove(self._timer_id)
+                self._timer_id = None
+
+
+class WidgetsMenuPopup:
+    def __init__(self, cfg, clock_w, mon_w, arrange_cb, on_show_cb):
+        self.cfg = cfg
+        self.clock_w = clock_w
+        self.mon_w = mon_w
+        self.arrange_cb = arrange_cb
+        self.on_show_cb = on_show_cb
+        self.visible = False
+        self._shown_at = 0.0
+
+        self.win = Gtk.Window(title="Widgets")
+        self.win.get_style_context().add_class("popup")
+        GtkLayerShell.init_for_window(self.win)
+        GtkLayerShell.set_layer(self.win, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.TOP, True)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.RIGHT, True)
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, 6)
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, 225)
+        GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.ON_DEMAND)
+
+        self.win.set_decorated(False)
+        self.win.set_resizable(False)
+        self.win.set_default_size(255, 130)
+        self.win.set_border_width(14)
+        self.win.connect("delete-event", lambda *_: self.hide() or True)
+        self.win.connect("focus-out-event", self._on_focus_out)
+
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.win.add(vbox)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl = Gtk.Label(label="Home Widgets")
+        lbl.get_style_context().add_class("title")
+        lbl.set_xalign(0)
+        close_btn = Gtk.Button(label="✕")
+        close_btn.connect("clicked", lambda *_: self.hide())
+        top.pack_start(lbl, True, True, 0)
+        top.pack_end(close_btn, False, False, 0)
+        vbox.pack_start(top, False, False, 0)
+
+        self._add_toggle(vbox, "Clock", "clock", self.clock_w)
+        self._add_toggle(vbox, "Resource Monitor", "monitor", self.mon_w)
+
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        move_btn = Gtk.Button(label="Move Widgets")
+        move_btn.connect("clicked", self._on_move)
+        reset_btn = Gtk.Button(label="Reset")
+        reset_btn.connect("clicked", self._on_reset)
+        btn_row.pack_start(move_btn, True, True, 0)
+        btn_row.pack_start(reset_btn, False, False, 0)
+        vbox.pack_start(btn_row, False, False, 2)
+
+    def _add_toggle(self, parent, title, key, widget_obj):
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        lbl = Gtk.Label(label=title)
+        lbl.set_xalign(0)
+        sw = Gtk.Switch()
+        sw.set_active(bool(self.cfg.get(key, True)))
+        sw.connect("notify::active", self._on_switch, key, widget_obj)
+        row.pack_start(lbl, True, True, 0)
+        row.pack_end(sw, False, False, 0)
+        parent.pack_start(row, False, False, 0)
+
+    def _on_switch(self, sw, _pspec, key, widget_obj):
+        state = sw.get_active()
+        self.cfg[key] = state
+        widget_obj.set_enabled(state)
+        save_cfg(self.cfg)
+
+    def _on_move(self, _btn):
+        self.hide()
+        self.arrange_cb()
+
+    def _on_reset(self, _btn):
+        sw, _ = get_screen_bounds()
+        self.clock_w.reset_pos(16, 16)
+        self.mon_w.reset_pos(sw - 226, 16)
+
+    def _on_focus_out(self, *_):
+        if time.monotonic() - self._shown_at > 0.3:
+            self.hide()
+
+    def show(self):
+        self.on_show_cb()
+        self._shown_at = time.monotonic()
+        self.win.show_all()
+        self.win.present()
+        self.visible = True
+
+    def hide(self):
+        if self.visible:
+            self.win.hide()
+            self.visible = False
+
+    def toggle(self):
+        if self.visible:
+            self.hide()
+        else:
+            self.show()
+
+
+class BrightnessPopup:
+    def __init__(self, on_show_cb):
+        self.on_show_cb = on_show_cb
+        self.visible = False
+        self._updating = False
+        self._shown_at = 0.0
+
+        self.win = Gtk.Window(title="Brightness")
+        self.win.get_style_context().add_class("popup")
+        GtkLayerShell.init_for_window(self.win)
+        GtkLayerShell.set_layer(self.win, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.TOP, True)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.RIGHT, True)
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, 6)
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, 170)
+        GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.ON_DEMAND)
+
+        self.win.set_decorated(False)
+        self.win.set_resizable(False)
+        self.win.set_default_size(340, 115)
+        self.win.set_border_width(14)
+        self.win.connect("delete-event", lambda *_: self.hide() or True)
+        self.win.connect("focus-out-event", self._on_focus_out)
+
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.win.add(vbox)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lbl = Gtk.Label(label="Brightness: --%")
+        self.lbl.get_style_context().add_class("title")
+        self.lbl.set_xalign(0)
+        close_btn = Gtk.Button(label="✕")
+        close_btn.connect("clicked", lambda *_: self.hide())
+        top.pack_start(self.lbl, True, True, 0)
+        top.pack_end(close_btn, False, False, 0)
+        vbox.pack_start(top, False, False, 0)
+
+        self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 5, 100, 1)
+        self.scale.set_draw_value(False)
+        self.scale.connect("value-changed", self._on_change)
+        vbox.pack_start(self.scale, False, False, 0)
+
+        presets = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        for p in (20, 45, 70, 100):
+            b = Gtk.Button(label=f"{p}%")
+            b.connect("clicked", lambda _, v=p: self.scale.set_value(v))
+            presets.pack_start(b, True, True, 0)
+        vbox.pack_start(presets, False, False, 0)
+
+    def _on_change(self, s):
+        if self._updating:
+            return
+        p = int(round(s.get_value()))
+        self.lbl.set_text(f"Brightness: {p}%")
+        set_br_pct(p)
+
+    def _on_focus_out(self, *_):
+        if time.monotonic() - self._shown_at > 0.3:
+            self.hide()
+
+    def show(self):
+        self.on_show_cb()
+        pct = get_br_pct()
+        self._updating = True
+        self.scale.set_value(pct)
+        self.lbl.set_text(f"Brightness: {pct}%")
+        self._updating = False
+        self._shown_at = time.monotonic()
+        self.win.show_all()
+        self.win.present()
+        self.visible = True
+
+    def hide(self):
+        if self.visible:
+            self.win.hide()
+            self.visible = False
+
+    def toggle(self):
+        if self.visible:
+            self.hide()
+        else:
+            self.show()
+
+
+class BatteryPopup:
+    def __init__(self, on_show_cb):
+        self.on_show_cb = on_show_cb
+        self.visible = False
+        self._timer_id = None
+        self._fetching = False
+        self._cached_ps = None
+        self._shown_at = 0.0
+
+        self.win = Gtk.Window(title="Battery")
+        self.win.get_style_context().add_class("popup")
+        GtkLayerShell.init_for_window(self.win)
+        GtkLayerShell.set_layer(self.win, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.TOP, True)
+        GtkLayerShell.set_anchor(self.win, GtkLayerShell.Edge.RIGHT, True)
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.TOP, 6)
+        GtkLayerShell.set_margin(self.win, GtkLayerShell.Edge.RIGHT, 12)
+        GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.ON_DEMAND)
+
+        self.win.set_decorated(False)
+        self.win.set_resizable(False)
+        self.win.set_default_size(360, 200)
+        self.win.set_border_width(14)
+        self.win.connect("delete-event", lambda *_: self.hide() or True)
+        self.win.connect("focus-out-event", self._on_focus_out)
+
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.win.add(vbox)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.title_lbl = Gtk.Label(label="Battery")
+        self.title_lbl.get_style_context().add_class("title")
+        self.title_lbl.set_xalign(0)
+        close_btn = Gtk.Button(label="✕")
+        close_btn.connect("clicked", lambda *_: self.hide())
+        top.pack_start(self.title_lbl, True, True, 0)
+        top.pack_end(close_btn, False, False, 0)
+        vbox.pack_start(top, False, False, 0)
+
+        self.info_lbl = Gtk.Label(label="Reading battery...")
+        self.info_lbl.set_xalign(0)
+        self.health_lbl = Gtk.Label(label="")
+        self.health_lbl.get_style_context().add_class("sub")
+        self.health_lbl.set_xalign(0)
+        vbox.pack_start(self.info_lbl, False, False, 0)
+        vbox.pack_start(self.health_lbl, False, False, 0)
+
+        self.eco_btn = Gtk.Button()
+        self._sync_eco_label()
+        self.eco_btn.connect("clicked", self._toggle_eco)
+        vbox.pack_start(self.eco_btn, False, False, 0)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        ios_btn = Gtk.Button(label="Reboot to iOS")
+        ios_btn.connect("clicked", lambda *_: subprocess.Popen(["sh", "-c", "sync; reboot"]))
+        off_btn = Gtk.Button(label="Power Off")
+        off_btn.get_style_context().add_class("danger")
+        off_btn.connect("clicked", lambda *_: subprocess.Popen(["sh", "-c", "sync; poweroff"]))
+        actions.pack_start(ios_btn, True, True, 0)
+        actions.pack_start(off_btn, True, True, 0)
+        vbox.pack_start(actions, False, False, 0)
+
+        self._refresh_async()
+
+    def _sync_eco_label(self):
+        if os.path.exists(ECO_STATE):
+            self.eco_btn.set_label("Power Saver: ON (tap to disable)")
+        else:
+            self.eco_btn.set_label("Power Saver: OFF (tap to enable)")
+
+    def _toggle_eco(self, _btn):
+        if not os.path.exists(ECO_STATE):
+            cur = rd(f"{BL}/brightness", str(MAX_BR // 2))
+            open(ECO_STATE, "w").write(cur)
+            subprocess.Popen(["iw", "dev", "wlan0", "set", "power_save", "on"], stderr=subprocess.DEVNULL)
+            open(f"{BL}/brightness", "w").write(str(max(1, int(MAX_BR * 0.25))))
+            self._cached_ps = True
+        else:
+            prev = rd(ECO_STATE, str(int(MAX_BR * 0.6)))
+            try:
+                os.remove(ECO_STATE)
+            except Exception:
+                pass
+            subprocess.Popen(["iw", "dev", "wlan0", "set", "power_save", "off"], stderr=subprocess.DEVNULL)
+            open(f"{BL}/brightness", "w").write(prev)
+            self._cached_ps = False
+        self._sync_eco_label()
+        self._refresh_async()
+
+    def _apply_stats(self, data):
+        cap, status, ma, v, w, temp, health, cycles, ps = data
+        sign = "+" if w >= 0 else ""
+        self.title_lbl.set_text(f"Battery: {cap}% ({status})")
+        self.info_lbl.set_text(f"Power: {sign}{w:.2f} W ({ma:+.0f} mA @ {v:.2f} V) · {temp:.1f}°C")
+        self.health_lbl.set_text(f"Health: {health}% · {cycles} cycles · Wi-Fi save: {'ON' if ps else 'OFF'}")
+        self._fetching = False
+        return False
+
+    def _refresh_async(self):
+        if self._fetching:
+            return True
+        self._fetching = True
+
+        def worker():
+            cap, status, ma, v, w, temp, health, cycles = read_bat_fast()
+            ps = wifi_ps_on() if self._cached_ps is None else self._cached_ps
+            self._cached_ps = ps
+            GLib.idle_add(self._apply_stats, (cap, status, ma, v, w, temp, health, cycles, ps))
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def _on_focus_out(self, *_):
+        if time.monotonic() - self._shown_at > 0.3:
+            self.hide()
+
+    def show(self):
+        self.on_show_cb()
+        self._sync_eco_label()
+        self._shown_at = time.monotonic()
+        self.win.show_all()
+        self.win.present()
+        self.visible = True
+        self._cached_ps = None
+        self._refresh_async()
+        if self._timer_id is None:
+            self._timer_id = GLib.timeout_add_seconds(3, self._refresh_async)
+
+    def hide(self):
+        if self.visible:
+            self.win.hide()
+            self.visible = False
+        if self._timer_id is not None:
+            GLib.source_remove(self._timer_id)
+            self._timer_id = None
+
+    def toggle(self):
+        if self.visible:
+            self.hide()
+        else:
+            self.show()
+
+
+def main():
+    provider = Gtk.CssProvider()
+    provider.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+
+    cfg = load_cfg()
+    arrange = None
+
+    def hide_others(except_key):
+        for k, p in popups.items():
+            if k != except_key:
+                p.hide()
+
+    def start_arrange():
+        if arrange:
+            hide_others(None)
+            arrange.start()
+
+    clock_w = ClockWidget(cfg, on_long_press=start_arrange)
+    mon_w = ResourceMonitorWidget(cfg, on_long_press=start_arrange)
+    arrange = ArrangeOverlay([clock_w, mon_w])
+
+    popups = {}
+    popups["battery"] = BatteryPopup(on_show_cb=lambda: hide_others("battery"))
+    popups["brightness"] = BrightnessPopup(on_show_cb=lambda: hide_others("brightness"))
+    popups["widgets"] = WidgetsMenuPopup(cfg, clock_w, mon_w, start_arrange, on_show_cb=lambda: hide_others("widgets"))
+
+    try:
+        if os.path.exists(CTLFILE):
+            os.remove(CTLFILE)
+        os.mkfifo(CTLFILE, 0o600)
+    except Exception:
+        pass
+    ctl_fd = os.open(CTLFILE, os.O_RDWR | os.O_NONBLOCK)
+
+    def on_ctl(_fd, _cond):
+        try:
+            data = os.read(ctl_fd, 256).decode("utf-8", "ignore")
+        except BlockingIOError:
+            return True
+        for cmd in data.splitlines():
+            cmd = cmd.strip()
+            if cmd in popups:
+                popups[cmd].toggle()
+            elif cmd == "hide":
+                hide_others(None)
+            elif cmd == "quit":
+                cleanup()
+        return True
+
+    GLib.io_add_watch(ctl_fd, GLib.IO_IN, on_ctl)
+    signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(cleanup))
+    signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(cleanup))
+
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()
+CASCADIA_WIDGETS_EOF
+chmod 755 /usr/local/bin/cascadia-widgets
+
+for _pair in "battery-widget:battery" "brightness-slider:brightness" "widgets-menu:widgets"; do
+    _name=${_pair%%:*}
+    _cmd=${_pair#*:}
+    cat > "/usr/local/bin/$_name" <<END
+#!/bin/sh
+if [ -p /tmp/cascadia-widgets.ctl ] && [ -f /tmp/cascadia-widgets.pid ] && kill -0 "\$(cat /tmp/cascadia-widgets.pid)" 2>/dev/null; then
+    printf "%s\n" "$_cmd" > /tmp/cascadia-widgets.ctl
+else
+    /usr/local/bin/cascadia-widgets >/tmp/cascadia-widgets.log 2>&1 &
+    sleep 1.5
+    [ -p /tmp/cascadia-widgets.ctl ] && printf "%s\n" "$_cmd" > /tmp/cascadia-widgets.ctl
+fi
+END
+    chmod 755 "/usr/local/bin/$_name"
+done
 
 echo "labwc desktop set up: desktop (tools/desktop/install.sh) or desktop-labwc starts it"
