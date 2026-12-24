@@ -870,15 +870,15 @@ window.arrange-overlay {
     background-color: rgba(0, 0, 0, 0.01);
 }
 window.vol-osd {
-    background-color: rgba(24, 28, 35, 0.94);
+    background-color: rgba(31, 35, 41, 0.96);
     color: #ffffff;
-    border: 1px solid rgba(124, 196, 255, 0.45);
-    border-radius: 22px;
+    border: 1px solid #454d59;
+    border-radius: 18px;
 }
 scale.vol-scale trough {
     min-width: 14px;
     border-radius: 7px;
-    background-color: rgba(255, 255, 255, 0.16);
+    background-color: #363c46;
 }
 scale.vol-scale highlight {
     min-width: 14px;
@@ -892,9 +892,15 @@ scale.vol-scale slider {
     background-color: #ffffff;
 }
 button.vol-icon {
-    background: transparent;
-    padding: 2px;
-    font-size: 16px;
+    background: #2e343d;
+    border: none;
+    border-radius: 10px;
+    padding: 5px;
+    font-size: 15px;
+}
+button.vol-icon:active {
+    background: #7cc4ff;
+    color: #111111;
 }
 .arrange-banner {
     background-color: rgba(24, 30, 40, 0.94);
