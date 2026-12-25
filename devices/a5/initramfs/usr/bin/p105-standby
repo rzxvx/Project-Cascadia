@@ -152,10 +152,19 @@ usb_is_online() {
     [ "$(cat /sys/class/power_supply/apple-pmu-usb/online 2>/dev/null)" = 1 ]
 }
 
+# Can Home or Hold end s2idle?  Their interrupts are off during it unless the
+# device tree marks them wakeup-source, and only then does this file exist.
+# p105ap.dts does, k93ap.dts doesn't: an iPad 2 would sleep until it is forced
+# to restart.
+buttons_can_wake() {
+    [ "$(cat /sys/devices/platform/gpio-keys/power/wakeup 2>/dev/null)" = enabled ]
+}
+
 do_enter_auto() {
     do_enter auto
-    # Stay in light standby while plugged into USB/charger so SSH never drops.
-    if usb_is_online || [ -e /etc/cascadia/no-auto-s2idle ] || ! grep -qw freeze /sys/power/state 2>/dev/null; then
+    # Stay in light standby while plugged into USB/charger so SSH never drops,
+    # and on a board that no button could wake.
+    if usb_is_online || ! buttons_can_wake || [ -e /etc/cascadia/no-auto-s2idle ] || ! grep -qw freeze /sys/power/state 2>/dev/null; then
         return 0
     fi
     # Wait for Hold button release before freezing so releasing Hold does not wake immediately.
@@ -178,6 +187,10 @@ do_enter_auto() {
 do_suspend() {
     if ! grep -qw freeze /sys/power/state 2>/dev/null; then
         echo "p105-standby: s2idle (freeze) not available in /sys/power/state" >&2
+        return 1
+    fi
+    if ! buttons_can_wake; then
+        echo "p105-standby: no button can wake this board, not suspending" >&2
         return 1
     fi
     do_enter

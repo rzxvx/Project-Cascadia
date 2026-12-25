@@ -35,12 +35,13 @@ class Standby(unittest.TestCase):
         self.cpu = root / 'sys/devices/system/cpu/cpu1/online'
         self.bl = root / 'sys/class/backlight/apple-pmu-wled/bl_power'
         self.power = root / 'sys/power/state'
+        self.wakeup = root / 'sys/devices/platform/gpio-keys/power/wakeup'
         ehci = root / 'sys/bus/platform/drivers/ehci-platform'
         self.bound = ehci / '36400000.usb'
         self.bind = ehci / 'bind'
         self.unbind = ehci / 'unbind'
         for f, value in [(self.cpu, '1'), (self.bl, '4'), (self.power, 'freeze mem'),
-                         (self.bound, ''), (self.bind, ''), (self.unbind, ''),
+                         (self.wakeup, 'enabled'), (self.bound, ''), (self.bind, ''), (self.unbind, ''),
                          (root / 'sys/class/power_supply/apple-pmu-usb/online', '0'),
                          (root / 'proc/uptime', '10.00 1.00')]:
             f.parent.mkdir(parents=True, exist_ok=True)
@@ -102,6 +103,28 @@ class Standby(unittest.TestCase):
         self.assertEqual(self.power.read_text(), 'freeze mem\n')
         self.invoke('exit')
         self.assertEqual(self.cpu.read_text(), '1\n')
+
+    def test_no_button_can_wake(self):
+        # An iPad 2: gpio-keys without a wakeup-source has no such file.
+        self.wakeup.unlink()
+        self.invoke('enter-auto')
+        self.assertTrue(self.state.is_file())
+        self.assertEqual(self.power.read_text(), 'freeze mem\n')
+        self.invoke('exit')
+        self.assertEqual(self.cpu.read_text(), '1\n')
+        self.invoke('suspend', expected=1)
+        self.assertEqual(self.power.read_text(), 'freeze mem\n')
+        self.assertFalse(self.state.exists())
+
+    def test_wakeup_switched_off(self):
+        self.wakeup.write_text('disabled\n')
+        self.invoke('enter-auto')
+        self.assertEqual(self.power.read_text(), 'freeze mem\n')
+
+    def test_manual_suspend(self):
+        self.invoke('suspend')
+        self.assertEqual(self.power.read_text(), 'freeze\n')
+        self.assertFalse(self.state.exists())
 
     def test_busy_lock(self):
         self.lock.mkdir()
