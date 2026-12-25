@@ -1,0 +1,29 @@
+cpufreq: apple-s5l8940x: Add A5 CPU frequency and DWI voltage scaling driver.
+
+--- a/drivers/cpufreq/Kconfig.arm
++++ b/drivers/cpufreq/Kconfig.arm
+@@ -24,6 +24,14 @@ config ARM_APPLE_SOC_CPUFREQ
+ 	  This adds the CPUFreq driver for Apple Silicon machines
+ 	  (e.g. Apple M1).
+ 
++config ARM_APPLE_S5L8940X_CPUFREQ
++	tristate "Apple S5L8940X/S5L8942X (A5) CPUFreq and DWI DVFS support"
++	depends on ARCH_APPLE_S5L || COMPILE_TEST
++	depends on OF
++	help
++	  This adds CPU frequency and optional DWI Buck 0 voltage scaling
++	  support for Apple S5L8940X/S5L8942X (A5) SoCs.
++
+ config ARM_ARMADA_37XX_CPUFREQ
+ 	tristate "Armada 37xx CPUFreq support"
+ 	depends on ARCH_MVEBU || COMPILE_TEST
+--- a/drivers/cpufreq/Makefile
++++ b/drivers/cpufreq/Makefile
+@@ -53,6 +53,7 @@ obj-$(CONFIG_X86_AMD_FREQ_SENSITIVITY)	+= amd_freq_sensitivity.o
+ ##################################################################################
+ # ARM SoC drivers
+ obj-$(CONFIG_ARM_APPLE_SOC_CPUFREQ)	+= apple-soc-cpufreq.o
++obj-$(CONFIG_ARM_APPLE_S5L8940X_CPUFREQ) += apple-s5l8940x-cpufreq.o
+ obj-$(CONFIG_ARM_ARMADA_37XX_CPUFREQ)	+= armada-37xx-cpufreq.o
+ obj-$(CONFIG_ARM_ARMADA_8K_CPUFREQ)	+= armada-8k-cpufreq.o
+ obj-$(CONFIG_ARM_BRCMSTB_AVS_CPUFREQ)	+= brcmstb-avs-cpufreq.o
