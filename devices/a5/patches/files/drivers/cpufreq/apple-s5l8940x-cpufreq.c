@@ -219,19 +219,30 @@ static int apple_s5l8940x_set_opp_locked(struct apple_s5l8940x_cpufreq *priv,
 
 static int param_set_dwi_voltage(const char *val, const struct kernel_param *kp)
 {
-	bool prev = dwi_voltage;
+	struct apple_s5l8940x_cpufreq *priv;
+	struct kernel_param pending = *kp;
+	bool next;
 	int ret;
 
-	ret = param_set_bool(val, kp);
-	if (ret || prev == dwi_voltage)
+	/* Parse privately so a failed transition leaves the policy retryable. */
+	pending.arg = &next;
+	ret = param_set_bool(val, &pending);
+	if (ret || next == dwi_voltage)
 		return ret;
 
-	if (g_cpufreq && g_cpufreq->dwi_ready) {
-		mutex_lock(&g_cpufreq->lock);
-		ret = apple_s5l8940x_set_opp_locked(g_cpufreq, g_cpufreq->cur_idx,
-						    dwi_voltage, false);
-		mutex_unlock(&g_cpufreq->lock);
+	priv = g_cpufreq;
+	if (!priv) {
+		dwi_voltage = next;
+		return 0;
 	}
+
+	mutex_lock(&priv->lock);
+	if (priv->dwi_ready)
+		ret = apple_s5l8940x_set_opp_locked(priv, priv->cur_idx, next, false);
+	if (!ret)
+		dwi_voltage = next;
+	mutex_unlock(&priv->lock);
+
 	return ret;
 }
 

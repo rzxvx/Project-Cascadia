@@ -9,6 +9,7 @@ before releasing the PMU device reference, and that the panic/restart
 notifiers raise VDD_CPU to the max-OPP code only while DWI owns Buck 0.
 Also checks the per-SoC fuse base voltages, and that a compatible without
 them probes frequency-only instead of dereferencing NULL match data.
+Tests voltage policy retries after timeouts before and after a DWI send.
 """
 from pathlib import Path
 import subprocess
@@ -77,7 +78,17 @@ struct kernel_param_ops {
     int (*set)(const char *, const struct kernel_param *);
     int (*get)(char *, const struct kernel_param *);
 };
-static inline int param_set_bool(const char *val, const struct kernel_param *kp) { return 0; }
+/* Model the kernel setter's assignment for the inputs used below. */
+static inline int param_set_bool(const char *val, const struct kernel_param *kp)
+{
+    if (!val || !strcmp(val, "Y"))
+        *(bool *)kp->arg = true;
+    else if (!strcmp(val, "N"))
+        *(bool *)kp->arg = false;
+    else
+        return -EINVAL;
+    return 0;
+}
 static inline int param_get_bool(char *buf, const struct kernel_param *kp) { return 0; }
 #define module_param_cb(name, ops, arg, perm)
 #define MODULE_PARM_DESC(name, desc)
@@ -656,6 +667,49 @@ static void run_match_data_cases(void)
     mmio_fuse[1] = saved_fuse[1];
 }
 
+/* Cases 21-24: either direction at the low OPP needs a Buck 0 write. */
+static void run_voltage_param_case(bool enable, bool after_send)
+{
+    struct kernel_param kp = { .arg = &dwi_voltage };
+    struct platform_device pdev = { 0 };
+    struct cpufreq_policy pol = { 0 };
+    const char *request = enable ? "Y" : "N";
+    u8 target;
+
+    notifier_probe(&pdev, !enable);
+    assert(apple_s5l8940x_target_index(&pol, 0) == 0);
+    target = g_cpufreq->opps[enable ? 0 : g_cpufreq->max_idx].pmu_code;
+    assert(hw_rail_code != target);
+
+    dwi_send_count = 0;
+    if (after_send)
+        dwi_busy_after_send = 1;
+    else
+        mmio_dwi[DWI_CTL / 4] = DWI_CTL_BUSY;
+    assert(param_set_dwi_voltage(request, &kp) == -ETIMEDOUT);
+    assert(dwi_voltage == !enable);
+    assert(g_cpufreq->dwi_code_unknown == after_send);
+    assert(dwi_send_count == (int)after_send);
+
+    mmio_dwi[DWI_CTL / 4] = 0;
+    dwi_send_count = 0;
+    if (after_send) {
+        /* The rail is still unknown even though the bus is idle again. */
+        assert(param_set_dwi_voltage(request, &kp) == -EIO);
+        assert(dwi_voltage == !enable && dwi_send_count == 0);
+    } else {
+        assert(param_set_dwi_voltage(request, &kp) == 0);
+        assert(dwi_voltage == enable && dwi_send_count == 1);
+        assert(hw_rail_code == target);
+        assert(param_set_dwi_voltage(request, &kp) == 0);
+        assert(param_set_dwi_voltage("?", &kp) == -EINVAL);
+        assert(dwi_voltage == enable && dwi_send_count == 1);
+    }
+    apple_s5l8940x_cpufreq_remove(&pdev);
+    assert(hw_clock_rail_mismatch == 0);
+    free(pdev.drvdata);
+}
+
 int main(void)
 {
     run_case(0x04, true,  -EBUSY, false); /* bit=0, reg fails, dwi_voltage=Y */
@@ -670,7 +724,11 @@ int main(void)
     run_fuse_bases_case(&s5l8940x_fuse_bases, 925, 975, 1175);
     run_fuse_bases_case(&s5l8942x_fuse_bases, 850, 875, 1075);
     run_match_data_cases();
-    puts("apple-s5l8940x-cpufreq DWI cleanup, timeout safety, panic/restart notifiers and fuse bases (20 cases) passed");
+    run_voltage_param_case(false, false);
+    run_voltage_param_case(false, true);
+    run_voltage_param_case(true, false);
+    run_voltage_param_case(true, true);
+    puts("apple-s5l8940x-cpufreq DWI cleanup, timeout safety, panic/restart notifiers, fuse bases and policy retries (24 cases) passed");
     return 0;
 }
 """
