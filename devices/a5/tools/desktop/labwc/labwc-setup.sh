@@ -364,14 +364,26 @@ keyboard_pid() {
 # Keep the launch lock through exec, so simultaneous requests share one keyboard.
 exec 9>"$socket.kbd-toggle.lock"
 if flock -n 9 && ! keyboard_pid >/dev/null; then
+    case ${1-} in
+        --hide) exit 0 ;;
+        --show)
+            # The child keeps fd 9. Return to the input listener immediately.
+            wvkbd-mobintl -H 300 -L 220 </dev/null >/tmp/wvkbd.log 2>&1 &
+            exit 0 ;;
+    esac
     exec wvkbd-mobintl "$@" -H 300 -L 220 >/tmp/wvkbd.log 2>&1
 fi
-# Desktop autostart only ensures a keyboard exists. A panel tap toggles it.
-[ "${1-}" = --hidden ] && exit 0
-# An early SIGRTMIN terminates wvkbd before it opens its signal descriptor.
+# Autostart only ensures a keyboard exists. Only a panel tap toggles it.
+case ${1-} in
+    --hidden) exit 0 ;;
+    --show) sig=USR2 ;;
+    --hide) sig=USR1 ;;
+    *) sig=RTMIN ;;
+esac
+# An early signal terminates wvkbd before it opens its signal descriptor.
 for attempt in $(seq 1 100); do
     if pid=$(keyboard_pid) && grep -qs '^sigmask:' /proc/"$pid"/fdinfo/*; then
-        kill -RTMIN "$pid"
+        kill -"$sig" "$pid"
         exit $?
     fi
     sleep 0.05
@@ -443,9 +455,9 @@ ssid=$(printf '%s' "$line" | cut -f3-)
 [ "$ssid" = "$cur" ] && exit 0
 pass=
 if [ "$sec" != open ] && [ ! -f "$NETS/$(hexof "$ssid").conf" ]; then
-    pkill -USR2 -x wvkbd-mobintl            # the keyboard up for it
+    kbd-toggle --show
     pass=$(fuzzel --dmenu --password --prompt-only "Password for $ssid:  " </dev/null)
-    pkill -USR1 -x wvkbd-mobintl
+    kbd-toggle --hide
     [ -n "$pass" ] || exit 0
 fi
 busy "Joining $ssid…"
