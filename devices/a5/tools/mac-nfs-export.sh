@@ -16,7 +16,9 @@
 #   bash scripts/add-apk-packages.sh nfs-utils
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${CASCADIA_DEVICE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+NFS_STAGE2="${CASCADIA_NFS_STAGE2:-p105-stage2}"
+COMMAND_DEVICE="${CASCADIA_COMMAND_DEVICE:-a5}"
 KEEP="${BOARD_KEEP:-$ROOT/build/keep}"     # survives a rootfs rebuild; the assembly
                                            # copies it back over the fresh tree (the
                                            # board's: the iPad 2's is build/k93/keep)
@@ -47,8 +49,8 @@ fail() { echo "error: $*" >&2; exit 1; }
 
 case "${1:-}" in
 on)
-    [ -d "$SRC" ] || fail "no rootfs at $SRC -- run ./cascadia a5 rootfs first (or set SRC=)"
-    [ -x "$SRC/sbin/p105-stage2" ] || fail "$SRC has no /sbin/p105-stage2 -- stage 1 would refuse it"
+    [ -d "$SRC" ] || fail "no rootfs at $SRC -- run ./cascadia $COMMAND_DEVICE rootfs first (or set SRC=)"
+    [ -x "$SRC/sbin/$NFS_STAGE2" ] || fail "$SRC has no /sbin/$NFS_STAGE2 -- stage 1 would refuse it"
     [ -x "$SRC/sbin/mount.nfs" ] || echo "warning: no mount.nfs in the initramfs yet -- run: bash $ROOT/scripts/add-apk-packages.sh nfs-utils" >&2
 
     # Once the device has booted from $DST, that directory IS the live root
@@ -81,7 +83,7 @@ on)
         sudo mkdir -p "$DST/dev" "$DST/proc" "$DST/sys"
     else
         echo "==> copying $SRC -> $DST"
-        [ -f "$DESKTOP_TAR" ] || echo "    (no desktop yet: ./cascadia a5 desktop-root builds a root with the desktop (labwc), the GPU, SuperTux)"
+        [ "${DESKTOP:-1}" = 0 ] || [ -f "$DESKTOP_TAR" ] || echo "    (no desktop yet: ./cascadia a5 desktop-root builds a root with the desktop (labwc), the GPU, SuperTux)"
         sudo mkdir -p "$DST"
         # Device nodes are excluded on purpose: stage 1 mount --moves devtmpfs onto
         # the new root, so an empty /dev is all that is wanted, and macOS has no
@@ -127,7 +129,7 @@ on)
     echo
     echo "==> /etc/nfsroot in the local layer = $IP_HOST:$DST"
     echo "    Rebuild and flash for it to take effect:"
-    echo "      ./cascadia a5 build && ./cascadia a5 flash"
+    echo "      ./cascadia $COMMAND_DEVICE rootfs && ./cascadia $COMMAND_DEVICE build && ./cascadia $COMMAND_DEVICE flash"
     ;;
 off)
     TMP=$(mktemp)

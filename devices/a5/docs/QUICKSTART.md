@@ -1,7 +1,7 @@
 # Quickstart
 
 From a clean machine to a shell on the iPad, and on to its desktop.
-`./cascadia a5 install` has been walked end to end on macOS (Apple Silicon)
+`./cascadia mini1 install` has been walked end to end on macOS (Apple Silicon)
 and on Arch Linux (x86_64) -- from the prebuilt release and from source:
 the boot through kDFU, the NFS root, ssh, the desktop on the GPU, SuperTux.
 The NAND install's steps have each been run on one iPad from macOS (the
@@ -33,7 +33,7 @@ cellular models (iPad2,6 and iPad2,7) are the same SoC on a different board and
 are not supported — the boot chain is pinned to p105ap on iOS 8.4.1 (12H321),
 because the auto-go hook patches an address inside that exact iBEC.  The iPad 2
 Wi-Fi (iPad2,1 / K93AP) is a board of the same tree with a path of its own
-(`./cascadia k93 ...`, from a jailbroken iOS): [k93-bringup.md](k93-bringup.md).
+(`./cascadia ipad2 ...`, from a jailbroken iOS): [k93-bringup.md](k93-bringup.md).
 
 **A way into pwned DFU**, one of:
 
@@ -41,7 +41,7 @@ Wi-Fi (iPad2,1 / K93AP) is a board of the same tree with a path of its own
   firmware (below), or an Arduino with a USB host shield. checkm8 on A5 needs
   tighter USB timing than a general-purpose host manages, which is why the
   hardware is required; or
-- a **jailbroken iOS 7–9.3.6** on the iPad itself, for `./cascadia a5 flash
+- a **jailbroken iOS 7–9.3.6** on the iPad itself, for `./cascadia mini1 flash
   --kdfu`. [EverPwnage](https://github.com/LukeZGD/EverPwnage) is untethered on
   A5, so this stays a one-command step. No extra hardware at all.
   Checked here on iOS 8.4.1 with EverPwnage; kDFU from 9.3.5 worked for a
@@ -53,7 +53,7 @@ flash script captures it when it is there. The early boot log also goes to the
 framebuffer, so its absence is a nuisance rather than a blocker.
 
 **A computer.** macOS, or Linux (Debian / Ubuntu, Arch or Fedora), with
-about 5 GB free (12 GB to build everything from source). `./cascadia a5
+about 5 GB free (12 GB to build everything from source). `./cascadia mini1
 setup` installs what it needs (it asks first): Docker -- still needed, for
 the files made from your IPSW --, libusb and pyusb, an NFS server and
 usbmuxd on Linux, a udev rule for the iPad's USB, and an ssh key without a
@@ -65,7 +65,7 @@ Command Line Tools and [Homebrew](https://brew.sh) first.
 ```bash
 git clone https://github.com/rzxvx/Project-Cascadia.git
 cd Project-Cascadia
-./cascadia a5 install
+./cascadia mini1 install
 ```
 
 It goes through every step below in order, says what each does and how
@@ -76,7 +76,7 @@ The kernel, the desktop root and the iOS app come prebuilt (the release in
 [Releases](https://github.com/rzxvx/Project-Cascadia/releases)) instead of
 being built -- minutes instead of hours --, and what is yours is added on this computer: the firmware and the
 GPU's pack from your IPSW, your ssh key, the iPad's host key.
-`INSTALL_FROM=source ./cascadia a5 install` builds everything instead (the
+`INSTALL_FROM=source ./cascadia mini1 install` builds everything instead (the
 newer release, when there is one: `CHANNEL=experimental`). With a kernel tree
 already here (`build/linux`, from building before) it asks which -- download
 (Enter) or build; `INSTALL_FROM=prebuilt` downloads without asking.
@@ -89,11 +89,11 @@ cable), and how the iPad gets into pwned DFU (a Pi Pico, or its jailbroken
 iOS). At the end it boots the iPad; then
 
 ```bash
-./cascadia a5 ssh            # a shell on the iPad
+./cascadia mini1 ssh            # a shell on the iPad
 ```
 
 and the iPad comes up to its desktop (labwc, on Wayland) by itself. Every later boot: with NAND, the
-Cascadia app on the iPad; with NFS, `./cascadia a5 flash` (`--kdfu` from
+Cascadia app on the iPad; with NFS, `./cascadia mini1 flash` (`--kdfu` from
 iOS). The rest of this page is the same road one
 step at a time, and what to do on the iPad once it is there.
 
@@ -102,7 +102,7 @@ step at a time, and what to do on the iPad once it is there.
 Answer `NAND` (the question says how to answer) and the installer puts Linux
 on the iPad's flash, next to iOS: it shrinks iOS's Data partition (8 GiB by
 default, 4 GiB at least, your choice -- asked on every run until the volume
-is being made, the last answer the default; `NAND_SIZE=5 ./cascadia a5
+is being made, the last answer the default; `NAND_SIZE=5 ./cascadia mini1
 install` answers it), makes a volume called "Linux" in that
 space, formats it ext4 and puts the desktop root on it. Then it installs the
 **Cascadia** app on iOS: hold its button and the iPad restarts into Linux,
@@ -127,12 +127,12 @@ fetches BearSSL for the app; Linux, or a Mac without them, takes those two
 from the release. iOS and its data stay, but the
 partition table and iOS's flash translation layer are rewritten: back the
 iPad up first. Every step that writes to the iPad says what it does and asks
-first; stopped anywhere, `./cascadia a5 install` carries on.
+first; stopped anywhere, `./cascadia mini1 install` carries on.
 
 ```bash
-./cascadia a5 uninstall        # the volume's space back to iOS, the app off
-./cascadia a5 nand-volume status   # the partition table and Data, from iOS
-./cascadia a5 nand-volume backup   # the Linux root to this computer (Linux up)
+./cascadia mini1 uninstall        # the volume's space back to iOS, the app off
+./cascadia mini1 nand-volume status   # the partition table and Data, from iOS
+./cascadia mini1 nand-volume backup   # the Linux root to this computer (Linux up)
 ```
 
 **Updates.** The app checks for a newer release when it opens. **Update
@@ -154,26 +154,26 @@ IPSW, your ssh key, the iPad's host key, the NFS root's address --, which
 `build` puts next to it (`build/overlay`, `scripts/assemble.py`).
 
 ```bash
-./cascadia a5 setup         # this computer: what the rest needs
-./cascadia a5 get           # the prebuilt kernel and desktop root (~390 MB)
-./cascadia a5 firmware      # Apple's files, from the IPSW (next section)
-./cascadia a5 build         # the bundle: the kernel + your layer, in seconds
+./cascadia mini1 setup         # this computer: what the rest needs
+./cascadia mini1 get           # the prebuilt kernel and desktop root (~390 MB)
+./cascadia mini1 firmware      # Apple's files, from the IPSW (next section)
+./cascadia mini1 build         # the bundle: the kernel + your layer, in seconds
 ```
 
 **From source** instead of `get`: the kernel tree is the switch -- with one
 here, `build` builds the kernel too.
 
 ```bash
-./cascadia a5 kernel        # shallow clone of Linux, pinned to v6.12
-./cascadia a5 rootfs        # Alpine armhf + the boot scripts + dropbear + mount.nfs
-./cascadia a5 build         # dtb + kernel + the bundle
+./cascadia mini1 kernel        # shallow clone of Linux, pinned to v6.12
+./cascadia mini1 rootfs        # Alpine armhf + the boot scripts + dropbear + mount.nfs
+./cascadia mini1 build         # dtb + kernel + the bundle
 ```
 
 `kernel` downloads a few hundred MB. That `build` takes about fifteen minutes
 on a 2012 Core i3 and a few on an M-series Mac, and ends by checking that the
 base it just embedded really contains stage 1, stage 2, the USB console and
 the pinned address — a build that skips any of them fails here rather than on
-the device. `./cascadia a5 doctor` says what this machine is missing, at any
+the device. `./cascadia mini1 doctor` says what this machine is missing, at any
 point.
 
 Noise you can ignore on a first run: git warns that the annotated `v6.12` tag
@@ -182,11 +182,11 @@ Noise you can ignore on a first run: git warns that the annotated `v6.12` tag
 
 ## The boot chain
 
-No Apple firmware ships with this repository. `./cascadia a5 firmware` derives
+No Apple firmware ships with this repository. `./cascadia mini1 firmware` derives
 iBSS and iBEC from a stock IPSW, which Apple still serves:
 
 ```bash
-./cascadia a5 firmware         # no IPSW yet: "Download it now? [Y/n]" -- Enter downloads it
+./cascadia mini1 firmware         # no IPSW yet: "Download it now? [Y/n]" -- Enter downloads it
 ```
 
 It goes into the repository's top (about 1.4 GB; an interrupted download
@@ -209,7 +209,7 @@ Hold the Pico's BOOTSEL button while plugging it into the computer, and copy
 the **8942** UF2 (the iPad mini 1's chip) onto the `RPI-RP2` drive that
 appears; its LED then blinks once a second, waiting for a device. Every boot:
 the iPad in DFU, into the Pico (wired as the wiki shows), wait for the LED to say it is
-done, then the iPad into this computer and `./cascadia a5 flash`.
+done, then the iPad into this computer and `./cascadia mini1 flash`.
 
 **From a jailbroken iOS** (`--kdfu`): OpenSSH from Cydia on the iPad, the
 iPad booted into iOS and unlocked, on the cable. `flash --kdfu` logs in as
@@ -223,7 +223,7 @@ checked by hash. Over Wi-Fi instead of the cable: `IOS_HOST=<the iPad's IP>`.
 ## Touch
 
 Works out of the box. The digitizer's firmware is Apple's, so it does not ship
-here: `./cascadia a5 firmware` takes it out of the same IPSW, with the boot chain
+here: `./cascadia mini1 firmware` takes it out of the same IPSW, with the boot chain
 (`build/firmware/P105.mtprops`, checked against the copy iOS itself has).
 
 The other thing touch needs is the panel's calibration, and that one is
@@ -236,8 +236,8 @@ work, possibly a little less precisely than it could.
 jailbroken iOS, OpenSSH installed, on the cable:
 
 ```bash
-./cascadia a5 mtcal            # iOS's root password once (Enter = "alpine")
-./cascadia a5 build            # lays it over the default
+./cascadia mini1 mtcal            # iOS's root password once (Enter = "alpine")
+./cascadia mini1 build            # lays it over the default
 ```
 
 That is the same iOS `--kdfu` starts from, so it fits right before a flash. It
@@ -250,9 +250,9 @@ because only a Mac can build it (`tools/mtdump/build.sh`, Xcode); its source is
 
 ```bash
 cd Project-Cascadia
-./cascadia a5 flash            # pwned by the Pi Pico, now on this computer
-./cascadia a5 flash --kdfu     # from a jailbroken iOS, no extra hardware
-./cascadia a5 ssh              # = ssh root@10.55.0.2, with ~/.ssh/cascadia
+./cascadia mini1 flash            # pwned by the Pi Pico, now on this computer
+./cascadia mini1 flash --kdfu     # from a jailbroken iOS, no extra hardware
+./cascadia mini1 ssh              # = ssh root@10.55.0.2, with ~/.ssh/cascadia
 ```
 
 `sudo` is asked for once: for the address this host puts on its end of the
@@ -267,7 +267,7 @@ loader — which is why the loader goes last and why nothing here sends `go`.
 interface and waiting for the device to answer. That has to happen on every
 boot — the interface is created when the device enumerates and destroyed when
 it goes away, twice per boot — and without it `ssh` does not fail, it hangs.
-`./cascadia a5 link` is the same step on its own.
+`./cascadia mini1 link` is the same step on its own.
 
 There are two consoles besides ssh, and both are useful when ssh is not:
 
@@ -302,10 +302,10 @@ brought up the way iOS brings it up, as an evdev device; both CPU cores and the
 L2 cache; Wi-Fi (below); and iOS's own files, read-only (below).
 
 The root filesystem is the initramfs, in RAM, so anything installed with `apk`
-is gone on the next boot. `./cascadia a5 nfs on` moves the root onto the host's
+is gone on the next boot. `./cascadia mini1 nfs on` moves the root onto the host's
 disk over the same cable, which fixes both that and the 512 MB ceiling (then
-`./cascadia a5 build` and a flash: the root's address goes in the image).
-`./cascadia a5 net on` shares the host's internet with the device. On macOS they
+`./cascadia mini1 build` and a flash: the root's address goes in the image).
+`./cascadia mini1 net on` shares the host's internet with the device. On macOS they
 drive nfsd and pf; on Linux, nfs-utils and iptables (nftables without it), from
 `tools/linux-*.sh`. The export is `~/cascadia-root` on the Mac and
 `/srv/cascadia-root` on Linux; `DST=` moves it.
@@ -317,7 +317,7 @@ Linux keeps its files* says how it shares the flash with iOS.
 ## Wi-Fi
 
 The Wi-Fi chip's firmware comes out of your IPSW with the boot chain
-(`./cascadia a5 firmware`); `./cascadia a5 build` says `ok: Wi-Fi firmware from the
+(`./cascadia mini1 firmware`); `./cascadia mini1 build` says `ok: Wi-Fi firmware from the
 IPSW` when it found it. On the iPad:
 
 ```sh
@@ -333,11 +333,17 @@ with no cable network at all. Networks are remembered in `/etc/wifi/networks/`, 
 as its PSK -- on the NAND or NFS root for good, in a RAM boot until the next reboot. Once Wi-Fi is up, ssh works over it too, at the
 address `wifi` prints.
 
+Linux starts with the image build date and tries to set the clock over
+Wi-Fi or shared USB internet for about ten minutes. A Wi-Fi lease or renewal
+can also set it later. A recent successful sync suppresses duplicate queries
+for five minutes. These checks run in the background. If HTTPS certificates
+appear invalid after an offline boot, check the date and internet access.
+
 - WPA2 and open networks work on 2.4 and 5 GHz, DHCP and all.
 - The MAC address is not the iPad's own (Linux cannot read it from iOS's
   syscfg): it is `02:10:5a:05:00:03` unless you build the firmware with
-  another one — `WIFI_MAC=xx:xx:xx:xx:xx:xx ./cascadia a5 firmware`, then
-  `./cascadia a5 build`.
+  another one — `WIFI_MAC=xx:xx:xx:xx:xx:xx ./cascadia mini1 firmware`, then
+  `./cascadia mini1 build`.
 
 ## Bluetooth
 
@@ -347,10 +353,14 @@ firmware`, `ok: Bluetooth firmware from the IPSW`). On the iPad:
 ```sh
 bluetooth                     # where things stand, and what to type next
 bluetooth scan
-bluetooth pair "TH40"         # any part of the name; the device in pairing mode
+bluetooth pair "TH40"         # use a unique part of the name with the device in pairing mode
 bluetooth auto on             # start at boot, so paired devices reconnect
 bluetooth forget "TH40"
 ```
+
+A name can match any part of the device name, ignoring case. Quote names
+that contain spaces. If several devices match, use the full address shown
+by `bluetooth scan` for pairing, connecting, disconnecting or forgetting.
 
 A keyboard or a mouse pairs without a code, connects, and types into the
 console (and into X). If a device insists on a code, `bluetooth pair NAME
@@ -395,14 +405,14 @@ one `get` downloads; a new NFS export starts from it, and gets the GPU's
 pack from your IPSW:
 
 ```bash
-./cascadia a5 nfs on           # a NEW root, from the desktop root
-./cascadia a5 build && ./cascadia a5 flash --kdfu      # (or flash, with the Pico)
+./cascadia mini1 nfs on           # a NEW root, from the desktop root
+./cascadia mini1 build && ./cascadia mini1 flash --kdfu      # (or flash, with the Pico)
 ```
 
 An existing `~/cascadia-root` is never overwritten: it is the iPad's live
-disk (`FORCE_SYNC=1 ./cascadia a5 nfs on` reseeds it, deleting what is
+disk (`FORCE_SYNC=1 ./cascadia mini1 nfs on` reseeds it, deleting what is
 there). Onto a root from before the Wayland desktop, over ssh (the
-iPad on the internet: `./cascadia a5 net on`):
+iPad on the internet: `./cascadia mini1 net on`):
 
 ```bash
 ssh root@10.55.0.2 sh -s < tools/desktop/labwc/labwc-setup.sh
@@ -411,7 +421,7 @@ sh tools/desktop/install.sh
 sh tools/task-killer/build.sh install
 ```
 
-To build the desktop root yourself instead, `./cascadia a5 desktop-root`
+To build the desktop root yourself instead, `./cascadia mini1 desktop-root`
 (into `build/desktop-root.tar`, which `nfs on` then prefers). It is long the
 first time -- a few hundred packages under ARM emulation, and Mesa and
 SuperTux build for the better part of an hour each on a Mac, hours on an
@@ -421,7 +431,8 @@ again from the current image).
 - **Touch.** The programs get touches as touches: GTK scrolls with a swipe and
   opens a menu on a long press. The title bars and the background take a tap
   as a click; a tap on the background opens the desktop's menu (Apps, Wi-Fi,
-  Bluetooth, Terminal, Files, Log out).
+  Bluetooth, Terminal, Files, Log out). To turn off the iPad, tap **Shut Down…**
+  in that menu, then **Shut Down** to confirm. **Cancel** keeps the desktop open.
 - **Keyboard.** The panel's keyboard button shows and hides wvkbd; it comes up
   by itself for a Wi-Fi password.
 - **Wi-Fi and Bluetooth.** Their panel icons open menus: the networks in range
@@ -529,7 +540,7 @@ tux-gpudemo
 and the **EXIT** button in the top right corner ends it. The same Mesa is
 every program's OpenGL there (the desktop, SuperTux). [GPU.md](GPU.md) has the
 details, how it works, and how to rebuild Mesa or the GPU's pack onto a
-running iPad while working on the driver (`./cascadia a5 dev mesa`, `dev
+running iPad while working on the driver (`./cascadia mini1 dev mesa`, `dev
 gpu`).
 
 ## When it goes wrong
@@ -537,20 +548,20 @@ gpu`).
 | What you see | What it is |
 |---|---|
 | A program fills the screen and will not go away (a game hung, no close button, the desktop not answering) | Press Home three times, quickly: [task-killer](#a-way-out-task-killer)'s window kills it, or everything but the basic system; then `desktop`. |
-| `ssh` says `Permission denied (publickey)` | The image does not carry the key ssh offered — `ssh -v` shows which one that was, and `dmesg` on the ACM console shows dropbear's side. `./cascadia a5 build` adds the building machine's key every time; from any other machine, `PUBKEY=that.pub ./cascadia a5 build`, or append the key to `/root/.ssh/authorized_keys` on the ACM console for this boot (a RAM or NFS root; on a NAND root, from the shell on the glass). |
-| `ssh` asks for a **passphrase** and then gives up | That is your own key on this host, not the device: ssh could not decrypt it, so it never offered it. `ssh-add ~/.ssh/id_ed25519` once, or keep a passphrase-less `~/.ssh/cascadia` (`./cascadia a5 setup` makes one). Nothing is wrong with the image — rebuilding will not help. |
-| `ssh` hangs, no error | This host has no address on the link. `./cascadia a5 link`. |
-| `ssh` hangs, but `ping 10.55.0.2` answers and the glass says `nfs: server ... not responding, still trying` | The NFS root lost its server, and a hard-mounted root blocks everything that touches it until the server returns — the kernel is fine, the cursor still blinks, and the console over the cable still works (it runs from RAM). This is the host's side, not the iPad's: seen with macOS's nfsd and on an Ubuntu host, never on the Arch one. On a NetworkManager host it was NM taking 10.55.0.1 off the link; `./cascadia a5 link` (and so `flash`) now gives NM a profile that keeps it. Otherwise only a reboot gets out of it today; `./cascadia a5 nfs off` and a rebuild boot from RAM instead. |
+| `ssh` says `Permission denied (publickey)` | The image does not carry the key ssh offered — `ssh -v` shows which one that was, and `dmesg` on the ACM console shows dropbear's side. `./cascadia mini1 build` adds the building machine's key every time; from any other machine, `PUBKEY=that.pub ./cascadia mini1 build`, or append the key to `/root/.ssh/authorized_keys` on the ACM console for this boot (a RAM or NFS root; on a NAND root, from the shell on the glass). |
+| `ssh` asks for a **passphrase** and then gives up | That is your own key on this host, not the device: ssh could not decrypt it, so it never offered it. `ssh-add ~/.ssh/id_ed25519` once, or keep a passphrase-less `~/.ssh/cascadia` (`./cascadia mini1 setup` makes one). Nothing is wrong with the image — rebuilding will not help. |
+| `ssh` hangs, no error | This host has no address on the link. `./cascadia mini1 link`. |
+| `ssh` hangs, but `ping 10.55.0.2` answers and the glass says `nfs: server ... not responding, still trying` | The NFS root lost its server, and a hard-mounted root blocks everything that touches it until the server returns — the kernel is fine, the cursor still blinks, and the console over the cable still works (it runs from RAM). This is the host's side, not the iPad's: seen with macOS's nfsd and on an Ubuntu host, never on the Arch one. On a NetworkManager host it was NM taking 10.55.0.1 off the link; `./cascadia mini1 link` (and so `flash`) now gives NM a profile that keeps it. Otherwise only a reboot gets out of it today; `./cascadia mini1 nfs off` and a rebuild boot from RAM instead. |
 | `ssh` hangs, `ping` does not answer, the console over the cable says nothing, but the glass's cursor blinks and it shows `task ... blocked for more than ... seconds` in `nfs_...` | The gadget stopped sending to the host; the kernel is fine and the NFS root waits for it. Seen after the link was down for minutes (the Mac asleep, or `ip link set usb0 down` and the serial console reopened meanwhile) on any kernel, and on its own after boot with the fast DMA bursts of 2026-10-24 (reverted). Only a reboot gets out of it today; before rebooting, a photo of the glass is what tells it apart. |
-| `REMOTE HOST IDENTIFICATION HAS CHANGED` | The device's host key changed (a new `build/keep`, another computer). `./cascadia a5 build` makes it once and prints its fingerprint; `./cascadia a5 ssh` keeps its own known_hosts in `build/` and accepts a new one. For plain ssh: `ssh-keygen -R 10.55.0.2`, then compare the fingerprint ssh shows with the build's. |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` | The device's host key changed (a new `build/keep`, another computer). `./cascadia mini1 build` makes it once and prints its fingerprint; `./cascadia mini1 ssh` keeps its own known_hosts in `build/` and accepts a new one. For plain ssh: `ssh-keygen -R 10.55.0.2`, then compare the fingerprint ssh shows with the build's. |
 | `flash`: "the device is in DFU but not pwned" | The Pico's checkm8 did not land (or the iPad went into DFU again afterwards). DFU again, through the Pico, back to this computer. |
 | `flash`: "no permission for the device" | Linux without a udev rule for Apple's devices; the message has the rule to add. |
-| kDFU: "no ssh to iOS" | The iPad is not in iOS, is locked, or has no OpenSSH (Cydia). Over Wi-Fi: `IOS_HOST=<its IP> ./cascadia a5 flash --kdfu`. |
-| kDFU: the iPad goes dark but never comes back | Unplug and replug the cable, or press Home; it waits 90 s. Then `./cascadia a5 flash --skip-pwn --ibec build/firmware/iBEC.patched.autogo.plain.dfu`. |
+| kDFU: "no ssh to iOS" | The iPad is not in iOS, is locked, or has no OpenSSH (Cydia). Over Wi-Fi: `IOS_HOST=<its IP> ./cascadia mini1 flash --kdfu`. |
+| kDFU: the iPad goes dark but never comes back | Unplug and replug the cable, or press Home; it waits 90 s. Then `./cascadia mini1 flash --skip-pwn --ibec build/firmware/iBEC.patched.autogo.plain.dfu`. |
 | kDFU: the iBEC uploads to 100%, then the device looks switched off | An encrypted iBEC. After iOS has booted the AES GID key is gone, so the KBAG decrypts to nothing. `--kdfu` picks the plaintext image by itself unless `--ibec` or `--known-good` pinned one. |
-| `no iBoot32Patcher ... rebuild the image` | The build image predates a change to the Dockerfile. `./cascadia a5 image` (and `./cascadia a5 firmware` now does this itself). |
+| `no iBoot32Patcher ... rebuild the image` | The build image predates a change to the Dockerfile. `./cascadia mini1 image` (and `./cascadia mini1 firmware` now does this itself). |
 | `mount.nfs` reports `Failed to find 'tcp' protocol` (or `Protocol not supported`) and `/etc/netconfig` is missing | Rebuild with the current base-package list, which includes `libtirpc-conf`. To repair a running image with package access, use `apk add libtirpc-conf`. The binary and its shared libraries alone are insufficient. |
-| The device boots, but from RAM when you expected NFS (`mount ... failed: Host is unreachable`) | This computer's address on the link arrived after stage 1 had given up (~30 s). `flash` asks for sudo before the boot now, so the address is set in time; check `./cascadia a5 nfs status`, then flash again. |
+| The device boots, but from RAM when you expected NFS (`mount ... failed: Host is unreachable`) | This computer's address on the link arrived after stage 1 had given up (~30 s). `flash` asks for sudo before the boot now, so the address is set in time; check `./cascadia mini1 nfs status`, then flash again. |
 | The UART log stops mid-boot | Normal. It truncates late in boot; the framebuffer and `dmesg` over ssh have the rest. |
 
 `docs/CASCADIA-CHEATSHEET.md` is the full reference: every address, every

@@ -47,6 +47,12 @@ SH
 cat > "$MOCK/bin/dmesg" <<'SH'
 #!/bin/sh
 echo 'lwvmw: fixture'
+if [ "$CHECK" = -5 ]; then
+    echo '[ 12.34] sftl: context sb 42 page 3: read error -5'
+    echo 'sftl: no usable FTL context (-2)'
+    echo 'sftl: unrelated data'
+    echo 'unrelated kernel message'
+fi
 SH
 chmod +x "$MOCK/bin/"*
 
@@ -62,6 +68,11 @@ run_case() {
     fi
     printf 'flow=create\nshrunk_restarted=1\n' > "$state/state"
     bash "$t/a5/tools/nand-volume/nand-volume.sh" create > "$MOCK/log" 2>&1 || status=$?
+    if [ "$name" = negative-dry-result ]; then
+        grep -Fq 'sftl: context sb 42 page 3: read error -5' "$MOCK/log"
+        grep -Fq 'sftl: no usable FTL context (-2)' "$MOCK/log"
+        if grep -q 'unrelated' "$MOCK/log"; then exit 1; fi
+    fi
     grep -q '^header_written=.' "$state/state" && written=yes
     if [ "$name" = stale ] && { [ ! -d "$MOCK/module" ] || [ -s "$MOCK/unloads" ]; }; then
         echo "unloaded a module that belonged to an earlier run" >&2

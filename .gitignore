@@ -2,6 +2,7 @@
 # irecovery's history: per-device
 .irecovery
 *.ipsw
+*.ipsw.part
 *.dmg
 *.raw
 ibootfiles/
