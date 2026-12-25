@@ -79,8 +79,20 @@ static int power_supply_get_property(struct power_supply *p,int prop,union power
 }
 static void power_supply_put(struct power_supply *p) {assert(p==&battery);put_count++;}
 static void power_supply_changed(struct power_supply *p) {(void)p;}
+struct workqueue_struct {int unused;};
+static struct workqueue_struct system_freezable_wq_inst;
+static struct workqueue_struct *system_freezable_wq = &system_freezable_wq_inst;
 static void msleep(unsigned int ms) {assert(ms==10);}
 static unsigned int msecs_to_jiffies(unsigned int ms) {return ms;}
+static bool queue_delayed_work(struct workqueue_struct *wq,struct delayed_work *w,unsigned int delay) __attribute__((unused));
+static bool queue_delayed_work(struct workqueue_struct *wq,struct delayed_work *w,unsigned int delay) {
+ assert(wq==system_freezable_wq);(void)w;assert(delay==1000);scheduled++;return true;
+}
+static bool mod_delayed_work(struct workqueue_struct *wq,struct delayed_work *w,unsigned int delay) __attribute__((unused));
+static bool mod_delayed_work(struct workqueue_struct *wq,struct delayed_work *w,unsigned int delay) {
+ return queue_delayed_work(wq,w,delay);
+}
+static void schedule_delayed_work(struct delayed_work *w,unsigned int delay) __attribute__((unused));
 static void schedule_delayed_work(struct delayed_work *w,unsigned int delay) {(void)w;assert(delay==1000);scheduled++;}
 static bool armed;
 static int max_input_ma=1000;
