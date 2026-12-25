@@ -1,0 +1,20 @@
+--- a/arch/arm/kernel/setup.c
++++ b/arch/arm/kernel/setup.c
+@@ -1107,6 +1107,8 @@
+  * dbg_skip (variant word 7 at phys 0x80001000) lines are not drawn: pick which log page is on screen. */
+ #define DBG_X0 640
+ #define DBG_Y0 100
++/* V10: the console is drawn with the same stores, in the background colour: invisible, same timing */
++#define DBG_INK 0xFF000000u
+ #define DBG_COLS 88
+ #define DBG_LINES 70
+ static unsigned int dbg_cx, dbg_total, dbg_skip;
+@@ -1126,7 +1128,7 @@
+ 
+ 			for (c = 0; c < 8; c++)
+ 				for (dx = 0; dx < 2; dx++)
+-					p[c * 2 + dx] = (g[r] >> c) & 1 ? 0xFFFFFFFFu : 0xFF000000u;
++					p[c * 2 + dx] = (g[r] >> c) & 1 ? DBG_INK : 0xFF000000u;
+ 		}
+ }
+ 

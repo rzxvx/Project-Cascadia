@@ -16,9 +16,11 @@ import re
 import sys
 import tarfile
 
+# (etc/timezone: the build machine's zone by name, from ./cascadia's layer --
+# a few bytes, too short to go by the hashes below)
 NAMES = re.compile(r'(^|/)(P105\.mtprops|brcmfmac4334[^/]*|BCM4334B0[^/]*|sgx543\.fw|authorized_keys|'
                    r'dropbear_[a-z0-9]+_host_key|nfsroot|[^/]*\.ipsw|kernelcache[^/]*|gl-event\.pds)$'
-                   r'|(^|/)usr/local/lib/sgx2d(/|$)')
+                   r'|(^|/)usr/local/lib/sgx2d(/|$)|(^|/)etc/timezone$')
 # a real key: the header and then base64, not the bare header string that
 # libgio and the MIME database carry to recognise the format
 KEY = re.compile(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----\r?\n(?:[A-Za-z0-9+/=]{40,}\r?\n){2}')

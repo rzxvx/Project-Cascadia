@@ -1,20 +1,6 @@
 #!/usr/bin/env bash
-#
-# Project Cascadia -- the one entry point, for every device.
-#
-#   ./cascadia a5 <command> ...     iPad mini 1 (iPad2,5 / p105ap, A5)
-#   ./cascadia k93 <command> ...    iPad 2 Wi-Fi (iPad2,1 / k93ap, A5) -- experimental
-#   ./cascadia a10 <command> ...    iPad 7 (iPad7,11 / iPad7,12, j171ap / j172ap, A10)
-#   ./cascadia a12 <command> ...    iPhone XR (iPhone11,8 / n841ap, A12)
-#   ./cascadia a13 <command> ...    iPhone 11 (iPhone12,1 / n104ap, A13)
-#   ./cascadia <command> ...        the device chosen last (./cascadia device)
-#   ./cascadia device [a5|k93|a10|a12|a13]  show or choose that device
-#   ./cascadia a5 | k93 | a10 | a12 | a13 that device's commands
-#
-# Each device's tree lives in devices/<soc>/, with its own cascadia there
-# doing the work; this file only picks which one (both A5 iPads are
-# devices/a5, told apart by CASCADIA_BOARD). Device model aliases are
-# accepted too.
+# Project Cascadia: select a device by its familiar model name.
+# Internal SoC families and board names stay behind this entry point.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,92 +8,138 @@ SAVED="$REPO/.cascadia-device"
 
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-# a name as typed -> the devices/ directory, or nothing
-soc() {
+# Canonical user-facing device name. Old family and board commands remain aliases.
+device_id() {
     case "$1" in
-        a5|A5|ipad-mini1|ipad-mini|p105|p105ap|iPad2,5) echo a5 ;;
-        k93|K93|k93ap|K93AP|ipad2|ipad-2|iPad2,1)        echo k93 ;;
-        a10|A10|ipad7|ipad-7|j171|j171ap|j172|j172ap|iPad7,11|iPad7,12) echo a10 ;;
-        a12|A12|iphone-xr|iphonexr|n841|n841ap|iPhone11,8) echo a12 ;;
-        a13|A13|iphone11|n104|n104ap|iPhone12,1)        echo a13 ;;
+        mini1|ipad-mini|ipad-mini1|p105|p105ap|a5|A5|iPad2,5) echo mini1 ;;
+        ipad2|ipad-2|k93|k93ap|K93AP|iPad2,1) echo ipad2 ;;
+        xr|iphone-xr|iphonexr|n841|n841ap|a12|A12|iPhone11,8) echo xr ;;
+        xsmax|xs-max|iphone-xs-max|d331p|d331pap) echo xsmax ;;
+        ipad8|ipad-8|j171aap|iPad11,6|iPad11,7) echo ipad8 ;;
+        ipad4|ipad-4|p103|p103ap|a6x|A6X|iPad3,6) echo ipad4 ;;
+        iphone11|iphone-11|n104|n104ap|a13|A13|iPhone12,1) echo iphone11 ;;
+        ipad7|ipad-7|j171|j171ap|j172|j172ap|a10|A10|iPad7,11|iPad7,12) echo ipad7 ;;
         *) return 1 ;;
     esac
 }
 
-name() {
+device_name() {
     case "$1" in
-        a5)  echo "iPad mini 1 (A5)" ;;
-        k93) echo "iPad 2 Wi-Fi (A5)" ;;
-        a10) echo "iPad 7 (A10)" ;;
-        a12) echo "iPhone XR (A12)" ;;
-        a13) echo "iPhone 11 (A13)" ;;
+        mini1) echo 'iPad mini 1 (Wi-Fi)' ;;
+        ipad2) echo 'iPad 2 (Wi-Fi)' ;;
+        xr) echo 'iPhone XR' ;;
+        xsmax) echo 'iPhone XS Max' ;;
+        ipad8) echo 'iPad 8 (Wi-Fi)' ;;
+        ipad4) echo 'iPad 4 (Wi-Fi + Cellular)' ;;
+        iphone11) echo 'iPhone 11' ;;
+        ipad7) echo 'iPad 7 (Wi-Fi)' ;;
     esac
 }
 
-saved() { [ -s "$SAVED" ] && soc "$(cat "$SAVED")"; }
-
-# asks on the terminal; only the answer goes to stdout
-choose() {
-    {
-        echo "Which device?"
-        echo "  1) iPad mini 1, Wi-Fi (iPad2,5)   -- a5"
-        echo "  2) iPad 2, Wi-Fi (iPad2,1)        -- k93 (experimental)"
-        echo "  3) iPad 7 (iPad7,11 / iPad7,12)   -- a10"
-        echo "  4) iPhone XR (iPhone11,8)          -- a12"
-        echo "  5) iPhone 11 (iPhone12,1)         -- a13"
-        printf 'Choose 1-5: '
-    } >&2
-    read -r ans || ans=
-    case "$ans" in
-        1|a5)  echo a5 ;;
-        2|k93) echo k93 ;;
-        3|a10) echo a10 ;;
-        4|a12) echo a12 ;;
-        5|a13) echo a13 ;;
-        *) fail "no device chosen -- run: ./cascadia device a5, k93, a10, a12 or a13" ;;
+device_info() {
+    case "$1" in
+        mini1)    echo 'iPad2,5 | A5  | Linux 6.12; install, touch, Wi-Fi, GPU' ;;
+        ipad2)    echo 'iPad2,1 | A5  | experimental; tethered boot from jailbroken iOS' ;;
+        xr)       echo 'iPhone11,8 | A12 | Linux 7.3; touch, USB/SSH, Wi-Fi, NFS (contributor)' ;;
+        xsmax)    echo 'iPhone11,6 | A12 | Linux 7.3; display, touch, Wi-Fi (contributor)' ;;
+        ipad8)    echo 'iPad11,6 | A12 | Linux 7.3; display, touch, Wi-Fi (contributor)' ;;
+        ipad4)    echo 'iPad3,6 | A6X | Linux 6.12 RAM/USB-SSH; touch events confirmed' ;;
+        iphone11) echo 'iPhone12,1 | A13 | Linux 7.2; touch, Wi-Fi, BT, internal storage' ;;
+        ipad7)    echo 'iPad7,11 | A10 | Linux 7.2 over USB; NVMe, touch, Wi-Fi, BT' ;;
     esac
+}
+
+show_devices() {
+    printf '%-10s %-27s %-62s\n' 'DEVICE' 'MODEL' 'SOC / STATUS'
+    printf '%-10s %-27s %-62s\n' 'mini1'    "$(device_name mini1)"    "$(device_info mini1)"
+    printf '%-10s %-27s %-62s\n' 'ipad2'    "$(device_name ipad2)"    "$(device_info ipad2)"
+    printf '%-10s %-27s %-62s\n' 'xr'       "$(device_name xr)"       "$(device_info xr)"
+    printf '%-10s %-27s %-62s\n' 'xsmax'    "$(device_name xsmax)"    "$(device_info xsmax)"
+    printf '%-10s %-27s %-62s\n' 'ipad8'    "$(device_name ipad8)"    "$(device_info ipad8)"
+    printf '%-10s %-27s %-62s\n' 'ipad4'    "$(device_name ipad4)"    "$(device_info ipad4)"
+    printf '%-10s %-27s %-62s\n' 'iphone11' "$(device_name iphone11)" "$(device_info iphone11)"
+    printf '%-10s %-27s %-62s\n' 'ipad7'    "$(device_name ipad7)"    "$(device_info ipad7)"
 }
 
 usage() {
-    sed -n '2,17p' "$REPO/cascadia" | sed 's/^# \{0,1\}//'
-    if d=$(saved); then echo; echo "Chosen now: $d, $(name "$d")."; fi
+    cat <<'EOF'
+Project Cascadia
+
+Usage: ./cascadia <device> <command> [arguments]
+       ./cascadia device [device]
+
+Devices:
+EOF
+    show_devices
+    cat <<'EOF'
+
+Examples:
+  ./cascadia mini1 install
+  ./cascadia ipad2 firmware
+  ./cascadia ipad8 doctor
+  ./cascadia ipad4 firmware
+
+Run ./cascadia <device> help for that device's commands. Old SoC and board
+names such as a5, k93 and a12 remain accepted as aliases.
+EOF
+    if d=$(saved); then printf '\nSelected: %s (%s)\n' "$d" "$(device_name "$d")"; fi
 }
 
-# the device -> its tree, and for the A5 tree the board in it
-run() {
-    local d=$1; shift
-    case "$d" in
-        a5)  export CASCADIA_BOARD=p105; d=a5 ;;
-        k93) export CASCADIA_BOARD=k93;  d=a5 ;;
+saved() {
+    [ -s "$SAVED" ] || return 1
+    device_id "$(cat "$SAVED")"
+}
+
+choose() {
+    show_devices >&2
+    printf '\nChoose a device name: ' >&2
+    read -r answer || answer=
+    device_id "$answer" || fail "unknown device '$answer'"
+}
+
+run_device() {
+    local id=$1; shift
+    case "$id" in
+        mini1)
+            export CASCADIA_BOARD=p105 BOARD=p105
+            exec bash "$REPO/devices/a5/cascadia" "$@" ;;
+        ipad2)
+            export CASCADIA_BOARD=k93 BOARD=k93
+            exec bash "$REPO/devices/a5/cascadia" "$@" ;;
+        ipad7) exec bash "$REPO/devices/a10/cascadia" "$@" ;;
+        xr|xsmax|ipad8)
+            exec bash "$REPO/devices/a12/cascadia" --device "$id" "$@" ;;
+        iphone11) exec bash "$REPO/devices/a13/cascadia" "$@" ;;
+        ipad4) exec bash "$REPO/devices/a6x/cascadia" "$@" ;;
     esac
-    exec bash "$REPO/devices/$d/cascadia" "$@"
 }
 
 case "${1:-}" in
     ''|-h|--help|help)
+        [ "$#" -le 1 ] || fail 'usage: ./cascadia [device] [command]'
         usage; exit 0 ;;
     device)
+        [ "$#" -le 2 ] || fail "usage: ./cascadia device [device]"
         if [ -n "${2:-}" ]; then
-            d=$(soc "$2") || fail "unknown device '$2' -- use a5, k93, a10, a12 or a13"
+            d=$(device_id "$2") || fail "unknown device '$2'"
         elif [ -t 0 ]; then
-            if d=$(saved); then echo "now: $d, $(name "$d")"; exit 0; fi
             d=$(choose)
+        elif d=$(saved); then
+            printf '%s\n' "$d"; exit 0
         else
-            d=$(saved) || fail "no device chosen yet -- ./cascadia device a5, k93, a10, a12 or a13"
-            echo "$d"; exit 0
+            usage; exit 1
         fi
-        echo "$d" > "$SAVED"
-        echo "==> device: $d, $(name "$d") -- ./cascadia <command> now means ./cascadia $d <command>" ;;
+        printf '%s\n' "$d" > "$SAVED"
+        printf 'Selected: %s (%s)\n' "$d" "$(device_name "$d")" ;;
     *)
-        if d=$(soc "$1"); then
+        if d=$(device_id "$1"); then
             shift
-            echo "$d" > "$SAVED"
-            run "$d" "$@"
+            printf '%s\n' "$d" > "$SAVED"
+            run_device "$d" "$@"
+            exit 0
         fi
         if ! d=$(saved); then
-            [ -t 0 ] || fail "which device? ./cascadia a5|k93|a10|a12|a13 $1 ...  (or ./cascadia device a12)"
-            d=$(choose)
-            echo "$d" > "$SAVED"
+            usage; fail "choose a device first: ./cascadia <device> <command>"
         fi
-        run "$d" "$@" ;;
+        run_device "$d" "$@" ;;
 esac

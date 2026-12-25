@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Project Cascadia — A12 / N841 XR and J171a iPad 8, called by ./cascadia a12.
+# Project Cascadia — iPhone XR, iPad 8 and XS Max, selected by model name.
 set -euo pipefail
 
 A12="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$A12"
 if [ "${1:-}" = --device ]; then
-    [ $# -ge 2 ] || { echo '--device requires xr or ipad8' >&2; exit 2; }
+    [ $# -ge 2 ] || { echo '--device requires xr, ipad8 or xsmax' >&2; exit 2; }
     export A12_DEVICE="$2"
+    # An explicit device name from the repository entry point wins over
+    # selectors left in the caller's environment. Direct backend use still
+    # checks conflicts in profile.py.
+    unset A12_PROFILE A12_BOARD
     shift 2
 fi
 source "$A12/profile.sh"
@@ -17,24 +21,26 @@ fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 usage() {
-    cat <<'EOF'
-Project Cascadia — Apple A12 (XR / iPad 8 Wi-Fi / XS Max)
-
-Select: ./cascadia a12 --device xr|ipad8|xsmax COMMAND
-        A12_DEVICE=xr|ipad8|xsmax ./cascadia a12 COMMAND
-
-  ./cascadia a12 doctor              check host tools and local inputs
-  ./cascadia a12 inputs              fetch/patch first-stage inputs (IM4M=...)
-  ./cascadia a12 periphery [OS.dmg]  fetch touch; optionally extract radio firmware
-  ./cascadia a12 build [TARGET]      all, m1n1, kernel, dtb, initramfs, rootfs, mesa
-  ./cascadia a12 pack                package the SysCfg-calibrated image (IM4M=...)
-  ./cascadia a12 boot                boot Linux with DCSD logging
-  ./cascadia a12 boot radios         boot Debian, then load Wi-Fi and Bluetooth
-  ./cascadia a12 audio-root --root DIR [--attenuation 4|2|1]  install iPad audio policy
-  ./cascadia a12 nfs on|off|status   manage the Debian NFS export
-
-Apple firmware, IM4M, SysCfg, generated payloads and logs stay local.
-EOF
+    printf 'Project Cascadia — %s (%s / %s, A12)\n\n' "$A12_LABEL" "$A12_PRODUCT" "$A12_BOARD"
+    printf 'Usage: ./cascadia %s <command> [arguments]\n\n' "$A12_DEVICE"
+    printf '  doctor                  check host tools and local inputs\n'
+    printf '  inputs                  fetch and patch first-stage inputs (IM4M=...)\n'
+    case "$A12_DEVICE" in
+        xsmax) printf '  periphery [IPSW]        prepare touch; optionally extract radio firmware\n' ;;
+        ipad8) printf '  periphery               prepare touch firmware\n' ;;
+        *)     printf '  periphery [OS.dmg]      prepare touch; optionally extract radio firmware\n' ;;
+    esac
+    printf '  build [TARGET]          all, m1n1, kernel, dtb, initramfs, rootfs, mesa\n'
+    printf '  pack                    package the selected device image (IM4M=...)\n'
+    printf '  boot                    boot Linux with DCSD logging\n'
+    if [ "$A12_DEVICE" != xsmax ]; then
+        printf '  boot radios             boot Debian, then load Wi-Fi and Bluetooth\n'
+    fi
+    if [ "$A12_DEVICE" = ipad8 ]; then
+        printf '  audio-root --root DIR [--attenuation 4|2|1]  install iPad audio policy\n'
+    fi
+    printf '  nfs on|off|status       manage the Debian NFS export on Linux\n'
+    printf '\nApple firmware, IM4M, SysCfg, generated payloads and logs stay local.\n'
 }
 
 cmd_doctor() {
@@ -77,7 +83,11 @@ cmd_periphery() {
             fail 'iPad radio conversion: use prepare-ipad-radio.py --wifi-dir DIR --bluetool FILE (read-only OS extraction; see DEVICE_SEPARATION.md)'
         fi
     else
-        note "touch prepared; pass the matching OS .dmg.aea/.dmg to extract Wi-Fi/Bluetooth"
+        case "$A12_DEVICE" in
+            ipad8) note 'touch prepared; see DEVICE_SEPARATION.md for iPad radio extraction' ;;
+            xsmax) note 'touch prepared; pass the matching 16.6.1 IPSW to extract radio firmware' ;;
+            *) note 'touch prepared; pass the matching OS .dmg.aea/.dmg to extract Wi-Fi/Bluetooth' ;;
+        esac
     fi
 }
 
@@ -127,6 +137,6 @@ case "${1:-}" in
         esac ;;
     audio-root) shift; python3 rootfs/install-ipad-audio.py --device "$A12_DEVICE" "$@" ;;
     nfs) shift; bash host/linux-nfs-export.sh "$@" ;;
-    ''|-h|--help|help) usage ;;
+    ''|-h|--help|help) [ "$#" -le 1 ] || fail 'help takes no arguments'; usage ;;
     *) usage >&2; exit 2 ;;
 esac

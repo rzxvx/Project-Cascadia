@@ -1,28 +1,28 @@
 #!/usr/bin/env bash
 #
-# Project Cascadia — A13 / iPhone 11 (N104AP), through ./cascadia a13 at the
+# Project Cascadia — A13 / iPhone 11 (N104AP), through ./cascadia iphone11 at the
 # repository's top (this file is devices/a13/cascadia).
 #
-#   ./cascadia a13 doctor          check that this machine has what the build needs
-#   ./cascadia a13 inputs          make the boot inputs from Apple's CDN
-#   ./cascadia a13 periphery       touch, GPU firmware, on-screen keyboard, Wi-Fi/BT (firmware,
+#   ./cascadia iphone11 doctor          check that this machine has what the build needs
+#   ./cascadia iphone11 inputs          make the boot inputs from Apple's CDN
+#   ./cascadia iphone11 periphery       touch, GPU firmware, on-screen keyboard, Wi-Fi/BT (firmware,
 #                                  iw, wpa_supplicant, this phone's calibration),
 #                                  the internal storage for Linux (asked; erases
 #                                  iOS) -- run it again once the phone has booted
-#   ./cascadia a13 recalibrate     touchscreen: tap the four corners on the running
+#   ./cascadia iphone11 recalibrate     touchscreen: tap the four corners on the running
 #                                  phone; pack puts the result into the DT
-#   ./cascadia a13 build           m1n1 + kernel + initramfs + Alpine root (all)
-#   ./cascadia a13 build m1n1      just m1n1
-#   ./cascadia a13 build kernel    just the kernel + DTB
-#   ./cascadia a13 build initramfs just the initramfs
-#   ./cascadia a13 build rootfs    the Alpine aarch64 root (NFS, RAM, internal storage)
-#   ./cascadia a13 pack            wrap the payload into the bootable IMG4
-#   ./cascadia a13 boot            pwned DFU → iBSS → boot (needs usbliter8)
-#   ./cascadia a13 boot proxy      the same, into m1n1's proxy instead of Linux
+#   ./cascadia iphone11 build           m1n1 + kernel + initramfs + Alpine root (all)
+#   ./cascadia iphone11 build m1n1      just m1n1
+#   ./cascadia iphone11 build kernel    just the kernel + DTB
+#   ./cascadia iphone11 build initramfs just the initramfs
+#   ./cascadia iphone11 build rootfs    the Alpine aarch64 root (NFS, RAM, internal storage)
+#   ./cascadia iphone11 pack            wrap the payload into the bootable IMG4
+#   ./cascadia iphone11 boot            pwned DFU → iBSS → boot (needs usbliter8)
+#   ./cascadia iphone11 boot proxy      the same, into m1n1's proxy instead of Linux
 #                                  (driven from the Mac: m1n1 proxyclient)
-#   ./cascadia a13 nfs on|off      export a root filesystem to it  (macOS or Linux)
-#   ./cascadia a13 net on|off      share this host's internet with it
-#   ./cascadia a13 release TAG     assemble a release archive
+#   ./cascadia iphone11 nfs on|off      export a root filesystem to it  (macOS or Linux)
+#   ./cascadia iphone11 net on|off      share this host's internet with it
+#   ./cascadia iphone11 release TAG     assemble a release archive
 #
 # Everything is relative to this file; the repository works wherever it is
 # cloned.
@@ -141,9 +141,9 @@ cmd_doctor() {
         if [ -f "boot/inputs/$f" ]; then note "ok:      $f"
         else note "missing: $f"; inputs_ok=false; fi
     done
-    $inputs_ok || note "         run: ./cascadia a13 inputs"
+    $inputs_ok || note "         run: ./cascadia iphone11 inputs"
 
-    say "periphery (./cascadia a13 periphery; none of it is needed to boot)"
+    say "periphery (./cascadia iphone11 periphery; none of it is needed to boot)"
     [ -f boot/inputs/n104-mtfw.bin ] && note "ok:      touch firmware" \
         || note "missing: touch firmware -- no touchscreen"
     [ -x build/fbkeyboard/usr/bin/fbkeyboard ] && note "ok:      fbkeyboard (on-screen keyboard)" \
@@ -155,16 +155,16 @@ cmd_doctor() {
     [ -f boot/inputs/nvme-linux ] && note "ok:      internal storage given to Linux (iOS erased)" \
         || note "none:    internal storage (iOS kept; the root comes over NFS or runs in RAM)"
     [ -f build/alpine-a13.tar.gz ] && note "ok:      Alpine root (build/alpine-a13.tar.gz)" \
-        || note "missing: Alpine root -- ./cascadia a13 build rootfs (for RAM and NVMe)"
+        || note "missing: Alpine root -- ./cascadia iphone11 build rootfs (for RAM and NVMe)"
 
     say "build output (build/payload/)"
     for f in m1n1-idevice.macho Image.gz t8030-n104.dtb initramfs.cpio.gz; do
         if [ -f "build/payload/$f" ]; then note "ok:      $f"
         else
             case $f in
-                m1n1*)     hint="./cascadia a13 build m1n1" ;;
-                Image*|t8*) hint="./cascadia a13 build kernel" ;;
-                initramfs*) hint="./cascadia a13 build initramfs" ;;
+                m1n1*)     hint="./cascadia iphone11 build m1n1" ;;
+                Image*|t8*) hint="./cascadia iphone11 build kernel" ;;
+                initramfs*) hint="./cascadia iphone11 build initramfs" ;;
             esac
             note "missing: $f    ($hint)"
         fi
@@ -172,7 +172,7 @@ cmd_doctor() {
     if [ -f "boot/out/m1n1-linux.rkrn.img4" ]; then
         note "ok:      boot/out/m1n1-linux.rkrn.img4 (packed)"
     else
-        note "missing: boot/out/m1n1-linux.rkrn.img4    (./cascadia a13 pack)"
+        note "missing: boot/out/m1n1-linux.rkrn.img4    (./cascadia iphone11 pack)"
     fi
 
     [ "$rc" -eq 0 ] || fail "install what is missing above and re-run"
@@ -215,9 +215,9 @@ cmd_build() {
 cmd_pack() {
     for f in m1n1-idevice.macho Image.gz t8030-n104.dtb initramfs.cpio.gz; do
         [ -f "build/payload/$f" ] || [ -f "boot/payload/$f" ] \
-            || fail "no $f -- run: ./cascadia a13 build"
+            || fail "no $f -- run: ./cascadia iphone11 build"
     done
-    [ -f "boot/inputs/IM4M" ] || fail "no boot/inputs/IM4M -- run: ./cascadia a13 inputs"
+    [ -f "boot/inputs/IM4M" ] || fail "no boot/inputs/IM4M -- run: ./cascadia iphone11 inputs"
     say "packing the boot image"
     sh "$A13/boot/package.sh"
 }
@@ -228,10 +228,10 @@ cmd_boot() {
     img=m1n1-linux.rkrn.img4
     [ "${1:-}" = proxy ] && img=m1n1-proxy.rkrn.img4
     # ios: the GPU bisect, iOS's kernel by this path (boot-from-recovery.sh)
-    [ "${1:-}" = ios ] || [ -f "boot/out/$img" ] || fail "no boot/out/$img -- run: ./cascadia a13 pack"
+    [ "${1:-}" = ios ] || [ -f "boot/out/$img" ] || fail "no boot/out/$img -- run: ./cascadia iphone11 pack"
 
     IBSS="${IBSS:-boot/inputs/iBSS.n104.20E247.sigpatched.raw}"
-    [ -f "$IBSS" ] || fail "no $IBSS -- run: ./cascadia a13 inputs"
+    [ -f "$IBSS" ] || fail "no $IBSS -- run: ./cascadia iphone11 inputs"
 
     # Find usbliter8ctl
     if have usbliter8ctl; then
@@ -277,7 +277,7 @@ host_tool() {
 # ---------- release ----------------------------------------------------------
 
 cmd_release() {
-    [ -n "${1:-}" ] || fail "usage: ./cascadia a13 release TAG"
+    [ -n "${1:-}" ] || fail "usage: ./cascadia iphone11 release TAG"
     sh "$A13/boot/make-release.sh" "$1"
 }
 
