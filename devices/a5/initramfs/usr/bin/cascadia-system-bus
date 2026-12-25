@@ -1,0 +1,54 @@
+#!/bin/sh
+# Stage 2 starts Bluetooth and the desktop in parallel. Share the system
+# bus, and never replace one just because its reply was slow.
+dir=/run/dbus
+pidfile=$dir/dbus.pid
+socket=$dir/system_bus_socket
+fail() { echo "system bus: $*" >&2; exit 1; }
+ready() {
+    timeout 3 dbus-send --system --type=method_call --print-reply \
+        --reply-timeout=2000 --dest=org.freedesktop.DBus \
+        /org/freedesktop/DBus org.freedesktop.DBus.ListNames >/dev/null 2>&1 9>&-
+}
+
+ready && exit 0
+case "${DBUS_SYSTEM_BUS_ADDRESS:-}" in
+    ""|"unix:path=$socket") ;;
+    *) fail "the configured system bus did not answer" ;;
+esac
+for tool in timeout dbus-send flock dbus-uuidgen dbus-daemon; do
+    command -v "$tool" >/dev/null || fail "$tool is missing"
+done
+mkdir -p "$dir" || exit 1
+# BusyBox flock has no -w, and wrapping it in timeout leaves a watchdog
+# holding the descriptor. Bound the wait and keep fd 9 out of both timeout
+# commands and the forked daemon.
+exec 9>>"$dir/cascadia-start.lock"
+tries=0
+until flock -n 9; do
+    [ "$tries" -lt 80 ] || fail "could not lock startup"
+    sleep 0.1
+    tries=$((tries + 1))
+done
+ready && exit 0
+
+[ ! -L "$pidfile" ] && [ ! -L "$socket" ] || fail "unexpected symlink"
+if [ -e "$pidfile" ]; then
+    [ -f "$pidfile" ] || fail "unexpected pid file"
+    pid=$(cat "$pidfile") || exit 1
+    case "$pid" in
+        ''|0*|*[!0-9]*|????????*) fail "invalid pid file" ;;
+    esac
+    [ -d /proc/self ] && [ ! -e "/proc/$pid" ] || fail "the owner may still be running"
+    # The PID alone cannot tell us if a different process now owns the socket.
+    if [ -e "$socket" ]; then
+        [ -S "$socket" ] && awk -v s="$socket" '$8 == s {exit 1}' /proc/net/unix \
+            || fail "cannot confirm the socket is stale"
+    fi
+    rm "$pidfile" || exit 1
+elif [ -e "$socket" ]; then
+    fail "socket has no known owner"
+fi
+dbus-uuidgen --ensure || exit 1
+timeout 5 dbus-daemon --system --fork 9>&- || fail "daemon startup failed"
+ready || fail "daemon did not answer after startup"

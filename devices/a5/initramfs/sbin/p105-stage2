@@ -48,7 +48,8 @@ hostname -F /etc/hostname 2>/dev/null || hostname p105 2>/dev/null || true
 # /etc/localtime is the build machine's zone (./cascadia's local layer).
 # musl reads it as it is; GLib takes it only as a link into a zoneinfo
 # database, which these roots do not have, and showed UTC.  As a path in TZ
-# both read it.
+# both read it.  C++'s std::chrono (waybar's clock) reads neither: it takes
+# the zone's name from /etc/timezone, which the same layer brings.
 [ -e /etc/localtime ] && export TZ=/etc/localtime
 
 # The login banner says which root this is.  One image boots both ways, and
@@ -149,12 +150,14 @@ ACM
     else
         acm_off_msg
     fi
-    # NFS stall watchdog, also from RAM: every 20 s a child stats the root;
-    # if it has not come back in 30 s the root is stalled, and a snapshot --
-    # TCP sockets, the RPC trace, the end of dmesg -- goes to
+    # NFS stall watchdog, also from RAM (only on NFS roots): every 20 s a child
+    # stats the root; if it has not come back in 30 s the root is stalled, and
+    # a snapshot -- TCP sockets, the RPC trace, the end of dmesg -- goes to
     # /run/nfs-stall.txt before anyone has to reach the device to take it.
     # One probe at a time: a probe stuck in NFS stays stuck.
-    cat > "$RESCUE/nfswatch" <<'NFSW'
+    case "$ROOTTYPE" in
+        nfs*)
+            cat > "$RESCUE/nfswatch" <<'NFSW'
 probe=
 while :; do
     if [ -z "$probe" ] || ! kill -0 "$probe" 2>/dev/null; then
@@ -177,7 +180,9 @@ while :; do
     sleep 20
 done
 NFSW
-    PATH="$RESCUE/bin" "$RESCUE/busybox" sh "$RESCUE/nfswatch" </dev/null >/dev/null 2>&1 &
+            PATH="$RESCUE/bin" "$RESCUE/busybox" sh "$RESCUE/nfswatch" </dev/null >/dev/null 2>&1 &
+            ;;
+    esac
 elif [ "$ACM_ON" = 1 ]; then
     (
         n=0
@@ -218,6 +223,45 @@ else
     msg "P105: dropbear not installed (run scripts/add-dropbear.sh)"
 fi
 
+# --------------------------------------------------------------- zram swap ---
+# Compressed RAM swap gives a 512 MiB tablet OOM headroom with zero NAND wear.
+# Only arm reset cleanup after our own disksize write succeeds, and recheck
+# /proc/swaps before resetting so an already-initialized or active device is
+# never disturbed (and a failed mkswap/swapon leaves zram0 ready for retry).
+if [ -d /sys/block/zram0 ] && [ -b /dev/zram0 ] && command -v mkswap >/dev/null 2>&1 && command -v swapon >/dev/null 2>&1; then
+    if [ -r /proc/swaps ] && zram_swaps=$(cat /proc/swaps 2>/dev/null) \
+        && printf '%s\n' "$zram_swaps" | awk '$1 == "/dev/zram0" { f = 1 } END { exit f }' \
+        && [ "$(cat /sys/block/zram0/disksize 2>/dev/null)" = "0" ]; then
+        for alg in lz4 lzo-rle lzo zstd; do
+            if grep -qw "$alg" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+                echo "$alg" > /sys/block/zram0/comp_algorithm 2>/dev/null && break
+            fi
+        done
+        if echo 256M > /sys/block/zram0/disksize 2>/dev/null; then
+            zram_fail=""
+            if ! mkswap /dev/zram0 >/dev/null 2>&1; then
+                zram_fail="mkswap"
+            elif ! swapon -p 100 /dev/zram0 >/dev/null 2>&1; then
+                zram_fail="swapon"
+            fi
+            if [ -z "$zram_fail" ]; then
+                echo 80 > /proc/sys/vm/swappiness 2>/dev/null || true
+                echo 0 > /proc/sys/vm/page-cluster 2>/dev/null || true
+                msg "P105: zram0 swap active (256M)"
+            else
+                msg "P105: zram0 $zram_fail failed"
+                if [ -r /proc/swaps ] && zram_swaps=$(cat /proc/swaps 2>/dev/null); then
+                    if printf '%s\n' "$zram_swaps" | awk '$1 == "/dev/zram0" { f = 1 } END { exit f }'; then
+                        echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+                    fi
+                fi
+            fi
+        else
+            msg "P105: zram0 disksize failed"
+        fi
+    fi
+fi
+
 # ------------------------------------------------------------------- udev ---
 # Nothing in this boot needs udev, but a desktop does: Xorg and Wayland find
 # input devices through libinput, and libinput through udev.  Without it a desktop
@@ -237,28 +281,31 @@ fi
 # the TCP connection, the client acknowledged its FIN and then never closed its
 # own end nor connected again -- no FIN, no SYN, no request, only keepalives
 # on the dead socket.  Why is inside the RPC client, so its connection events
-# go to the trace ring buffer, in RAM, from boot: socket states and TCP
-# transitions on port 2049, connect/disconnect, timeouts, retransmissions.  A
-# handful of lines an hour when all is well.  When it stalls, from the ACM
-# console:  cat /sys/kernel/tracing/trace
-T=/sys/kernel/tracing
-mount -t tracefs nodev "$T" 2>/dev/null
-if [ -d "$T/events/sunrpc" ]; then
-    echo 256 > "$T/buffer_size_kb"
-    for e in rpc_socket_state_change rpc_socket_connect rpc_socket_error \
-             rpc_socket_reset_connection rpc_socket_close rpc_socket_shutdown \
-             xprt_create xprt_connect xprt_disconnect_auto xprt_disconnect_done \
-             xprt_disconnect_force xprt_destroy rpc_timeout_status \
-             rpc_connect_status xprt_retransmit xprt_timer; do
-        echo 1 > "$T/events/sunrpc/$e/enable" 2>/dev/null
-    done
-    if [ -d "$T/events/sock/inet_sock_set_state" ]; then
-        echo 'sport == 2049 || dport == 2049' > "$T/events/sock/inet_sock_set_state/filter"
-        echo 1 > "$T/events/sock/inet_sock_set_state/enable"
-    fi
-    echo 1 > "$T/tracing_on"
-    msg "P105: NFS transport events traced (cat $T/trace)"
-fi
+# go to the trace ring buffer from boot on NFS roots: socket states and
+# TCP transitions on port 2049, connect/disconnect, and retransmits.
+# Inspect /sys/kernel/tracing/trace from the ACM console during a stall.
+case "$ROOTTYPE" in
+    nfs*)
+        T=/sys/kernel/tracing
+        mount -t tracefs nodev "$T" 2>/dev/null
+        if [ -d "$T/events/sunrpc" ]; then
+            echo 256 > "$T/buffer_size_kb"
+            for e in rpc_socket_state_change rpc_socket_connect rpc_socket_error \
+                     rpc_socket_reset_connection rpc_socket_close rpc_socket_shutdown \
+                     xprt_create xprt_connect xprt_disconnect_auto xprt_disconnect_done \
+                     xprt_disconnect_force xprt_destroy rpc_timeout_status \
+                     rpc_connect_status xprt_retransmit xprt_timer; do
+                echo 1 > "$T/events/sunrpc/$e/enable" 2>/dev/null
+            done
+            if [ -d "$T/events/sock/inet_sock_set_state" ]; then
+                echo 'sport == 2049 || dport == 2049' > "$T/events/sock/inet_sock_set_state/filter"
+                echo 1 > "$T/events/sock/inet_sock_set_state/enable"
+            fi
+            echo 1 > "$T/tracing_on"
+            msg "P105: NFS transport events traced (cat $T/trace)"
+        fi
+        ;;
+esac
 
 # ------------------------------------------------------------ touch (z2) ---
 # z2-boot brings the digitizer up the way iOS does, hands it to the kernel and
@@ -358,22 +405,10 @@ if [ -e /etc/usb-host/auto ] && [ -x /usr/bin/usb-host ] && [ "$BOARD" != k93 ];
 fi
 
 # ------------------------------------------------------------------ clock --
-# No clock chip that Linux reads: stage 1 set the build date, and the clock
-# stood there at every boot (the desktop's said the hour the image was
-# built).  Once a route out exists -- Wi-Fi joining above, or the cable with
-# the host sharing its internet -- one NTP query sets it; tried for ~10
-# minutes, then given up.  The time zone is the build machine's
-# (/etc/localtime, ./cascadia's local layer).
-if command -v ntpd >/dev/null 2>&1; then
-    setsid sh -c '
-        n=0
-        while [ $n -lt 60 ]; do
-            if ip route 2>/dev/null | grep -q "^default" && ntpd -n -q -p pool.ntp.org >/dev/null 2>&1; then
-                echo "P105: clock set by NTP: $(date)" > /dev/kmsg
-                exit 0
-            fi
-            n=$((n + 1)); sleep 10
-        done' </dev/null >/dev/null 2>&1 &
+# Start from the build date. The DHCP hooks share this worker's lock so
+# joining Wi-Fi later can also set the time, without blocking startup.
+if [ -x /sbin/p105-clock ]; then
+    setsid /sbin/p105-clock boot </dev/null >/dev/null 2>&1 &
 fi
 
 # ------------------------------------------------------------- Bluetooth ---

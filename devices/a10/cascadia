@@ -1,42 +1,42 @@
 #!/usr/bin/env bash
 #
 # Project Cascadia — A10 / iPad 7 (iPad7,11 J171 Wi-Fi, iPad7,12 J172
-# Cellular), through ./cascadia a10 at the repository's top.
+# Cellular), through ./cascadia ipad7 at the repository's top.
 #
-#   ./cascadia a10 doctor          check that this machine has what the build needs
-#   ./cascadia a10 build           tools + m1n1 + kernel (all)
-#   ./cascadia a10 build tools     gaster (checkm8) + hBootPatcher, host side
-#   ./cascadia a10 build m1n1      just m1n1
-#   ./cascadia a10 build kernel    just the kernel + DTBs
-#   ./cascadia a10 build initramfs the USB-gadget initramfs (shell, ssh, network)
-#   ./cascadia a10 build fbkeyboard the on-screen keyboard (Alpine's fbkeyboard)
-#   ./cascadia a10 build rootfs    the Alpine root, run from RAM (pack sends it as a ramdisk)
-#   ./cascadia a10 inputs          iPad in DFU: pwn it, fetch iBSS + DeviceTree
+#   ./cascadia ipad7 doctor          check that this machine has what the build needs
+#   ./cascadia ipad7 build           tools + m1n1 + kernel (all)
+#   ./cascadia ipad7 build tools     gaster (checkm8) + hBootPatcher, host side
+#   ./cascadia ipad7 build m1n1      just m1n1
+#   ./cascadia ipad7 build kernel    just the kernel + DTBs
+#   ./cascadia ipad7 build initramfs the USB-gadget initramfs (shell, ssh, network)
+#   ./cascadia ipad7 build fbkeyboard the on-screen keyboard (Alpine's fbkeyboard)
+#   ./cascadia ipad7 build rootfs    the Alpine root, run from RAM (pack sends it as a ramdisk)
+#   ./cascadia ipad7 inputs          iPad in DFU: pwn it, fetch iBSS + DeviceTree
 #                                  from Apple, decrypt and patch them (once per board)
-#   ./cascadia a10 syscfg          with Linux up: this iPad's SysCfg (calibration), read-only
-#   ./cascadia a10 firmware        Apple's firmware for the drivers (SmartIO; touch with the
+#   ./cascadia ipad7 syscfg          with Linux up: this iPad's SysCfg (calibration), read-only
+#   ./cascadia ipad7 firmware        Apple's firmware for the drivers (SmartIO; touch with the
 #                                  SysCfg), from the CDN
-#   ./cascadia a10 pack            wrap m1n1 and m1n1 + Linux into bootable IMG4s
-#   ./cascadia a10 boot            DFU → checkm8 → patched iBSS → m1n1 → Linux
+#   ./cascadia ipad7 pack            wrap m1n1 and m1n1 + Linux into bootable IMG4s
+#   ./cascadia ipad7 boot            DFU → checkm8 → patched iBSS → m1n1 → Linux
 #                                  (USB: ssh root@172.16.43.1, serial /dev/cu.usbmodem*)
-#   ./cascadia a10 boot proxy      the same, into m1n1's proxy instead of Linux
+#   ./cascadia ipad7 boot proxy      the same, into m1n1's proxy instead of Linux
 #                                  (driven from the Mac: m1n1 proxyclient)
-#   ./cascadia a10 net on|off|status  share this Mac's internet with the iPad
+#   ./cascadia ipad7 net on|off|status  share this Mac's internet with the iPad
 #                                  over USB (NAT through pf; asks for sudo)
-#   ./cascadia a10 storage inspect the GPT and APFS, read-only
-#   ./cascadia a10 storage linux [GB]  shrink iPadOS's APFS and add a Linux
+#   ./cascadia ipad7 storage inspect the GPT and APFS, read-only
+#   ./cascadia ipad7 storage linux [GB]  shrink iPadOS's APFS and add a Linux
 #                                  partition (Enter = 10 GB, at most 14
 #                                  recommended; asks for a backup and RESIZE).
 #                                  Required from you: the iPad in a jailbroken
 #                                  iPadOS (palera1n, Dopamine) with OpenSSH
-#   ./cascadia a10 nvme setup      with Linux up: note the Linux partition, so
+#   ./cascadia ipad7 nvme setup      with Linux up: note the Linux partition, so
 #                                  pack opens the kernel's write gate for it
-#   ./cascadia a10 nvme format     after setup + pack + boot: ext4 + the Alpine
+#   ./cascadia ipad7 nvme format     after setup + pack + boot: ext4 + the Alpine
 #                                  root on it (asks FORMAT); boots from it then
-#   ./cascadia a10 nvme status     the gate and the NVMe as the iPad sees them
-#   ./cascadia a10 rootfs sync     the running root up to this tree: rootfs/packages
+#   ./cascadia ipad7 nvme status     the gate and the NVMe as the iPad sees them
+#   ./cascadia ipad7 rootfs sync     the running root up to this tree: rootfs/packages
 #                                  (apk) and rootfs/overlay (the desktop, a10-init)
-#   ./cascadia a10 modules [gpu]   the kernel's modules + the GPU's firmware files onto
+#   ./cascadia ipad7 modules [gpu]   the kernel's modules + the GPU's firmware files onto
 #                                  the running root; gpu: rebuild and reload powervr.ko
 #
 # The boot chain is open source end to end: gaster (checkm8), hBootPatcher,
@@ -97,7 +97,7 @@ wait_mode() {   # mode seconds
 }
 
 pwn() {
-    [ -x "$GASTER" ] || fail "no gaster -- run: ./cascadia a10 build tools"
+    [ -x "$GASTER" ] || fail "no gaster -- run: ./cascadia ipad7 build tools"
     query || true
     if [ -n "${PWND:-}" ]; then note "already pwned ($PWND)"; return; fi
     say "checkm8 (gaster)"
@@ -149,7 +149,7 @@ cmd_build() {
 # ---------- inputs -----------------------------------------------------------
 
 cmd_inputs() {
-    [ -x "$HBP" ] || fail "no hBootPatcher -- run: ./cascadia a10 build tools"
+    [ -x "$HBP" ] || fail "no hBootPatcher -- run: ./cascadia ipad7 build tools"
     need_ipad7
     [ "$MODE" = DFU ] || fail "the iPad is in $MODE mode; inputs needs DFU (gaster decrypts with its AES engine)"
     mkdir -p "$IN"
@@ -194,7 +194,7 @@ cmd_inputs() {
         --output "$IN/empty.rtsc.img4" >/dev/null
     rm -rf "$w"
     say "inputs OK: ${IN#$A10/}"
-    note "the iPad stays in pwned DFU: ./cascadia a10 boot proxy"
+    note "the iPad stays in pwned DFU: ./cascadia ipad7 boot proxy"
 }
 
 # ---------- syscfg -----------------------------------------------------------
@@ -215,7 +215,7 @@ cmd_syscfg() {
         || { rm -f "$out.tmp"; fail "that is not a SysCfg (size / magic)"; }
     mv "$out.tmp" "$out"; chmod 600 "$out"
     say "wrote ${out#$A10/} -- private: never commit or share it"
-    note "next: ./cascadia a10 firmware && ./cascadia a10 pack"
+    note "next: ./cascadia ipad7 firmware && ./cascadia ipad7 pack"
 }
 
 # build/private/nvme-linux -> n_nsid n_first n_count n_part n_guid (checked
@@ -231,9 +231,9 @@ nvme_note() {
 cmd_pack() {
     local P="$B/payload" out="$B/out" tmp i board f mode
     local m="$P/m1n1-idevice.macho"
-    [ -f "$m" ] || fail "no m1n1 -- run: ./cascadia a10 build m1n1"
+    [ -f "$m" ] || fail "no m1n1 -- run: ./cascadia ipad7 build m1n1"
     for i in "$B"/inputs/*/IM4M; do [ -f "$i" ] && break; done
-    [ -f "${i:-}" ] || fail "no IM4M -- run: ./cascadia a10 inputs"
+    [ -f "${i:-}" ] || fail "no IM4M -- run: ./cascadia ipad7 inputs"
     mkdir -p "$out"; tmp=$(mktemp -d)
     # m1n1 alone: with nothing appended it stays in its proxy (USB)
     { cat "$m"; printf '\000\000\000\000'; } > "$tmp/m1n1-proxy.macho"
@@ -246,7 +246,7 @@ cmd_pack() {
     # their magic (as devices/a13/boot/package.sh). One image per board that
     # has inputs.
     if [ ! -f "$P/Image.gz" ] || [ ! -f "$P/initramfs.cpio.gz" ]; then
-        note "no kernel / initramfs yet -- proxy only (./cascadia a10 build kernel, build initramfs)"
+        note "no kernel / initramfs yet -- proxy only (./cascadia ipad7 build kernel, build initramfs)"
         rm -rf "$tmp"; return
     fi
     # the user's SSH keys and the persistent dropbear host key, in a second cpio
@@ -255,22 +255,22 @@ cmd_pack() {
     set -- "root/.ssh/authorized_keys=$tmp/authorized_keys:600"
     [ -f "$B/ssh/dropbear_ed25519_host_key" ] && \
         set -- "$@" "etc/dropbear/dropbear_ed25519_host_key=$B/ssh/dropbear_ed25519_host_key:600"
-    # the on-screen keyboard (./cascadia a10 build fbkeyboard); /init starts it
+    # the on-screen keyboard (./cascadia ipad7 build fbkeyboard); /init starts it
     if [ -d "$B/fbkeyboard" ]; then
         for f in $(cd "$B/fbkeyboard" && find . -type f | sed 's|^\./||'); do
             case "$f" in usr/bin/*|lib/ld-*) mode=755 ;; *) mode=644 ;; esac
             set -- "$@" "$f=$B/fbkeyboard/$f:$mode"
         done
     else
-        note "no build/fbkeyboard -- no on-screen keyboard (./cascadia a10 build fbkeyboard)"
+        note "no build/fbkeyboard -- no on-screen keyboard (./cascadia ipad7 build fbkeyboard)"
     fi
-    # Apple's firmware from ./cascadia a10 firmware, where the drivers look for it
+    # Apple's firmware from ./cascadia ipad7 firmware, where the drivers look for it
     if [ -d "$B/firmware" ]; then
         for f in $(cd "$B/firmware" && find . -type f | sed 's|^\./||'); do
             set -- "$@" "lib/firmware/$f=$B/firmware/$f:644"
         done
     else
-        note "no build/firmware -- no SmartIO, no touch (run: ./cascadia a10 firmware)"
+        note "no build/firmware -- no SmartIO, no touch (run: ./cascadia ipad7 firmware)"
     fi
     python3 "$OVERLAY" "$tmp/overlay.cpio" "$@"
     { gzip -dc "$P/initramfs.cpio.gz"; cat "$tmp/overlay.cpio"; } | gzip -9 > "$tmp/initramfs.cpio.gz"
@@ -280,7 +280,7 @@ cmd_pack() {
         board=$(basename "$(dirname "$i")")
         [ -f "$P/t8010-$board.dtb" ] || { note "no t8010-$board.dtb -- skipped"; continue; }
         cp "$P/t8010-$board.dtb" "$tmp/dtb"
-        # the Linux partition (./cascadia a10 nvme setup): the kernel's NVMe
+        # the Linux partition (./cascadia ipad7 nvme setup): the kernel's NVMe
         # write gate opens for that range only; without it, no writes at all
         if [ -f "$B/private/nvme-linux" ]; then
             ( nvme_note "$B/private/nvme-linux"
@@ -293,7 +293,7 @@ cmd_pack() {
         [ -z "${EXTRA_BOOTARGS:-}" ] || note "boot arguments + $EXTRA_BOOTARGS"
         cat "$m" "$tmp/bootargs" "$tmp/dtb" "$tmp/initramfs.cpio.gz" \
             "$P/Image.gz" > "$tmp/linux.macho"
-        # this iPad's SysCfg (./cascadia a10 syscfg), for m1n1 (patches
+        # this iPad's SysCfg (./cascadia ipad7 syscfg), for m1n1 (patches
         # 0002/0003): the Wi-Fi MAC and calibration, the Bluetooth address
         if [ -f "$B/private/syscfg.bin" ]; then
             python3 -I - "$B/private/syscfg.bin" >> "$tmp/linux.macho" <<'E'
@@ -322,7 +322,7 @@ E
             --output "$out/alpine.rdsk.img4" >/dev/null
         say "wrote ${out#$A10/}/alpine.rdsk.img4 ($(($(wc -c < "$out/alpine.rdsk.img4") / 1024)) KiB, Alpine in RAM)"
     else
-        note "no build/alpine-a10.tar.gz -- the iPad stays in the initramfs (./cascadia a10 build rootfs)"
+        note "no build/alpine-a10.tar.gz -- the iPad stays in the initramfs (./cascadia ipad7 build rootfs)"
     fi
     rm -rf "$tmp"
 }
@@ -333,8 +333,8 @@ cmd_boot() {
     need_ipad7
     local img="$B/out/m1n1-linux-$BOARD.rkrn.img4"
     [ "${1:-}" = proxy ] && img="$B/out/m1n1-proxy.rkrn.img4"
-    [ -f "$img" ] || fail "no ${img#$A10/} -- run: ./cascadia a10 pack"
-    [ -f "$IN/iBSS.img4" ] || fail "no inputs for $BOARD -- run: ./cascadia a10 inputs"
+    [ -f "$img" ] || fail "no ${img#$A10/} -- run: ./cascadia ipad7 pack"
+    [ -f "$IN/iBSS.img4" ] || fail "no inputs for $BOARD -- run: ./cascadia ipad7 inputs"
     if [ "$MODE" = DFU ]; then
         pwn
         "$GASTER" reset
@@ -372,11 +372,11 @@ case "$cmd" in
     storage) exec bash storage/host.sh "$@" ;;
     nvme)   exec bash tools/nvme.sh "$@" ;;
     rootfs)
-        [ "${1:-}" = sync ] || fail "rootfs what? sync (to build one: ./cascadia a10 build rootfs)"
+        [ "${1:-}" = sync ] || fail "rootfs what? sync (to build one: ./cascadia ipad7 build rootfs)"
         exec bash tools/rootfs-sync.sh ;;
     modules) exec bash tools/modules-sync.sh "$@" ;;
     pack)   cmd_pack ;;
     boot)   cmd_boot "$@" ;;
     ''|-h|--help|help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$A10/cascadia" ;;
-    *) fail "unknown command '$cmd' -- ./cascadia a10 help" ;;
+    *) fail "unknown command '$cmd' -- ./cascadia ipad7 help" ;;
 esac

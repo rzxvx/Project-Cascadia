@@ -20,6 +20,9 @@
 # is under 2/3 of it (34 degrees off the axis -- a diagonal does not
 # flicker), and the same twice running: y > 0 normal, y < 0 inverted,
 # x < 0 left (RandR's: the picture's top at the panel's left), x > 0 right.
+# The lock helper and Home button wake the C daemon with USR1. XFCE's
+# script already polls the lock and only needs to survive that signal.
+trap ':' USR1
 export DISPLAY="${DISPLAY:-:0}"
 export PATH="/usr/local/bin:$PATH"
 LOCK=/run/rotation-lock
@@ -128,7 +131,17 @@ panel_button() {
     [ -n "$placed" ] || args="$args -t int -s $new"
     # shellcheck disable=SC2086
     xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids $args
-    xfce4-panel -r
+    # First-run also restarts the panel. Wait for it to answer again, then
+    # request the restart without a reply, which can get lost as it exits.
+    n=0
+    until dbus-send --session --print-reply --reply-timeout=500 \
+            --dest=org.xfce.Panel /org/xfce/Panel \
+            org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; do
+        n=$((n + 1)); [ "$n" -ge 40 ] && return 0
+        sleep 0.5
+    done
+    dbus-send --session --type=method_call --dest=org.xfce.Panel /org/xfce/Panel \
+        org.xfce.Panel.Terminate boolean:true
 }
 # (XFCE's panel; waybar's button shows the lock by itself)
 [ -n "$wayland" ] || panel_button &

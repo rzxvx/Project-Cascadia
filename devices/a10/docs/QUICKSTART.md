@@ -13,9 +13,9 @@ Three things to know before you start, not after:
 
 - **The boot is tethered.** Every boot goes through DFU and checkm8 from your
   computer. Power the iPad off and it comes back as iPadOS; Linux needs
-  `./cascadia a10 boot` again.
+  `./cascadia ipad7 boot` again.
 - **Nothing is written to the iPad unless you say so.** Linux runs from RAM
-  until you give it a partition of its own. That step (`./cascadia a10
+  until you give it a partition of its own. That step (`./cascadia ipad7
   storage linux`) shrinks iPadOS's APFS container -- iPadOS does it itself,
   your data stays -- and asks for a backup and a typed `RESIZE` first.
 - **There is no clean power-off.** The iPad leaves Linux only by a hard
@@ -48,7 +48,7 @@ rustup target add aarch64-unknown-none-softfloat   # rustup from rustup.rs
 # + Xcode (its iPhoneOS SDK builds the storage helper)
 ```
 
-`./cascadia a10 doctor` says what is missing.
+`./cascadia ipad7 doctor` says what is missing.
 
 **For a partition of Linux's own** (optional, later): the iPad booted into a
 jailbroken iPadOS with OpenSSH -- palera1n (rootless) works on iPadOS 18 on
@@ -60,8 +60,8 @@ let iPadOS shrink its own storage.
 ```bash
 git clone https://github.com/rzxvx/Project-Cascadia.git
 cd Project-Cascadia
-./cascadia a10 doctor
-./cascadia a10 build            # gaster, hBootPatcher, makez2fw, hcdpack; m1n1;
+./cascadia ipad7 doctor
+./cascadia ipad7 build            # gaster, hBootPatcher, makez2fw, hcdpack; m1n1;
                                 # the kernel (Docker); the initramfs; fbkeyboard;
                                 # the Alpine roots
 ```
@@ -70,11 +70,11 @@ Put the iPad into **DFU**: cable in, hold **power + home** about 8 s, let go
 of power and keep home held about 5 s more. The screen stays black.
 
 ```bash
-./cascadia a10 inputs           # once per board: checkm8, iBSS + DeviceTree from
+./cascadia ipad7 inputs           # once per board: checkm8, iBSS + DeviceTree from
                                 # Apple's CDN, decrypted and patched
-./cascadia a10 firmware         # Apple's files for the drivers (see below)
-./cascadia a10 pack
-./cascadia a10 boot             # ~30 s later: Tux, then a shell on the screen
+./cascadia ipad7 firmware         # Apple's files for the drivers (see below)
+./cascadia ipad7 pack
+./cascadia ipad7 boot             # ~30 s later: Tux, then a shell on the screen
 ```
 
 Then, from the Mac: `ssh root@172.16.43.1` (no password: the cable is
@@ -87,9 +87,9 @@ The touch controller's firmware carries this iPad's own calibration, read
 from its SysCfg (a small NVMe namespace, read-only). With Linux up:
 
 ```bash
-./cascadia a10 syscfg           # SysCfg -> build/private/syscfg.bin (never share it)
-./cascadia a10 firmware         # now also the touch firmware, built with it
-./cascadia a10 pack             # and SysCfg for m1n1: Wi-Fi MAC + calibration, BT address
+./cascadia ipad7 syscfg           # SysCfg -> build/private/syscfg.bin (never share it)
+./cascadia ipad7 firmware         # now also the touch firmware, built with it
+./cascadia ipad7 pack             # and SysCfg for m1n1: Wi-Fi MAC + calibration, BT address
 ```
 
 The next boot has touch, and the on-screen keyboard (fbkeyboard) under the
@@ -120,9 +120,9 @@ of the internal storage. Three steps, two of them in Linux:
 into your jailbroken iPadOS with OpenSSH, then:
 
 ```bash
-./cascadia a10 storage inspect    # read-only: the GPT, the APFS container, and how
+./cascadia ipad7 storage inspect    # read-only: the GPT, the APFS container, and how
                                   # far iPadOS says it can shrink it
-./cascadia a10 storage linux      # Linux size in GB: Enter = 10, at most 14 recommended
+./cascadia ipad7 storage linux      # Linux size in GB: Enter = 10, at most 14 recommended
 ```
 
 `storage linux` shows the plan first (how much iPadOS keeps, its own
@@ -135,17 +135,17 @@ unformatted; iPadOS ignores it.
 **2. Open it for Linux** -- boot Linux (RAM), then:
 
 ```bash
-./cascadia a10 nvme setup         # read-only: the "Linux" GPT entry, checked
-./cascadia a10 pack               # the kernel may write that partition now -- only it
-./cascadia a10 boot               # (DFU)
+./cascadia ipad7 nvme setup         # read-only: the "Linux" GPT entry, checked
+./cascadia ipad7 pack               # the kernel may write that partition now -- only it
+./cascadia ipad7 boot               # (DFU)
 ```
 
 **3. Put Alpine on it:**
 
 ```bash
-./cascadia a10 nvme format        # ext4 "cascadia-root" + the Alpine root with the
+./cascadia ipad7 nvme format        # ext4 "cascadia-root" + the Alpine root with the
                                   # desktop; asks for a typed FORMAT
-./cascadia a10 boot               # (DFU) -- Linux now starts from the NVMe
+./cascadia ipad7 boot               # (DFU) -- Linux now starts from the NVMe
 ```
 
 From then on everything you install stays, and the desktop starts at boot.
@@ -170,10 +170,10 @@ On the Mac:
 
 | | |
 |---|---|
-| `./cascadia a10 net on` | the Mac's internet for the iPad over the cable (pf NAT; sudo) |
-| `./cascadia a10 rootfs sync` | bring the iPad's root up to this tree: packages and configuration (`HOST=root@<its Wi-Fi address>` to do it without the cable) |
-| `./cascadia a10 nvme status` | what the kernel lets write, and where |
-| `./cascadia a10 boot proxy` | m1n1's proxy instead of Linux, for m1n1's proxyclient |
+| `./cascadia ipad7 net on` | the Mac's internet for the iPad over the cable (pf NAT; sudo) |
+| `./cascadia ipad7 rootfs sync` | bring the iPad's root up to this tree: packages and configuration (`HOST=root@<its Wi-Fi address>` to do it without the cable) |
+| `./cascadia ipad7 nvme status` | what the kernel lets write, and where |
+| `./cascadia ipad7 boot proxy` | m1n1's proxy instead of Linux, for m1n1's proxyclient |
 
 With Wi-Fi up the cable is needed only for the boot.
 
@@ -183,7 +183,7 @@ With Wi-Fi up the cable is needed only for the boot.
   root on the NVMe is broken. Boot Alpine in RAM instead, and mend it:
 
   ```bash
-  EXTRA_BOOTARGS="cascadia.root=ram" ./cascadia a10 pack && ./cascadia a10 boot
+  EXTRA_BOOTARGS="cascadia.root=ram" ./cascadia ipad7 pack && ./cascadia ipad7 boot
   # on the iPad: mount /dev/nvme0n1p2 /mnt, look, fix, sync
   ```
 
@@ -195,6 +195,6 @@ With Wi-Fi up the cable is needed only for the boot.
 - **"No valid payload found" on the screen.** m1n1 refused to hand over:
   the line above it says why (on the J171 it was the NVMe's HMB size, now
   known).
-- **`desktop: not found`.** An old root: `./cascadia a10 rootfs sync`.
+- **`desktop: not found`.** An old root: `./cascadia ipad7 rootfs sync`.
 - **checkm8 does not take.** DFU again; replug the cable; try another USB
   port. gaster is usually quick on the A10.

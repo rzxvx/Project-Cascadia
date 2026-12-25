@@ -1,0 +1,9 @@
+Cascadia on @MODEL@
+Root: @ROOT@
+
+  ssh root@10.55.0.2    USB link; run ./cascadia ipad4 link on the host
+  3 fingers held       show or hide the on-screen keyboard
+  wifi                 status, scan, connect (matching firmware required)
+  bluetooth            status, power, scan (experimental)
+  aplay -l              list audio devices
+  reboot                restart; poweroff is not supported on A6X yet
