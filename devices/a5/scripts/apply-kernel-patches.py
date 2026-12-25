@@ -76,8 +76,11 @@ NEW_FILES = [
 # Swiss FTL (the NAND root, ./cascadia a5 nand-volume); built in, it does nothing
 # until stage 1 asks for root=/dev/ftl0p2 (apple_ppn.hold_probe=1 on every
 # command line).  Its Kconfig/Makefile glue is patches/tree/0003-nand-apple.patch.
+# drivers/media/platform/apple/vxd is the VXD390 H.264 decoder, sourced from
+# drivers/media/platform/apple/Kconfig and Makefile above.
 NEW_DIRS = [
     "drivers/mtd/nand/apple",
+    "drivers/media/platform/apple/vxd",
 ]
 
 # Glue edits: (file, anchor substring, text to insert after that line)
