@@ -508,9 +508,16 @@ static int update(const char *installed)
 		goto out;
 	}
 	/* the switch: the old one becomes .prev, then the manifest says so */
-	if (rename(KC, KC_PREV) || rename(KC_NEW, KC)) {
-		rename(KC_PREV, KC);
-		say("no", "could not put the new /kernelcache in place");
+	if (rename(KC, KC_PREV)) {
+		/* .prev may still be an older backup. Leave both files alone. */
+		say("no", "could not save /kernelcache as /kernelcache.prev");
+		goto out;
+	}
+	if (rename(KC_NEW, KC)) {
+		if (rename(KC_PREV, KC))
+			say("no", "could not restore /kernelcache from /kernelcache.prev");
+		else
+			say("no", "could not put the new /kernelcache in place");
 		goto out;
 	}
 	set_want(KC_PREV, want_of(KC));
