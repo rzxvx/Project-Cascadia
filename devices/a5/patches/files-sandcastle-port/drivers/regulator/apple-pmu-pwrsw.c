@@ -84,13 +84,7 @@ static int apple_pmu_i2c_pwrsw_disable(struct regulator_dev *rdev)
 
 static int apple_pmu_i2c_pwrsw_is_enabled(struct regulator_dev *rdev)
 {
-    struct apple_pmu_i2c_pwrsw *pwrsw = rdev->reg_data;
-    int ret;
-    if(!pwrsw->was_enabled)
-        ret = 0;
-    else
-        ret = regulator_is_enabled_regmap(rdev);
-    return ret;
+    return regulator_is_enabled_regmap(rdev);
 }
 
 static const struct regulator_ops apple_pmu_i2c_pwrsw_ops = {

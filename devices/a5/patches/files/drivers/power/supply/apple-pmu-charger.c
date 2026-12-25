@@ -32,8 +32,9 @@
  * input_current_limit.
  *
  * The rules this file keeps:
- *  - 0x3d is the only register it writes.  pmu_chg_write() refuses any
- *    other.  It never reads 0x01..0x09: those clear on read.
+ *  - pmu_chg_write() only writes 0x3d; pmu_chg_clear_inhibit() clears only
+ *    the three unplugged-boot inhibit bits (0x1b bit 2, 0x1c bit 7, 0x3f bit 7)
+ *    when armed with VBUS present.  It never reads 0x01..0x09 (clear on read).
  *  - It writes nothing until armed (module parameter, default off); until
  *    then it logs what it would do.  Disarming puts back the value it found
  *    at probe.
@@ -56,7 +57,13 @@
 
 #define PMU_STATUS0		0x0a	/* bit 6: VBUS there */
 #define PMU_STATUS0_VBUS	BIT(6)
-#define PMU_ILIM		0x3d	/* the only register written */
+#define PMU_SUSPEND_A		0x1b	/* bit 2: USB input suspend (set by iBEC when booted unplugged) */
+#define PMU_SUSPEND_A_USB	BIT(2)
+#define PMU_SUSPEND_B		0x1c	/* bit 7: USB input suspend pair */
+#define PMU_SUSPEND_B_USB	BIT(7)
+#define PMU_ILIM		0x3d	/* USB input current limit */
+#define PMU_CHG_CTRL		0x3f	/* bit 7: charger disable (set by iBEC when booted unplugged) */
+#define PMU_CHG_CTRL_DISABLE	BIT(7)
 
 #define ILIM_MIN_CODE		0x02	/* < 100 mA; also the PMU's own sag value */
 #define ILIM_STEP		8	/* codes per ramp step, 100 mA */
@@ -141,6 +148,29 @@ static int pmu_chg_read(struct pmu_chg *c, unsigned int reg, u8 *val)
 	if (!ret)
 		*val = v;
 	return ret;
+}
+
+/* On an untethered (unplugged) boot, iBEC sets USB input-suspend (0x1b bit 2,
+ * 0x1c bit 7) and charger-disable (0x3f bit 7: 0xbf vs 0x3f).  Clear those
+ * inhibit bits when VBUS appears so raising 0x3d actually charges the battery,
+ * matching iBEC's plugged-in handover state. */
+static void pmu_chg_clear_inhibit_bit(struct pmu_chg *c, unsigned int reg, u8 mask)
+{
+	u8 val, next;
+
+	if (pmu_chg_read(c, reg, &val) || !(val & mask))
+		return;
+	next = val & ~mask;
+	if (!regmap_write(c->map, reg, next))
+		dev_info(c->dev, "cleared untethered-boot inhibit 0x%02x: 0x%02x -> 0x%02x\n",
+			 reg, val, next);
+}
+
+static void pmu_chg_clear_inhibit(struct pmu_chg *c)
+{
+	pmu_chg_clear_inhibit_bit(c, PMU_SUSPEND_A, PMU_SUSPEND_A_USB);
+	pmu_chg_clear_inhibit_bit(c, PMU_SUSPEND_B, PMU_SUSPEND_B_USB);
+	pmu_chg_clear_inhibit_bit(c, PMU_CHG_CTRL, PMU_CHG_CTRL_DISABLE);
 }
 
 static void pmu_chg_sagged(struct pmu_chg *c, u8 at)
@@ -259,6 +289,7 @@ static void pmu_chg_work(struct work_struct *w)
 		goto out;
 	}
 	c->was_armed = true;
+	pmu_chg_clear_inhibit(c);
 
 	/* steady state: the PMU dropped what we set, so the source sagged */
 	if (cur == ILIM_MIN_CODE && c->last_written > ILIM_MIN_CODE) {

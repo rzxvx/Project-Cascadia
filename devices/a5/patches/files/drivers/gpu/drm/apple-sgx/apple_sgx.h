@@ -155,6 +155,11 @@ struct apple_sgx {
 	resource_size_t size;
 	struct clk_bulk_data *clks;
 	int num_clks;
+	bool clks_on;
+	bool pm_ready;
+	bool pm_suspended;
+	u8 *fw_data;
+	size_t fw_size;
 	unsigned int ncores;
 	u32 core_id, core_rev;
 	bool brn_31195;
@@ -210,6 +215,8 @@ int apple_sgx_mmu_map(struct apple_sgx *sgx, u32 va, dma_addr_t pa, size_t size,
 		      u32 flags);
 void apple_sgx_mmu_unmap(struct apple_sgx *sgx, u32 va, size_t size);
 bool apple_sgx_up(struct apple_sgx *sgx);
+int apple_sgx_pm_get(struct apple_sgx *sgx);
+void apple_sgx_pm_put(struct apple_sgx *sgx);
 int apple_sgx_restart(struct apple_sgx *sgx);
 int apple_sgx_render_queue(struct apple_sgx *sgx, const u32 *cmd, u32 len, u32 pb,
 			   u32 *details, u32 done_va, u32 seq, u32 cache_control, u32 *at);

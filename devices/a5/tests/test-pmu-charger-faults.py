@@ -68,10 +68,10 @@ static int temperature=250, put_count, scheduled;
 static u8 regs[256];
 static struct power_supply battery;
 static int regmap_write(struct regmap *m,unsigned int r,unsigned int v) {
- (void)m;assert(r==0x3d);writes++;if(fail_write)return -EIO;regs[r]=v;return 0;
+ (void)m;assert(r==0x3d||r==0x1b||r==0x1c||r==0x3f);writes++;if(fail_write)return -EIO;regs[r]=v;return 0;
 }
 static int regmap_read(struct regmap *m,unsigned int r,unsigned int *v) {
- (void)m;assert(r==0x3d||r==0x0a);reads++;if(fail_read)return -EIO;*v=regs[r];return 0;
+ (void)m;assert(r==0x3d||r==0x0a||r==0x1b||r==0x1c||r==0x3f);reads++;if(fail_read)return -EIO;*v=regs[r];return 0;
 }
 static struct power_supply *power_supply_get_by_name(const char *name) {(void)name;return missing?NULL:&battery;}
 static int power_supply_get_property(struct power_supply *p,int prop,union power_supply_propval *v) {
@@ -88,7 +88,8 @@ static int max_input_ma=1000;
         fixture += '\n'.join(re.findall(r'^#define .*$', src, re.M)) + '\n'
         fixture += re.search(r'struct pmu_chg \{.*?\n\};', src, re.S).group() + '\n'
         for name in ['pmu_chg_ma_to_code', 'pmu_chg_code_to_ma', 'pmu_chg_write',
-                     'pmu_chg_read', 'pmu_chg_sagged', 'pmu_chg_ramp',
+                     'pmu_chg_read', 'pmu_chg_clear_inhibit_bit', 'pmu_chg_clear_inhibit',
+                     'pmu_chg_sagged', 'pmu_chg_ramp',
                      'pmu_chg_battery_hot', 'pmu_chg_target', 'pmu_chg_work']:
             fixture += function(src, name) + '\n'
         fixture += r'''
@@ -117,6 +118,12 @@ int main(int argc,char **argv) {
   missing=1;assert(pmu_chg_target(&c)==2 && c.hot);
   missing=0;temperature=420;assert(pmu_chg_target(&c)==2 && c.hot);
   temperature=390;assert(pmu_chg_target(&c)==0x22 && !c.hot);break;
+ case 7: /* Untethered-boot inhibit bits cleared only when armed with VBUS online. */
+  regs[0x1b]=0x04;regs[0x1c]=0x90;regs[0x3f]=0xbf;regs[0x3d]=0;
+  pmu_chg_work(&c.work.work);
+  assert(writes==0 && regs[0x1b]==0x04 && regs[0x1c]==0x90 && regs[0x3f]==0xbf);
+  armed=true;pmu_chg_work(&c.work.work);
+  assert(regs[0x1b]==0x00 && regs[0x1c]==0x10 && regs[0x3f]==0x3f && regs[0x3d]==0x22);break;
  default:assert(0);
  }
  assert(!c.lock.held);puts("PASS synthetic I/O; no physical cutoff claim");return 0;
@@ -145,6 +152,7 @@ int main(int argc,char **argv) {
     def test_failed_disarm_restore(self): self.case(4)
     def test_disarm_without_status_reads(self): self.case(5)
     def test_error_hysteresis(self): self.case(6)
+    def test_untethered_inhibit_clear(self): self.case(7)
 
 
 if __name__ == '__main__':

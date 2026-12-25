@@ -58,6 +58,7 @@
 #include <linux/firmware.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/pm_runtime.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/ktime.h>
@@ -317,10 +318,20 @@ static const struct sgx_buf_desc {
 
 /* A clock-gating mode, as iOS writes it into every 2-bit field: 1 keeps the
  * clock on, 2 lets the hardware gate it.  iOS uses 2 when auto clock gating
- * is enabled; bring-up wants 1. */
-static unsigned int clock_mode = 1;
+ * is enabled. */
+static unsigned int clock_mode = 2;
 module_param(clock_mode, uint, 0444);
-MODULE_PARM_DESC(clock_mode, "SGX clock gating: 1 = always on (default), 2 = automatic");
+MODULE_PARM_DESC(clock_mode, "SGX clock gating: 1 = always on, 2 = automatic (default)");
+
+/* Power-gate GFX + GFX_SYS via pm_runtime after idle, rebooting the cached
+ * microkernel from RAM (~12 ms) on the next render or 2D copy. */
+static bool runtime_pm = true;
+module_param(runtime_pm, bool, 0444);
+MODULE_PARM_DESC(runtime_pm, "power-gate SGX on idle via runtime PM (default on)");
+
+static unsigned int pm_delay_ms = 2000;
+module_param(pm_delay_ms, uint, 0644);
+MODULE_PARM_DESC(pm_delay_ms, "runtime PM autosuspend delay in ms (default 2000)");
 
 /* The interrupt is taken only when asked for, from the next microkernel
  * boot on.  It is the microkernel's SW_EVENT, two a render (2026-11-12),
@@ -804,30 +815,39 @@ static void sgx_uk_regs(struct apple_sgx *sgx)
 
 static int sgx_boot_ukernel(struct apple_sgx *sgx)
 {
-	const struct firmware *fw;
 	const struct sgx_fw_header *h;
 	u32 *host, val;
 	unsigned int n;
 	int ret;
 
-	ret = request_firmware(&fw, SGX_FW_NAME, sgx->dev);
-	if (ret) {
-		dev_err(sgx->dev, "no %s (./cascadia a5 firmware): %d\n",
-			SGX_FW_NAME, ret);
-		return ret;
+	if (!sgx->fw_data) {
+		const struct firmware *fw;
+
+		ret = request_firmware(&fw, SGX_FW_NAME, sgx->dev);
+		if (ret) {
+			dev_err(sgx->dev, "no %s (./cascadia a5 firmware): %d\n",
+				SGX_FW_NAME, ret);
+			return ret;
+		}
+		h = (const void *)fw->data;
+		if (fw->size < sizeof(*h) || memcmp(h->magic, "SGX543FW", 8) ||
+		    le32_to_cpu(h->version) != 1 ||
+		    le32_to_cpu(h->data_size) != SGX_FW_DATA_SIZE ||
+		    le32_to_cpu(h->const_size) != SGX_FW_CONST_SIZE ||
+		    le32_to_cpu(h->data_off) + SGX_FW_DATA_SIZE > fw->size ||
+		    le32_to_cpu(h->const_off) + SGX_FW_CONST_SIZE > fw->size ||
+		    strncmp(h->build, "12H321", sizeof(h->build))) {
+			dev_err(sgx->dev, "%s is not the 12H321 microkernel\n", SGX_FW_NAME);
+			release_firmware(fw);
+			return -EINVAL;
+		}
+		sgx->fw_data = devm_kmemdup(sgx->dev, fw->data, fw->size, GFP_KERNEL);
+		sgx->fw_size = fw->size;
+		release_firmware(fw);
+		if (!sgx->fw_data)
+			return -ENOMEM;
 	}
-	h = (const void *)fw->data;
-	if (fw->size < sizeof(*h) || memcmp(h->magic, "SGX543FW", 8) ||
-	    le32_to_cpu(h->version) != 1 ||
-	    le32_to_cpu(h->data_size) != SGX_FW_DATA_SIZE ||
-	    le32_to_cpu(h->const_size) != SGX_FW_CONST_SIZE ||
-	    le32_to_cpu(h->data_off) + SGX_FW_DATA_SIZE > fw->size ||
-	    le32_to_cpu(h->const_off) + SGX_FW_CONST_SIZE > fw->size ||
-	    strncmp(h->build, "12H321", sizeof(h->build))) {
-		dev_err(sgx->dev, "%s is not the 12H321 microkernel\n", SGX_FW_NAME);
-		ret = -EINVAL;
-		goto out;
-	}
+	h = (const void *)sgx->fw_data;
 
 	ret = sgx_bufs_alloc(sgx);
 	if (ret) {
@@ -848,8 +868,8 @@ static int sgx_boot_ukernel(struct apple_sgx *sgx)
 
 	/* From a clean GPU: clocks and master reset again, then load. */
 	sgx_init(sgx);
-	sgx_uk_fill(sgx, fw->data + le32_to_cpu(h->data_off),
-		    fw->data + le32_to_cpu(h->const_off));
+	sgx_uk_fill(sgx, sgx->fw_data + le32_to_cpu(h->data_off),
+		    sgx->fw_data + le32_to_cpu(h->const_off));
 	/* sgx_uk_regs() invalidates the MMU's caches (BIF_CTRL_INVAL): what
 	 * was mapped until now needs nothing more from the first kick */
 	atomic_set(&sgx->mmu_dirty, 0);
@@ -871,8 +891,9 @@ static int sgx_boot_ukernel(struct apple_sgx *sgx)
 			goto out;
 		}
 	}
-	dev_info(sgx->dev, "starting the microkernel: code at GPU 0x%08x, page directory %pad\n",
-		 sgx->buf[B_CODE].va, &sgx->pd_dma);
+	if (!sgx->pm_ready)
+		dev_info(sgx->dev, "starting the microkernel: code at GPU 0x%08x, page directory %pad\n",
+			 sgx->buf[B_CODE].va, &sgx->pd_dma);
 
 	/* The handshake: host-control word 0 cleared, the kick count bumped,
 	 * core 0 kicked; the microkernel sets bit 0 when it is up
@@ -897,8 +918,12 @@ static int sgx_boot_ukernel(struct apple_sgx *sgx)
 			sgx_read(sgx, SGX_MASTER_BIF_FAULT));
 		ret = -ETIMEDOUT;
 	} else {
-		dev_info(sgx->dev, "microkernel is up: host[0] 0x%08x\n",
-			 READ_ONCE(host[0]));
+		if (!sgx->pm_ready)
+			dev_info(sgx->dev, "microkernel is up: host[0] 0x%08x\n",
+				 READ_ONCE(host[0]));
+		else
+			dev_dbg(sgx->dev, "microkernel resumed: host[0] 0x%08x\n",
+				READ_ONCE(host[0]));
 		/* The code base the render node's programs are relative to:
 		 * the two iOS's GL driver uses (its are 0, code at 0x1000).
 		 * Set once the microkernel runs, as sgx2d's packs did. */
@@ -908,11 +933,11 @@ static int sgx_boot_ukernel(struct apple_sgx *sgx)
 			sgx->irq_run = 0;
 			sgx->irq_on = true;
 			enable_irq(sgx->irq);
-			dev_info(sgx->dev, "interrupt %d on\n", sgx->irq);
+			if (!sgx->pm_ready)
+				dev_info(sgx->dev, "interrupt %d on\n", sgx->irq);
 		}
 	}
 out:
-	release_firmware(fw);
 	return ret;
 }
 
@@ -1064,9 +1089,13 @@ static int sgx_power_cmd(struct apple_sgx *sgx, u32 powercmd)
 		return ret;
 	ret = read_poll_timeout(READ_ONCE, val, val & done, 10, 500000, false,
 				host[HOST_POWER_STATUS]);
-	dev_info(sgx->dev, "power status 0x%08x: %s\n", val,
-		 ret ? "no answer" : powercmd == SGX_POWERCMD_POWEROFF ?
-		 "powered off" : "idle");
+	if (!sgx->quiet || ret)
+		dev_info(sgx->dev, "power status 0x%08x: %s\n", val,
+			 ret ? "no answer" : powercmd == SGX_POWERCMD_POWEROFF ?
+			 "powered off" : "idle");
+	else
+		dev_dbg(sgx->dev, "power status 0x%08x: %s\n", val,
+			powercmd == SGX_POWERCMD_POWEROFF ? "powered off" : "idle");
 	if (ret)
 		return ret;
 	/* iOS keeps NO_WORK and clears the status for the next request. */
@@ -1906,14 +1935,27 @@ static int sgx_blt_run(struct apple_sgx *sgx, const struct sgx_surf *src, u32 fi
 	u32 *scratch = sgx->buf[B_SCRATCH].cpu;
 	unsigned long flags;
 	u32 seq = 0, got;
-	bool raced;
+	bool raced, pm_held = false;
 	int ret;
+
+	if (wait == BLT_ATOMIC) {
+		if (READ_ONCE(sgx->pm_suspended))
+			return -EBUSY;
+	} else {
+		ret = apple_sgx_pm_get(sgx);
+		if (ret < 0)
+			return ret;
+		pm_held = ret > 0;
+	}
 
 	do {
 		if (wait != BLT_ATOMIC) {
 			ret = apple_sgx_blt_sync(sgx);
-			if (ret)
+			if (ret) {
+				if (pm_held)
+					apple_sgx_pm_put(sgx);
 				return ret;
+			}
 		}
 		spin_lock_irqsave(&sgx->blt_lock, flags);
 		sgx_blt_reap(sgx);
@@ -1923,10 +1965,17 @@ static int sgx_blt_run(struct apple_sgx *sgx, const struct sgx_surf *src, u32 fi
 		spin_unlock_irqrestore(&sgx->blt_lock, flags);
 		/* (another's job got in between: wait for it too) */
 	} while (raced && wait != BLT_ATOMIC);
-	if (ret || wait == BLT_ASYNC)
+	if (ret || wait == BLT_ASYNC) {
+		if (pm_held)
+			apple_sgx_pm_put(sgx);
 		return ret;
-	if (wait == BLT_SYNC)
-		return apple_sgx_blt_sync(sgx);
+	}
+	if (wait == BLT_SYNC) {
+		ret = apple_sgx_blt_sync(sgx);
+		if (pm_held)
+			apple_sgx_pm_put(sgx);
+		return ret;
+	}
 	ret = read_poll_timeout_atomic(READ_ONCE, got, got == seq, 1, 200000, false, scratch[0]);
 	spin_lock_irqsave(&sgx->blt_lock, flags);
 	sgx_blt_reap(sgx);
@@ -2140,7 +2189,11 @@ static int sgx_regs_show(struct seq_file *s, void *unused)
 {
 	struct apple_sgx *sgx = s->private;
 	unsigned int i, n;
+	int pm;
 
+	pm = apple_sgx_pm_get(sgx);
+	if (pm < 0)
+		return pm;
 	mutex_lock(&sgx->lock);
 	for (i = 0; i < ARRAY_SIZE(sgx_master_regs); i++)
 		seq_printf(s, "+0x%05x  %-24s 0x%08x\n", sgx_master_regs[i].off,
@@ -2200,6 +2253,8 @@ static int sgx_regs_show(struct seq_file *s, void *unused)
 		   sgx->boot_result == 1 ? "up" :
 		   sgx->boot_result ? "failed" : "not started", sgx->boot_result);
 	mutex_unlock(&sgx->lock);
+	if (pm > 0)
+		apple_sgx_pm_put(sgx);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(sgx_regs);
@@ -2227,6 +2282,95 @@ static int sgx_boot(struct apple_sgx *sgx)
 	return ret;
 }
 
+int apple_sgx_pm_get(struct apple_sgx *sgx)
+{
+	int ret;
+
+	if (!READ_ONCE(sgx->pm_ready))
+		return 0;
+	ret = pm_runtime_resume_and_get(sgx->dev);
+	return ret < 0 ? ret : 1;
+}
+
+void apple_sgx_pm_put(struct apple_sgx *sgx)
+{
+	if (!READ_ONCE(sgx->pm_ready))
+		return;
+	pm_runtime_mark_last_busy(sgx->dev);
+	pm_runtime_put_autosuspend(sgx->dev);
+}
+
+static int sgx_runtime_suspend(struct device *dev)
+{
+	struct apple_sgx *sgx = dev_get_drvdata(dev);
+	unsigned long flags;
+
+	apple_sgx_blt_sync(sgx);
+
+	mutex_lock(&sgx->lock);
+	spin_lock_irqsave(&sgx->blt_lock, flags);
+	if (sgx->blt_pending) {
+		spin_unlock_irqrestore(&sgx->blt_lock, flags);
+		mutex_unlock(&sgx->lock);
+		return -EBUSY;
+	}
+	spin_unlock_irqrestore(&sgx->blt_lock, flags);
+
+	if (sgx->clks_on) {
+		if (sgx->boot_result == 1) {
+			if (sgx->irq_on) {
+				disable_irq(sgx->irq);
+				sgx->irq_on = false;
+			}
+			sgx->quiet = true;
+			sgx_power_cmd(sgx, SGX_POWERCMD_POWEROFF);
+			sgx->quiet = false;
+			spin_lock_irqsave(&sgx->blt_lock, flags);
+			sgx->boot_result = 0;
+			sgx->pm_suspended = true;
+			spin_unlock_irqrestore(&sgx->blt_lock, flags);
+		}
+		clk_bulk_disable_unprepare(sgx->num_clks, sgx->clks);
+		sgx->clks_on = false;
+	}
+	mutex_unlock(&sgx->lock);
+	return 0;
+}
+
+static int sgx_runtime_resume(struct device *dev)
+{
+	struct apple_sgx *sgx = dev_get_drvdata(dev);
+	unsigned long flags;
+	int ret = 0;
+
+	mutex_lock(&sgx->lock);
+	if (!sgx->clks_on) {
+		ret = clk_bulk_prepare_enable(sgx->num_clks, sgx->clks);
+		if (ret) {
+			dev_err(dev, "runtime resume: cannot power GPU on: %d\n", ret);
+			mutex_unlock(&sgx->lock);
+			return ret;
+		}
+		sgx->clks_on = true;
+	}
+	if (sgx->pm_suspended) {
+		ret = sgx_boot(sgx);
+		if (!ret) {
+			spin_lock_irqsave(&sgx->blt_lock, flags);
+			sgx->pm_suspended = false;
+			spin_unlock_irqrestore(&sgx->blt_lock, flags);
+		} else {
+			dev_err(dev, "runtime resume: microkernel did not come back: %d\n", ret);
+		}
+	}
+	mutex_unlock(&sgx->lock);
+	return ret;
+}
+
+static const struct dev_pm_ops apple_sgx_pm_ops = {
+	SET_RUNTIME_PM_OPS(sgx_runtime_suspend, sgx_runtime_resume, NULL)
+};
+
 static void sgx_boot_work(struct work_struct *work)
 {
 	struct apple_sgx *sgx = container_of(work, struct apple_sgx, boot_work);
@@ -2235,24 +2379,42 @@ static void sgx_boot_work(struct work_struct *work)
 	mutex_lock(&sgx->lock);
 	ret = sgx_boot(sgx);
 	mutex_unlock(&sgx->lock);
-	if (ret)
+	if (ret) {
 		dev_err(sgx->dev, "microkernel did not start: %d\n", ret);
+		return;
+	}
+	if (runtime_pm && sgx->fw_data && !READ_ONCE(sgx->pm_ready)) {
+		pm_runtime_get_noresume(sgx->dev);
+		pm_runtime_set_active(sgx->dev);
+		pm_runtime_set_autosuspend_delay(sgx->dev, pm_delay_ms);
+		pm_runtime_use_autosuspend(sgx->dev);
+		pm_runtime_enable(sgx->dev);
+		WRITE_ONCE(sgx->pm_ready, true);
+		pm_runtime_mark_last_busy(sgx->dev);
+		pm_runtime_put_autosuspend(sgx->dev);
+		dev_info(sgx->dev, "runtime PM enabled (autosuspend %u ms)\n", pm_delay_ms);
+	}
 }
 
 bool apple_sgx_up(struct apple_sgx *sgx)
 {
-	return READ_ONCE(sgx->boot_result) == 1;
+	return READ_ONCE(sgx->boot_result) == 1 || READ_ONCE(sgx->pm_suspended);
 }
 
 /* A new start of the microkernel, from a reset GPU: every queue empty, every
  * mapping kept.  For the render node, after a render that never ended. */
 int apple_sgx_restart(struct apple_sgx *sgx)
 {
-	int ret;
+	int pm, ret;
 
+	pm = apple_sgx_pm_get(sgx);
+	if (pm < 0)
+		return pm;
 	mutex_lock(&sgx->lock);
 	ret = sgx_boot(sgx);
 	mutex_unlock(&sgx->lock);
+	if (pm > 0)
+		apple_sgx_pm_put(sgx);
 	return ret;
 }
 
@@ -2262,11 +2424,16 @@ static ssize_t sgx_boot_write(struct file *file, const char __user *ubuf,
 			      size_t len, loff_t *ppos)
 {
 	struct apple_sgx *sgx = file->private_data;
-	int ret;
+	int pm, ret;
 
+	pm = apple_sgx_pm_get(sgx);
+	if (pm < 0)
+		return pm;
 	mutex_lock(&sgx->lock);
 	ret = apple_sgx_drm_busy(sgx) ? -EBUSY : sgx_boot(sgx);
 	mutex_unlock(&sgx->lock);
+	if (pm > 0)
+		apple_sgx_pm_put(sgx);
 	return ret ? ret : len;
 }
 
@@ -2294,7 +2461,7 @@ static ssize_t sgx_cmd_write(struct file *file, const char __user *ubuf,
 	struct apple_sgx *sgx = file->private_data;
 	char buf[96], word[8];
 	u32 arg = 0, arg2 = 0x1234, a[4] = { 0 };
-	int ret;
+	int pm, ret;
 
 	if (len >= sizeof(buf))
 		return -EINVAL;
@@ -2305,6 +2472,9 @@ static ssize_t sgx_cmd_write(struct file *file, const char __user *ubuf,
 		   &a[0], &a[1], &a[2], &a[3]) < 1)
 		return -EINVAL;
 
+	pm = apple_sgx_pm_get(sgx);
+	if (pm < 0)
+		return pm;
 	mutex_lock(&sgx->lock);
 	if (apple_sgx_drm_busy(sgx) &&
 	    (!strcmp(word, "power") || !strcmp(word, "tq") || !strcmp(word, "tqkick") ||
@@ -2338,6 +2508,8 @@ static ssize_t sgx_cmd_write(struct file *file, const char __user *ubuf,
 	else
 		ret = -EINVAL;
 	mutex_unlock(&sgx->lock);
+	if (pm > 0)
+		apple_sgx_pm_put(sgx);
 	return ret ? ret : len;
 }
 
@@ -2354,7 +2526,10 @@ static void sgx_power_off(void *data)
 {
 	struct apple_sgx *sgx = data;
 
-	clk_bulk_disable_unprepare(sgx->num_clks, sgx->clks);
+	if (sgx->clks_on) {
+		clk_bulk_disable_unprepare(sgx->num_clks, sgx->clks);
+		sgx->clks_on = false;
+	}
 }
 
 static int apple_sgx_probe(struct platform_device *pdev)
@@ -2403,6 +2578,7 @@ static int apple_sgx_probe(struct platform_device *pdev)
 	ret = clk_bulk_prepare_enable(sgx->num_clks, sgx->clks);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot power the GPU on\n");
+	sgx->clks_on = true;
 	ret = devm_add_action_or_reset(dev, sgx_power_off, sgx);
 	if (ret)
 		return ret;
@@ -2470,6 +2646,11 @@ static void apple_sgx_remove(struct platform_device *pdev)
 	struct apple_sgx *sgx = platform_get_drvdata(pdev);
 
 	cancel_work_sync(&sgx->boot_work);
+	if (READ_ONCE(sgx->pm_ready)) {
+		WRITE_ONCE(sgx->pm_ready, false);
+		pm_runtime_dont_use_autosuspend(sgx->dev);
+		pm_runtime_disable(sgx->dev);
+	}
 	apple_sgx_drm_fini(sgx);
 	debugfs_remove_recursive(sgx->debugfs);
 }
@@ -2486,6 +2667,7 @@ static struct platform_driver apple_sgx_driver = {
 	.driver = {
 		.name = "apple-sgx",
 		.of_match_table = apple_sgx_of_match,
+		.pm = &apple_sgx_pm_ops,
 		/* the render node's buffers outlive an unbind */
 		.suppress_bind_attrs = true,
 	},
