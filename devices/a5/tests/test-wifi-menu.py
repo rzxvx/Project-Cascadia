@@ -12,7 +12,8 @@ NAME = 'Test & * $(false)'
 SECRET = " -demo * $value \\ ' \" %s $(false)  "
 MOCK = r'''#!/bin/sh
 case "${0##*/}" in
-    iw) [ -z "$CURRENT" ] || printf ' SSID: %s\n' "$CURRENT" ;;
+    iw) [ ! -s menus ] || CURRENT=${AFTER_PICK-"$CURRENT"}
+        [ -z "$CURRENT" ] || printf ' SSID: %s\n' "$CURRENT" ;;
     pkill) echo "$1" >>signals; exit 1 ;;
     fuzzel)
         case "$*" in
@@ -39,7 +40,7 @@ case "${0##*/}" in
                 printf '%s %s %s\n' "$1" "$2" "$#" >>calls
                 [ -z "$ERROR" ] || { echo "$ERROR" >&2; exit 1; } ;;
             forget) printf '%s %s\n' "$1" "$2" >>calls; rm -f "$PROFILE" ;;
-            down) echo "$1" >>calls ;;
+            down) echo "$1" >>calls; [ -z "$ERROR" ] ;;
         esac ;;
 esac
 '''
@@ -53,7 +54,7 @@ class Menu(unittest.TestCase):
         self.profile = self.root / (NAME.encode().hex() + ".conf")
         self.profile.write_text("# ssid: " + NAME + "\npsk=private\n")
         (self.root / "scan").touch()
-        for tool in ("sed", "od", "tr", "cut", "wc", "rm", "cat", "python3"):
+        for tool in ("sed", "od", "tr", "cut", "rm", "cat", "python3"):
             (self.root / tool).symlink_to(shutil.which(tool))
         for command in ("iw", "pkill", "wifi", "fuzzel"):
             path = self.root / command
@@ -170,6 +171,28 @@ class Menu(unittest.TestCase):
         self.assertEqual(self.run_menu("1"), [])
         self.assertEqual(len(self.menu.splitlines()), 1)
         self.assertIn(NAME, self.menu)
+
+    def test_disconnect_without_scan_or_saved_profile(self):
+        self.profile.unlink()
+        current = r"Caf\xc3\xa9"
+        self.assertEqual(self.run_menu("0", CURRENT=current), ["down"])
+        self.assertEqual(self.menu, "Disconnect from Café\n")
+        self.assertEqual(self.run_menu("1", CURRENT=current), [])
+        self.assertEqual(self.run_menu("", CURRENT=current), [])
+        self.assertEqual(self.run_menu("0"), [])
+        self.assertIn("No networks in range", self.menu)
+
+    def test_disconnect_rechecks_the_selected_name(self):
+        for taps in ("1", "00"):
+            self.assertEqual(self.run_menu(taps, CURRENT=NAME, AFTER_PICK="Other"), [])
+            self.assertIn("Connection changed", self.menu)
+        self.assertEqual(self.run_menu("021", CURRENT=NAME, AFTER_PICK="Other"),
+                         [f"forget {NAME}"])
+
+    def test_disconnect_error_is_visible(self):
+        self.assertEqual(self.run_menu("1", CURRENT=NAME, ERROR="busy"), ["down"])
+        self.assertIn("· connected", self.menu)
+        self.assertIn("Could not disconnect", self.menu)
 
     def test_timeout_messages(self):
         for error, text in (("joined, but no address from DHCP", "Waiting for an IP"),
