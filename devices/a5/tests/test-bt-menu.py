@@ -18,32 +18,45 @@ case "${0##*/}" in
     fuzzel)
         case "$*" in
             *--prompt-only*) exit 0 ;;
-            *--index*)
+            *--only-match*)
                 printf '%s\n' "$*" >>menus
-                cat >>menus
+                cat >rows
+                if [ -f skip ]; then sed -i "/$A  /d" rows; fi
+                cat rows >>menus
                 tap=$(sed -n 1p taps)
                 sed -i 1d taps
-                [ -n "$tap" ] || exit 1
-                printf '%s\n' "$tap" ;;
+                case "$tap" in
+                    '') exit 1 ;;
+                    *[!0-9]*) printf '%s\n' "$tap" ;;
+                    *) sed -n "$((tap + 1))p" rows ;;
+                esac ;;
             *) printf '%s\n' "$*" >>menus ;;
         esac ;;
     timeout)
+        [ "$1 $2" = "-s KILL" ] || exit 2
+        shift 2
         [ "$1 $2" = "6 bluetoothctl" ] || exit 2
         case "$3" in
             devices)
                 [ "$4" = Paired ] || exit 2
                 [ ! -f lost ] || exit 1
                 cat paired
+                [ "$FAIL" != "partial" ] || exit 1
                 if [ -f changed ]; then mv changed paired; fi
                 exit 0 ;;
             show)
                 [ "$FAIL" != "controller" ] || exit 1
-                echo 'Controller 02:00:00:00:00:FF Test' ;;
+                echo 'Controller 02:00:00:00:00:FF Test'
+                if [ -f unpowered ]; then echo ' Powered: no'; else echo ' Powered: yes'; fi
+                [ "$FAIL" != "interrupted" ] ;;
             info)
                 echo "Device $4"
                 if [ "$4" = "$A" ]; then echo ' Connected: yes'; else echo ' Connected: no'; fi ;;
         esac ;;
-    bt-pair) echo "pair $1" >>calls; exit "$PAIR" ;;
+    bt-pair)
+        echo "pair $*" >>calls
+        if [ "$PAIR" = 0 ]; then printf '%s\n' "$RESULT"; fi
+        exit "$PAIR" ;;
     bluetooth)
         echo "$*" >>calls
         case "$1" in
@@ -57,8 +70,7 @@ case "${0##*/}" in
                     error) exit 1 ;;
                 esac
                 sed -i "/^Device $2 /d" paired ;;
-            scan) echo "$C  New Keyboard" ;;
-            on) rm -f off ;;
+            on) [ -z "$FAIL" ] || exit 1; rm -f off unpowered ;;
             *) [ -z "$FAIL" ] ;;
         esac ;;
 esac
@@ -86,12 +98,12 @@ class Menu(unittest.TestCase):
         self.script.write_text(source.replace("pkill -x", mocks + "kill() { :; }\npkill -x", 1))
         self.script.chmod(0o700)
 
-    def tap(self, *taps, fail="", pair=0):
+    def tap(self, *taps, fail="", pair=0, result=C):
         for name in ("menus", "calls"):
             (self.root / name).write_text("")
         (self.root / "taps").write_text("".join(f"{tap}\n" for tap in taps))
         r = subprocess.run(["./menu"], cwd=self.root, capture_output=True, text=True, timeout=5,
-                           env=dict(PATH=str(self.root), A=A, C=C, FAIL=fail, PAIR=str(pair)))
+                           env=dict(PATH=str(self.root), A=A, RESULT=result, FAIL=fail, PAIR=str(pair)))
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
         self.menu = (self.root / "menus").read_text()
         return (self.root / "calls").read_text().splitlines()
@@ -110,7 +122,6 @@ class Menu(unittest.TestCase):
         for taps in ((), (0,), (1, 1), (0, 1, 0), (0, 1, -1), (1, "x"), (99,)):
             with self.subTest(taps=taps):
                 self.assertEqual(self.tap(*taps), [])
-        self.assertEqual(self.tap(2, -1), ["scan 8"])
 
     def test_forget_uses_address_even_when_list_reorders(self):
         (self.root / "changed").write_text(f"Device {B} Same\nDevice {A} Same\n")
@@ -119,6 +130,19 @@ class Menu(unittest.TestCase):
         self.assertIn("Cancel\nForget Device", self.menu)
         self.assertNotIn("Could not", self.menu)
         self.assertEqual(self.paired.read_text(), f"Device {A} Same\n")
+
+    def test_skipped_row_does_not_change_the_target(self):
+        (self.root / "skip").touch()
+        self.assertEqual(self.tap(0, 1, 1), [f"forget {B}"])
+        self.assertIn(f"Forget {B}?", self.menu)
+        self.assertEqual(self.paired.read_text(), f"Device {A} Test Keyboard\n")
+        self.assertEqual(self.tap(0, pair=2), ["pair --discover"])
+
+    def test_interrupted_replies_are_not_used(self):
+        self.assertEqual(self.tap(0, 1, 1, fail="partial"), [])
+        self.assertIn("Could not read paired devices", self.menu)
+        self.assertEqual(self.tap(2, fail="interrupted"), [])
+        self.assertIn("Could not read Bluetooth status", self.menu)
 
     def test_vanished_device_and_bad_address(self):
         (self.root / "changed").write_text(f"Device {B} Same\n")
@@ -154,15 +178,31 @@ class Menu(unittest.TestCase):
 
     def test_pairing_errors_are_not_silent_cancellations(self):
         for status, message in ((1, "Pairing failed"), (3, "Pairing timed out"),
-                                (4, "Paired, but could not confirm trust")):
+                                (4, "Paired, but could not confirm trust"), (5, "No new devices"),
+                                (6, "Bluetooth search failed"), (7, "Device no longer available")):
             with self.subTest(status=status):
-                self.assertEqual(self.tap(2, 0, pair=status), ["scan 8", f"pair {C}"])
+                self.assertEqual(self.tap(2, pair=status), ["pair --discover"])
                 self.assertIn(message, self.menu)
 
-    def test_scan_still_uses_the_pairing_agent(self):
-        self.assertEqual(self.tap(2, 0, pair=2), ["scan 8", f"pair {C}"])
+    def test_scan_hands_off_to_the_pairing_agent(self):
+        self.assertEqual(self.tap(2, pair=2), ["pair --discover"])
         self.assertNotIn("Pairing failed", self.menu)
-        self.assertEqual(self.tap(2, 0), ["scan 8", f"pair {C}", f"connect {C}"])
+        self.assertEqual(self.tap(2), ["pair --discover", f"connect {C}"])
+        self.assertEqual(self.tap(2, result=A), ["pair --discover"])
+        self.assertEqual(self.tap(2, fail="error"), ["pair --discover", f"connect {C}"])
+        self.assertIn("Tap the device to reconnect", self.menu)
+
+    def test_scan_powers_up_if_needed(self):
+        (self.root / "unpowered").touch()
+        self.assertEqual(self.tap(2, fail="error"), ["on"])
+        self.assertIn("Could not start", self.menu)
+        self.assertEqual(self.tap(2), ["on", "pair --discover", f"connect {C}"])
+
+    def test_never_connect_by_partial_address_or_alias(self):
+        for result in ("", "Keyboard", "02:00:00:00:00:0G", f"{B}\n{C}"):
+            with self.subTest(result=result):
+                self.assertEqual(self.tap(2, result=result), ["pair --discover"])
+                self.assertIn("Invalid Bluetooth address", self.menu)
 
 
 if __name__ == "__main__":
