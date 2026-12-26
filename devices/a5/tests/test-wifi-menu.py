@@ -36,9 +36,9 @@ case "${0##*/}" in
                 if [ "$1" = connect-secure ]; then
                     IFS= read -r line && [ "$line" = "$SECRET" ] || exit 2
                 fi
-                echo "$1 $2 $#" >>calls
+                printf '%s %s %s\n' "$1" "$2" "$#" >>calls
                 [ -z "$ERROR" ] || { echo "$ERROR" >&2; exit 1; } ;;
-            forget) echo "$1 $2" >>calls; rm -f "$PROFILE" ;;
+            forget) printf '%s %s\n' "$1" "$2" >>calls; rm -f "$PROFILE" ;;
             down) echo "$1" >>calls ;;
         esac ;;
 esac
@@ -53,7 +53,7 @@ class Menu(unittest.TestCase):
         self.profile = self.root / (NAME.encode().hex() + ".conf")
         self.profile.write_text("# ssid: " + NAME + "\npsk=private\n")
         (self.root / "scan").touch()
-        for tool in ("awk", "sed", "od", "tr", "cut", "wc", "rm", "cat"):
+        for tool in ("sed", "od", "tr", "cut", "wc", "rm", "cat", "python3"):
             (self.root / tool).symlink_to(shutil.which(tool))
         for command in ("iw", "pkill", "wifi", "fuzzel"):
             path = self.root / command
@@ -124,6 +124,52 @@ class Menu(unittest.TestCase):
         (self.root / "scan").write_text(" -50 dBm  2412 MHz  open  Open\n -55 dBm  2442 MHz  WPA2  New\n")
         self.assertEqual(self.run_menu("0"), ["connect Open 2"])
         self.assertEqual(self.run_menu("1"), ["connect-secure New 2"])
+
+    def test_utf8_scan_and_saved_link_use_the_same_name(self):
+        name = "کافه"
+        escaped = "".join(f"\\x{b:02x}" for b in name.encode())
+        (self.root / "scan").write_text(f" -48 dBm  2412 MHz  WPA2  {escaped}\n" * 2)
+        self.assertEqual(self.run_menu("0"), [f"connect-secure {name} 2"])
+        self.assertNotIn(escaped, self.menu)
+        self.profile.unlink()
+        self.profile = self.root / (name.encode().hex() + ".conf")
+        self.profile.write_text("# ssid: " + name + "\n")
+        self.assertEqual(self.run_menu("00"), [f"connect {name} 2"])
+        self.assertEqual(self.menu.count(name), 1)
+        self.assertEqual(self.run_menu("00", CURRENT=escaped), ["down"])
+        self.assertIn("connected", self.menu)
+        self.assertEqual(self.run_menu("021", CURRENT=escaped), [f"forget {name}", "down"])
+
+    def test_iw_escapes_are_decoded_once(self):
+        name = " Café\\x41 "
+        escaped = r"\x20Caf\xc3\xa9\x5cx41\x20"
+        (self.root / "scan").write_text(f" -48 dBm  2412 MHz  open  {escaped}\n")
+        self.assertEqual(self.run_menu("0"), [f"connect {name} 2"])
+        self.assertIn(name, self.menu)
+        self.profile.unlink()
+        self.profile = self.root / (name.encode().hex() + ".conf")
+        self.profile.write_text("# ssid: " + name + "\n")
+        (self.root / "scan").write_text("")
+        self.assertEqual(self.run_menu("00"), [f"connect {name} 2"])
+
+    def test_unusable_scan_names_do_not_shift_menu_rows(self):
+        bad = [r"one\x0atwo", r"tab\x09", r"nul\x00", r"\xff", r"\xc3", r"\xzz",
+               r"\xc2\x85", "(hidden)", "", "x" * 33]
+        rows = "".join(f" -48 dBm  2412 MHz  open  {name}\n" for name in bad)
+        (self.root / "scan").write_text(rows + " -49 dBm  2412 MHz  open  Good\n")
+        self.assertEqual(self.run_menu("0"), ["connect Good 2"])
+        self.assertEqual(len(self.menu.splitlines()), 2)  # Good and the saved profile
+
+    def test_bad_saved_profiles_do_not_shift_menu_rows(self):
+        bad = ["a\tb", "a\x1bb", "a\x85b", "a\u2028b", "X" * 33]
+        for name in bad:
+            path = self.root / (name.encode().hex() + ".conf")
+            path.write_text("# ssid: " + name + "\npsk=private\n")
+        (self.root / "ff.conf").write_bytes(b"# ssid: \xff\n")
+        (self.root / "ffff.conf").write_text("# ssid: Wrong\npsk=private\n")
+        self.assertEqual(self.run_menu("1"), [])
+        self.assertEqual(len(self.menu.splitlines()), 1)
+        self.assertIn(NAME, self.menu)
 
     def test_timeout_messages(self):
         for error, text in (("joined, but no address from DHCP", "Waiting for an IP"),
