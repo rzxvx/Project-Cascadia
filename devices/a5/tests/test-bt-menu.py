@@ -152,6 +152,13 @@ class Menu(unittest.TestCase):
         self.assertIn("Could not change startup", self.menu)
         self.assertTrue((self.root / "off").exists())
 
+    def test_pairing_errors_are_not_silent_cancellations(self):
+        for status, message in ((1, "Pairing failed"), (3, "Pairing timed out"),
+                                (4, "Paired, but could not confirm trust")):
+            with self.subTest(status=status):
+                self.assertEqual(self.tap(2, 0, pair=status), ["scan 8", f"pair {C}"])
+                self.assertIn(message, self.menu)
+
     def test_scan_still_uses_the_pairing_agent(self):
         self.assertEqual(self.tap(2, 0, pair=2), ["scan 8", f"pair {C}"])
         self.assertNotIn("Pairing failed", self.menu)

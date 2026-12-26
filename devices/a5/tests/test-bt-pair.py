@@ -9,6 +9,7 @@ import runpy
 import subprocess
 import sys
 import unittest
+from unittest.mock import Mock
 
 from gi.repository import Gio, GLib
 
@@ -84,6 +85,29 @@ def service(address, mode):
     print("ready", flush=True)
     loop.run()
     bus.flush_sync(None)
+
+
+class Completion(unittest.TestCase):
+    def setUp(self):
+        self.bus = Mock()
+        self.bus.call_sync.return_value.unpack.return_value = (":1.5",)
+        self.pair = Pairing(self.bus, ADDRESS, Mock(), Mock())
+        self.pair.loop = Mock()
+        self.pair.call = Mock()
+        self.timeout = GLib.Error.new_literal(Gio.io_error_quark(), "timeout", Gio.IOErrorEnum.TIMED_OUT)
+
+    def test_pair_timeout_cancels_pending_pair(self):
+        self.bus.call_finish.side_effect = self.timeout
+        self.pair.paired(self.bus, None)
+        self.assertEqual(self.pair.status, 3)
+        self.pair.call.assert_called_once_with(DEVICE, "org.bluez.Device1", "CancelPairing")
+
+    def test_trust_timeout_does_not_cancel_completed_pair(self):
+        self.pair.call.side_effect = self.timeout
+        self.pair.paired(self.bus, None)
+        self.assertEqual(self.pair.status, 4)
+        self.pair.call.assert_called_once()
+        self.assertEqual(self.pair.call.call_args[0][2], "Set")
 
 
 class Agent(unittest.TestCase):
