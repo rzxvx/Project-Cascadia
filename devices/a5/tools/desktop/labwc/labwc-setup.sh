@@ -387,13 +387,35 @@ cur=$(current)
 pick() { fuzzel --dmenu --index --minimal-lines --lines 10 --width 30 --prompt "$1  "; }
 busy "Looking for networks…"
 # wifi scan: "-48 dBm  2437 MHz  WPA2  name", strongest first
-list=$(wifi scan 2>/dev/null | iw_names scan "$NETS"/*.conf)
+list=$(
+    wifi scan 2>/dev/null | iw_names scan "$NETS"/*.conf
+    # A failed or empty scan can still leave an active connection.
+    [ -z "$cur" ] || printf '%s\tdisconnect\t%s\n' - "$cur"
+)
 unbusy
 [ -n "$list" ] || { say "No networks in range"; exit 0; }
+disconnect() {
+    # The connection can change while the menu is open. Forgetting an
+    # inactive profile or one already disconnected needs no message.
+    if [ "$1" != "$(current)" ]; then
+        [ "${2-}" = forget ] || say "Connection changed. Reopen Wi-Fi."
+        return
+    fi
+    busy "Disconnecting…"
+    wifi down >/dev/null 2>&1
+    rc=$?
+    unbusy
+    [ "$rc" = 0 ] || say "Could not disconnect"
+}
 menu=$(printf '%s\n' "$list" | while IFS="$TAB" read -r sig sec ssid; do
     # the bars all four wide (a low one where the signal is not)
-    if [ "$sec" = saved ]; then
-        printf '       %s  · saved\n' "$ssid"
+    if [ "$sec" = disconnect ]; then
+        printf 'Disconnect from %s\n' "$ssid"
+        continue
+    elif [ "$sec" = saved ]; then
+        state=saved
+        [ "$ssid" = "$cur" ] && state=connected
+        printf '       %s  · %s\n' "$ssid" "$state"
         continue
     elif [ "$sig" -ge -55 ]; then b="▂▄▆█"
     elif [ "$sig" -ge -67 ]; then b="▂▄▆▁"
@@ -403,31 +425,26 @@ menu=$(printf '%s\n' "$list" | while IFS="$TAB" read -r sig sec ssid; do
     [ "$ssid" = "$cur" ] && lock="$lock  · connected"
     printf '%s   %s%s\n' "$b" "$ssid" "$lock"
 done)
-[ -n "$cur" ] && menu=$(printf '%s\nDisconnect from %s' "$menu" "$cur")
 i=$(printf '%s\n' "$menu" | pick "Wi-Fi") || exit 0
 [ "$i" -ge 0 ] 2>/dev/null || exit 0
-n=$(printf '%s\n' "$list" | wc -l)
-if [ "$i" -ge "$n" ]; then
-    [ "$i" = "$n" ] && [ -n "$cur" ] || exit 0
-    busy "Disconnecting…"; wifi down >/dev/null 2>&1; unbusy; exit 0
-fi
 line=$(printf '%s\n' "$list" | sed -n "$((i + 1))p")
+[ -n "$line" ] || exit 0
 sec=$(printf '%s' "$line" | cut -f2)
 ssid=$(printf '%s' "$line" | cut -f3-)
+if [ "$sec" = disconnect ]; then disconnect "$ssid"; exit 0; fi
 ask=0
 if [ -f "$NETS/$(hexof "$ssid").conf" ]; then
     first=Join
     [ "$ssid" = "$cur" ] && first=Disconnect
     action=$(printf '%s\nChange Password\nForget Network\n' "$first" | pick "$ssid") || exit 0
     case "$action" in
-        0) if [ "$ssid" = "$cur" ]; then wifi down >/dev/null 2>&1; exit 0; fi ;;
+        0) if [ "$ssid" = "$cur" ]; then disconnect "$ssid"; exit 0; fi ;;
         1) ask=1 ;;
         2)
             confirm=$(printf 'Cancel\nForget Network\n' | pick "Forget $ssid?") || exit 0
             [ "$confirm" = 1 ] || exit 0
             if wifi forget "$ssid" >/dev/null 2>&1 && [ ! -e "$NETS/$(hexof "$ssid").conf" ]; then
-                now=$(current)
-                [ "$ssid" != "$now" ] || wifi down >/dev/null 2>&1
+                disconnect "$ssid" forget
             else
                 say "Could not forget network"
             fi
