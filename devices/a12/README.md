@@ -1,27 +1,30 @@
-# Cascadia A12 — iPhone XR and iPad 8 Wi-Fi
+# Cascadia A12 — iPhone XR, iPad 8 Wi-Fi, and iPhone XS Max
 
-Experimental, contributed Linux support for two **distinct** T8020 boards:
+Experimental, contributed Linux support for three **distinct** T8020 boards:
 
 | Profile | Device | Board | Boot firmware baseline |
 |---|---|---|---|
 | `xr` | iPhone XR / iPhone11,8 | N841AP, BDID `0x0c` | iOS 18.7.10 / 22H374 |
 | `ipad8` | iPad 8 Wi-Fi / iPad11,6 / A2270 | J171aAP, BDID `0x24` | iPadOS 17.1.1 / 21B91 |
+| `xsmax` | iPhone XS Max / iPhone11,6 | D331pAP | iOS 16.6.1 |
 
 **Start with [QUICKSTART.md](QUICKSTART.md).** It is the single current walkthrough
 for device selection, firmware preparation, Debian/NFS, builds, packaging and boot.
 
 ```sh
-./cascadia a12 --device xr doctor
-./cascadia a12 --device ipad8 doctor
+./cascadia xr doctor
+./cascadia ipad8 doctor
 ```
 
-XR remains the default when no device is selected. Select explicitly when using
-both devices. An environment equivalent is `A12_DEVICE=xr` or `A12_DEVICE=ipad8`.
+The root entry point accepts `xr`, `ipad8` and `xsmax` as device names. The A12
+backend falls back to XR when called without a profile; scripts that call the
+backend directly can use `A12_DEVICE=xr`, `A12_DEVICE=ipad8` or
+`A12_DEVICE=xsmax`.
 
 ## What has actually been tested
 
 Earlier laboratory payloads reached Debian/XFCE over USB NFS with framebuffer,
-touch, Wi-Fi and UART Bluetooth on both boards. J171 also demonstrated the
+touch, Wi-Fi and UART Bluetooth on XR and iPad 8. J171 also demonstrated the
 login-screen keyboard/password flow. These are contributor reports, not a
 promise of support or maintainer hardware testing.
 
@@ -72,7 +75,7 @@ payloads, desktop roots and logs stay local and ignored by Git.
 ## Merged XS Max support
 
 The contributed D331p (`iPhone11,6`) path from kieroid is selected with
-`./cascadia a12 --device xsmax COMMAND` or the compatible `A12_BOARD=d331p`.
+`./cascadia xsmax COMMAND` or the compatible `A12_BOARD=d331p`.
 XR remains the default; conflicting selectors are rejected. Inputs, SysCfg,
 DTB, m1n1, initramfs, NFS settings and bootsets remain per device.
 

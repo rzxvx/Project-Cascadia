@@ -666,7 +666,7 @@ static int check_params(struct apple_ppn *p, const u8 *buf)
 	/*
 	 * Raw page: 16448 bytes (16 KiB of data) on the iPad mini's packages,
 	 * 8224 (8 KiB) on the iPad 2's 010900P and 020076P.  CAUs per package:
-	 * 2, or 4 on 020076P.
+	 * 2, or 4 on some 020076P (a 16 GB iPad2,1's 020076P has 2).
 	 */
 	if (memcmp(buf, "PPN Device Info", 15) || (caus != 2 && caus != 4) ||
 	    (raw_page != 4 * RAW_UNIT_BYTES && raw_page != 2 * RAW_UNIT_BYTES)) {
@@ -719,6 +719,7 @@ static int ppn_bringup(struct apple_ppn *p)
 {
 	u8 *buf;
 	u8 fw[16], id[8];
+	int fw_len;
 	unsigned int bbt_bytes;
 	unsigned int n, c;
 	int ret;
@@ -785,6 +786,8 @@ static int ppn_bringup(struct apple_ppn *p)
 		goto out;
 	memcpy(p->geo.firmware, fw, 16);
 	p->geo.firmware[16] = 0;
+	/* the name is NUL-padded to 16 bytes, or fills them */
+	fw_len = strnlen(p->geo.firmware, 16);
 	if (memcmp(fw, "040472P_HYNIX_B_", 16))
 		p->geo.reference = false;
 	/*
@@ -797,14 +800,17 @@ static int ppn_bringup(struct apple_ppn *p)
 		 p->geo.mlc_pages == 128 && p->geo.slc_pages == 64 && p->geo.page_bits == 7 &&
 		 p->geo.block_bits == 12 && p->geo.cau_bits == 1);
 	if (!p->geo.supported && allow_write) {
-		dev_err(p->dev, "package %16pE is not a supported one: refusing allow_write\n", fw);
+		dev_err(p->dev, "package %*pE is not a supported one: refusing allow_write\n",
+			fw_len, fw);
 		ret = -ENODEV;
 		goto out;
 	}
 	if (!p->geo.supported)
-		dev_warn(p->dev, "package firmware %16pE: unsupported, read-only\n", fw);
+		dev_warn(p->dev, "package firmware %*pE: unsupported, read-only\n",
+			 fw_len, fw);
 	else if (!p->geo.reference)
-		dev_info(p->dev, "package firmware %16pE: supported (not the reference package)\n", fw);
+		dev_info(p->dev, "package firmware %*pE: supported (not the reference package)\n",
+			 fw_len, fw);
 
 	/* The bad-block tables are not used, but are always read here. */
 	bbt_bytes = DIV_ROUND_UP(p->geo.blocks, 8);

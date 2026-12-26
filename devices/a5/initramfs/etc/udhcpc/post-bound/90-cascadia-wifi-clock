@@ -1,0 +1,4 @@
+#!/bin/sh
+# Leave udhcpc free to handle the next lease while DNS or NTP is slow.
+[ "${interface:-}" = wlan0 ] && [ -x /sbin/p105-clock ] || exit 0
+setsid /sbin/p105-clock lease </dev/null >/dev/null 2>&1 &

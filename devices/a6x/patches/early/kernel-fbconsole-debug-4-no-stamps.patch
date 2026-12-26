@@ -1,0 +1,50 @@
+--- a/arch/arm/boot/compressed/head.S
++++ b/arch/arm/boot/compressed/head.S
+@@ -175,16 +175,7 @@
+ 		.endm
+ 
+ 	.macro	DBGSTAMP row, color, ra, rc, rn
+-	movw	\ra, #:lower16:(0xBDB00000 + \row * 8192)
+-	movt	\ra, #:upper16:(0xBDB00000 + \row * 8192)
+-	movw	\rc, #:lower16:\color
+-	movt	\rc, #:upper16:\color
+-	movw	\rn, #8192
+-9998:	str	\rc, [\ra], #4
+-	mcr	p15, 0, \ra, c7, c10, 1
+-	subs	\rn, \rn, #1
+-	bne	9998b
+-	mcr	p15, 0, \rn, c7, c10, 4
++	@ V1: stamps disabled
+ 	.endm
+ 
+ 		.section ".start", "ax"
+--- a/arch/arm/kernel/head.S
++++ b/arch/arm/kernel/head.S
+@@ -88,16 +88,7 @@
+  * circumstances, zImage) is for.
+  */
+ 	.macro	DBGSTAMP row, color, ra, rc, rn
+-	movw	\ra, #:lower16:(0xBDB00000 + \row * 8192)
+-	movt	\ra, #:upper16:(0xBDB00000 + \row * 8192)
+-	movw	\rc, #:lower16:\color
+-	movt	\rc, #:upper16:\color
+-	movw	\rn, #8192
+-9998:	str	\rc, [\ra], #4
+-	mcr	p15, 0, \ra, c7, c10, 1
+-	subs	\rn, \rn, #1
+-	bne	9998b
+-	mcr	p15, 0, \rn, c7, c10, 4
++	@ V1: stamps disabled
+ 	.endm
+ 
+ 	.macro	DBGBITS row, rv, ra, rn, rb, rc, rm, rt
+--- a/arch/arm/kernel/setup.c
++++ b/arch/arm/kernel/setup.c
+@@ -1232,6 +1232,7 @@
+ 
+ void notrace dbg_stamp(unsigned int row, unsigned int color)
+ {
++	return;	/* V1: stamps disabled */
+ 	if (dbg_quiet)
+ 		return;
+ 	volatile unsigned int *fb = (volatile unsigned int *)(dbg_fb + row * 8192UL);

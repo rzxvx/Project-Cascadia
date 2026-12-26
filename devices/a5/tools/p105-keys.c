@@ -31,9 +31,12 @@
  * Built static by ./cascadia a5 build (like z2-boot): one C file, no libraries.
  */
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <linux/uinput.h>
 #include <poll.h>
+#include <stdint.h>
 #include <sound/asound.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,9 +127,8 @@ static int is_touch(int fd)
 #define HOME_TAP_GAP_MS 800	/* each within this of the one before */
 #define TASK_KILLER "/usr/local/bin/task-killer"
 
-/* task-killer's window: SIGUSR1 to the running one, or one started with it
- * open */
-static void task_killer(void)
+/* Send sig to every process whose /proc/<pid>/comm matches target; returns count. */
+static int signal_comm(const char *target, int sig)
 {
 	DIR *d = opendir("/proc");
 	struct dirent *e;
@@ -146,11 +148,275 @@ static void task_killer(void)
 		close(fd);
 		if (n > 0 && comm[n - 1] == '\n')
 			comm[n - 1] = 0;
-		if (!strcmp(comm, "task-killer") && !kill(atoi(e->d_name), SIGUSR1))
-			sent = 1;
+		if (!strcmp(comm, target) && !kill(atoi(e->d_name), sig))
+			sent++;
 	}
 	if (d)
 		closedir(d);
+	return sent;
+}
+
+static int open_uinput_home(void)
+{
+	struct uinput_setup usetup;
+	int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+
+	if (fd < 0)
+		return -1;
+	if (ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0 ||
+	    ioctl(fd, UI_SET_KEYBIT, KEY_HOMEPAGE) < 0) {
+		close(fd);
+		return -1;
+	}
+	/* Advertise basic keyboard keys so udev/libinput sets ID_INPUT_KEYBOARD=1 */
+	for (int k = KEY_ESC; k <= KEY_Z; k++)
+		ioctl(fd, UI_SET_KEYBIT, k);
+	memset(&usetup, 0, sizeof(usetup));
+	usetup.id.bustype = BUS_VIRTUAL;
+	snprintf(usetup.name, sizeof(usetup.name), "p105-home-key");
+	if (ioctl(fd, UI_DEV_SETUP, &usetup) < 0 ||
+	    ioctl(fd, UI_DEV_CREATE) < 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static void emit_home_key(int ufd)
+{
+	struct input_event ev[2];
+
+	/* Dismiss launcher menu & hide on-screen keyboard if open */
+	signal_comm("fuzzel", SIGTERM);
+	signal_comm("wvkbd-mobintl", SIGUSR1);
+	if (ufd < 0)
+		return;
+	memset(ev, 0, sizeof(ev));
+	ev[0].type = EV_KEY;
+	ev[0].code = KEY_HOMEPAGE;
+	ev[0].value = 1;
+	ev[1].type = EV_SYN;
+	ev[1].code = SYN_REPORT;
+	ev[1].value = 0;
+	if (write(ufd, ev, sizeof(ev)) < 0)
+		return;
+	ev[0].value = 0;
+	if (write(ufd, ev, sizeof(ev)) < 0)
+		return;
+}
+
+static int open_touch_nonblock(struct input_absinfo *ax, struct input_absinfo *ay)
+{
+	char tpath[300];
+	int fd = find(is_touch, tpath, sizeof(tpath));
+
+	if (fd >= 0) {
+		int fl = fcntl(fd, F_GETFL, 0);
+		if (fl >= 0)
+			fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+		memset(ax, 0, sizeof(*ax));
+		memset(ay, 0, sizeof(*ay));
+		if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), ax) < 0 || ax->maximum <= ax->minimum) {
+			ax->minimum = 0;
+			ax->maximum = 4096;
+		}
+		if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), ay) < 0 || ay->maximum <= ay->minimum) {
+			ay->minimum = 0;
+			ay->maximum = 4096;
+		}
+	}
+	return fd;
+}
+
+#define ROT_FILE "/run/cascadia-rotation"
+#define TS_NSLOTS 10
+#define SWIPE_EDGE_Y 900	/* bottom 10% of screen (0..1000) */
+#define SWIPE_DIST_Y 65		/* >= 6.5% upward travel triggers OSK */
+#define SWIPE_MAX_MS 600
+
+struct ts_slot {
+	int id;
+	int x, y;
+	int down;
+};
+
+struct ts_swipe {
+	struct ts_slot slots[TS_NSLOTS];
+	int cur_slot;
+	int track_slot;
+	int rot;
+	int start_x, start_y;
+	int64_t start_ms;
+	int fired;
+};
+
+static int read_rotation(void)
+{
+	char buf[32] = "";
+	int fd = open(ROT_FILE, O_RDONLY | O_CLOEXEC), n;
+
+	if (fd < 0)
+		return 0;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return 0;
+	if (!strncmp(buf, "left", 4))
+		return 90;
+	if (!strncmp(buf, "inverted", 8))
+		return 180;
+	if (!strncmp(buf, "right", 5))
+		return 270;
+	return 0;
+}
+
+static void ts_reset(struct ts_swipe *sw)
+{
+	for (int i = 0; i < TS_NSLOTS; i++) {
+		sw->slots[i].id = -1;
+		sw->slots[i].down = 0;
+	}
+	sw->cur_slot = 0;
+	sw->track_slot = -1;
+	sw->fired = 0;
+}
+
+static void ts_to_screen(const struct ts_slot *s, const struct input_absinfo *ax,
+			 const struct input_absinfo *ay, int rot, int *ox, int *oy)
+{
+	int u = (int)(((int64_t)(s->x - ax->minimum) * 1000LL) / (ax->maximum - ax->minimum));
+	int v = (int)(((int64_t)(s->y - ay->minimum) * 1000LL) / (ay->maximum - ay->minimum));
+
+	if (u < 0) u = 0;
+	if (u > 1000) u = 1000;
+	if (v < 0) v = 0;
+	if (v > 1000) v = 1000;
+	switch (rot) {
+	case 90:  *ox = 1000 - v; *oy = u;        break;
+	case 180: *ox = 1000 - u; *oy = 1000 - v; break;
+	case 270: *ox = v;        *oy = 1000 - u; break;
+	default:  *ox = u;        *oy = v;        break;
+	}
+}
+
+static void show_osk(void)
+{
+	if (signal_comm("wvkbd-mobintl", SIGUSR2) > 0)
+		return;
+	if (access("/usr/local/bin/kbd-toggle", X_OK) == 0) {
+		pid_t c = fork();
+
+		if (c == 0) {
+			if (fork() == 0) {
+				setsid();
+				setenv("XDG_RUNTIME_DIR", "/tmp/xdg-0", 0);
+				setenv("WAYLAND_DISPLAY", "wayland-0", 0);
+				execl("/usr/local/bin/kbd-toggle", "kbd-toggle", (char *)NULL);
+			}
+			_exit(0);
+		}
+		if (c > 0)
+			waitpid(c, NULL, 0);
+	}
+}
+
+static void ts_frame(struct ts_swipe *sw, const struct input_absinfo *ax,
+		     const struct input_absinfo *ay, int64_t now)
+{
+	int active_cnt = 0;
+
+	for (int i = 0; i < TS_NSLOTS; i++) {
+		if (sw->slots[i].id >= 0)
+			active_cnt++;
+	}
+
+	if (active_cnt > 1) {
+		sw->track_slot = -1;
+	} else if (active_cnt == 1) {
+		for (int i = 0; i < TS_NSLOTS; i++) {
+			struct ts_slot *s = &sw->slots[i];
+
+			if (s->id < 0)
+				continue;
+			if (!s->down) {
+				int sx, sy;
+
+				sw->rot = read_rotation();
+				ts_to_screen(s, ax, ay, sw->rot, &sx, &sy);
+				if (sy >= SWIPE_EDGE_Y) {
+					sw->track_slot = i;
+					sw->start_x = sx;
+					sw->start_y = sy;
+					sw->start_ms = now;
+					sw->fired = 0;
+				} else {
+					sw->track_slot = -1;
+				}
+			} else if (sw->track_slot == i && !sw->fired) {
+				int sx, sy, dy, dx;
+
+				if (now - sw->start_ms > SWIPE_MAX_MS) {
+					sw->track_slot = -1;
+				} else {
+					ts_to_screen(s, ax, ay, sw->rot, &sx, &sy);
+					dy = sw->start_y - sy;
+					dx = sx > sw->start_x ? sx - sw->start_x : sw->start_x - sx;
+					if (dy >= SWIPE_DIST_Y && dy * 2 > dx * 3) {
+						sw->fired = 1;
+						show_osk();
+						fprintf(stderr, "touch: bottom swipe up -> show keyboard\n");
+					}
+				}
+			}
+		}
+	} else {
+		sw->track_slot = -1;
+		sw->fired = 0;
+	}
+
+	for (int i = 0; i < TS_NSLOTS; i++)
+		sw->slots[i].down = (sw->slots[i].id >= 0);
+}
+
+static void ts_feed(struct ts_swipe *sw, const struct input_event *e,
+		    const struct input_absinfo *ax, const struct input_absinfo *ay,
+		    int64_t now, int off)
+{
+	if (off) {
+		if (sw->track_slot >= 0)
+			ts_reset(sw);
+		return;
+	}
+	if (e->type == EV_SYN) {
+		if (e->code == SYN_REPORT)
+			ts_frame(sw, ax, ay, now);
+		else if (e->code == SYN_DROPPED)
+			ts_reset(sw);
+	} else if (e->type == EV_ABS) {
+		struct ts_slot *s = &sw->slots[sw->cur_slot];
+
+		switch (e->code) {
+		case ABS_MT_SLOT:
+			sw->cur_slot = (e->value >= 0 && e->value < TS_NSLOTS) ? e->value : 0;
+			break;
+		case ABS_MT_TRACKING_ID:
+			s->id = e->value;
+			break;
+		case ABS_MT_POSITION_X:
+			s->x = e->value;
+			break;
+		case ABS_MT_POSITION_Y:
+			s->y = e->value;
+			break;
+		}
+	}
+}
+
+/* task-killer's window: SIGUSR1 to the running one, or one started with it
+ * open */
+static void task_killer(void)
+{
+	int sent = signal_comm("task-killer", SIGUSR1);
 	if (!sent && !access(TASK_KILLER, X_OK)) {
 		pid_t c = fork();
 
@@ -167,12 +433,12 @@ static void task_killer(void)
 	fprintf(stderr, "home x%d: task-killer %s\n", HOME_TAPS, sent ? "signalled" : "started");
 }
 
-static long now_ms(void)
+static int64_t now_ms(void)
 {
 	struct timespec t;
 
 	clock_gettime(CLOCK_MONOTONIC, &t);
-	return t.tv_sec * 1000L + t.tv_nsec / 1000000;
+	return (int64_t)t.tv_sec * 1000LL + t.tv_nsec / 1000000;
 }
 
 /*
@@ -192,6 +458,8 @@ static void rotation_lock(int off, int max)
 		unlink(LOCK);
 	}
 	fprintf(stderr, "rotation lock %s\n", on ? "on" : "off");
+	signal_comm("waybar", SIGRTMIN + 8);
+	signal_comm("autorotate", SIGUSR1);
 	if (off || max <= 0 || level <= 0)
 		return;
 	for (int i = 0; i < (on ? 1 : 2); i++) {
@@ -320,11 +588,18 @@ int main(void)
 {
 	char path[300];
 	struct input_event ev;
+	struct input_absinfo tsx = { 0 }, tsy = { 0 };
+	struct ts_swipe tswipe;
 	unsigned long sw[BITS(SW_CNT)] = { 0 };
-	int keys, touch = -1, max, level, off = 0, backlight_mode;
-	long home = 0;		/* when Home went down, while it is held and has not acted */
-	long last_tap = 0;	/* when Home last went down */
+	int keys, touch = -1, uhome = -1, max, level, off = 0, backlight_mode;
+	int64_t home = 0;	/* when Home went down, while it is held and has not acted */
+	int64_t last_tap = 0;	/* when Home last went down */
 	int taps = 0;		/* presses of it in a row, each within HOME_TAP_GAP_MS */
+
+	ts_reset(&tswipe);
+	uhome = open_uinput_home();
+	if (uhome < 0)
+		fprintf(stderr, "p105-keys: uinput unavailable (short Home tap will not notify compositor): %m\n");
 
 	for (int tries = 0; (keys = find(is_buttons, path, sizeof(path))) < 0; tries++) {
 		if (tries == 30) {
@@ -345,20 +620,59 @@ int main(void)
 	if (max <= 0 || level < 0)
 		fprintf(stderr, "p105-keys: no backlight at " BL "\n");
 
+	touch = open_touch_nonblock(&tsx, &tsy);
 	for (;;) {
-		if (home) {
-			struct pollfd p = { .fd = keys, .events = POLLIN };
-			long left = home + HOME_HOLD_MS - now_ms();
-			int r = left > 0 ? poll(&p, 1, left) : 0;
+		struct pollfd pfds[2];
+		int nfds = 1, timeout = -1, r;
+		int64_t now = now_ms();
 
-			if (r < 0)
-				continue;
-			if (r == 0) {
-				rotation_lock(off, max);
-				home = 0;
-				continue;
+		pfds[0].fd = keys;
+		pfds[0].events = POLLIN;
+		if (touch >= 0) {
+			pfds[1].fd = touch;
+			pfds[1].events = POLLIN;
+			nfds = 2;
+		} else {
+			timeout = 5000;
+		}
+		if (home) {
+			int64_t left = home + HOME_HOLD_MS - now;
+			if (left < 0) left = 0;
+			if (timeout < 0 || left < timeout) timeout = (int)left;
+		}
+		r = poll(pfds, nfds, timeout);
+		if (r < 0)
+			continue;
+		now = now_ms();
+		if (touch < 0) {
+			touch = open_touch_nonblock(&tsx, &tsy);
+			if (touch >= 0) {
+				ts_reset(&tswipe);
+				if (off)
+					ioctl(touch, EVIOCGRAB, 1);
 			}
 		}
+		if (home && now >= home + HOME_HOLD_MS) {
+			rotation_lock(off, max);
+			home = 0;
+		}
+		if (nfds == 2 && (pfds[1].revents & (POLLIN | POLLERR | POLLHUP))) {
+			struct input_event tev[32];
+			ssize_t n;
+
+			while ((n = read(touch, tev, sizeof(tev))) > 0) {
+				int cnt = (int)(n / (ssize_t)sizeof(tev[0]));
+				for (int i = 0; i < cnt; i++)
+					ts_feed(&tswipe, &tev[i], &tsx, &tsy, now, off);
+			}
+			if (n < 0 && errno != EAGAIN && errno != EINTR) {
+				close(touch);
+				touch = -1;
+				ts_reset(&tswipe);
+			}
+		}
+		if (!(pfds[0].revents & POLLIN))
+			continue;
 		if (read(keys, &ev, sizeof(ev)) != sizeof(ev))
 			break;
 		if (ev.type == EV_KEY && ev.value && (ev.code == KEY_VOLUMEUP || ev.code == KEY_VOLUMEDOWN) &&
@@ -377,26 +691,34 @@ int main(void)
 			off = !off;
 			wr_int(BL "bl_power", off ? 4 : 0);	/* FB_BLANK_POWERDOWN / UNBLANK */
 			if (off) {
-				char tpath[300];
-
-				touch = find(is_touch, tpath, sizeof(tpath));
-				if (touch >= 0)
+				if (touch < 0)
+					touch = open_touch_nonblock(&tsx, &tsy);
+				if (touch >= 0) {
+					ts_reset(&tswipe);
 					ioctl(touch, EVIOCGRAB, 1);
-			} else if (touch >= 0) {
-				ioctl(touch, EVIOCGRAB, 0);
-				close(touch);
-				touch = -1;
+				}
+			} else {
+				if (touch >= 0)
+					ioctl(touch, EVIOCGRAB, 0);
+				signal_comm("autorotate", SIGUSR1);
 			}
 		} else if (ev.type == EV_SW && ev.code == SW_MUTE_DEVICE) {
 			backlight_mode = ev.value == SWITCH_BACKLIGHT;
 			fprintf(stderr, "side switch %d: the buttons set the %s\n", ev.value,
 				backlight_mode ? "backlight" : "volume");
 		} else if (ev.type == EV_KEY && ev.code == KEY_HOMEPAGE && ev.value != 2) {
-			long t = now_ms();
+			int64_t t = now_ms();
 
-			home = 0;
-			if (!ev.value)
+			if (!ev.value) {
+				if (home && !off) {
+					home = 0;
+					emit_home_key(uhome);
+					fprintf(stderr, "home: tap -> main screen\n");
+				}
+				home = 0;
 				continue;
+			}
+			home = 0;
 			taps = taps && t - last_tap < HOME_TAP_GAP_MS ? taps + 1 : 1;
 			last_tap = t;
 			if (taps == HOME_TAPS) {

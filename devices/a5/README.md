@@ -5,7 +5,7 @@ interactive shell — on the glass and over USB — and on to a Wayland desktop
 (labwc, on the GPU) you drive with your fingers. It lives on the iPad's own flash, next to iOS, and
 starts with one tap in the Cascadia app: no computer, no cable. This is the A5 tree of
 [Project Cascadia](../../README.md); every command here runs from the
-repository's top as `./cascadia a5 …`.
+repository's top as `./cascadia mini1 …`.
 
 **Start here: [docs/QUICKSTART.md](docs/QUICKSTART.md).**
 
@@ -28,7 +28,7 @@ postmarketOS covers A8+, Project Sandcastle targeted A10; the A5 has been a
 blind spot. Cascadia aims to change that.
 
 The goal is not just to boot Linux — it's to build a foundation for future
-ports to A6, A10 and eventually A12/A13, documenting everything along the way,
+ports to A6X, A10, A12 and A13, documenting everything along the way,
 including the parts that didn't work.
 
 ## Why A5?
@@ -45,7 +45,6 @@ including the parts that didn't work.
 |--------|-------|------|----------|--------|-------|
 | iPad mini 1 (Wi-Fi) | iPad2,5 / A1432 | Apple A5 (S5L8942X) | p105ap | desktop, touch, Wi-Fi, GPU, both cameras | this README, repository root |
 | iPad 2 (Wi-Fi) *(experimental)* | iPad2,1 / A1395 | Apple A5 (S5L8940X) | k93ap | desktop (NFS), touch, Wi-Fi, Bluetooth, speaker, headphones, built-in and headset microphones, both cameras, volume buttons, GPU, sensors; boots from iOS without a computer | [docs/k93-bringup.md](docs/k93-bringup.md) |
-| iPhone 11 | iPhone12,1 | Apple A13 (T8030) | n104ap | shell, network over USB, touch, XFCE, Wi-Fi, Bluetooth, internal storage | [`a13/`](../a13/README.md) |
 
 The iPad 2 is the tree's second board, tested on one device (iOS 6.1.3,
 jailbroken): it starts from that iOS, which stays installed and working --
@@ -75,14 +74,14 @@ see [K93 bring-up and limitations](docs/k93-bringup.md).
 - [x] **NFS root** — the root filesystem lives on the host's disk, so installed
       packages survive a reboot and the disk is no longer 512 MB of RAM
 - [x] `/bin/peek` — MMIO poke tool in the initramfs for live hardware probing
-- [x] **The boot chain regenerates from a stock IPSW** — `./cascadia a5 firmware`
+- [x] **The boot chain regenerates from a stock IPSW** — `./cascadia mini1 firmware`
       decrypts and patches iBSS/iBEC from the user's own firmware, verified
       byte-for-byte and booted on hardware. No Apple binaries in this repository
 - [x] **Touch** — multi-touch on `/dev/input/event0`, 60 Hz, up from boot. The
       digitizer is brought up the way iOS does it, recorded from iOS's own
       driver trace. The digitizer's firmware comes out of the user's IPSW with
       the boot chain; the panel's calibration is a default one, or the iPad's
-      own from its jailbroken iOS (`./cascadia a5 mtcal`, optional). See
+      own from its jailbroken iOS (`./cascadia mini1 mtcal`, optional). See
       `docs/research/p105-z2-boot.md`
 - [x] **On-screen keyboard** — `fbkeyboard` under the console on the glass,
       in the image and up from boot, NFS root or not (navigation gestures:
@@ -93,7 +92,7 @@ see [K93 bring-up and limitations](docs/k93-bringup.md).
       with Wi-Fi and Bluetooth menus, wvkbd as the keyboard, fuzzel as the
       apps' list, task-killer as the way out of a program that holds the
       screen (`tools/desktop/labwc/`, `desktop`); see QUICKSTART
-- [x] **Linux hosts** — build, flash, `./cascadia a5 net` and `./cascadia a5 nfs` on
+- [x] **Linux hosts** — build, flash, `./cascadia mini1 net` and `./cascadia mini1 nfs` on
       Linux as well as macOS (walked on Arch; Ubuntu used by a second tester)
 - [x] **Both cores** — CPU1 comes up at boot, idles the way XNU does, and
       hotplugs off and on; see *The idle problem* below
@@ -190,12 +189,12 @@ see [K93 bring-up and limitations](docs/k93-bringup.md).
       iOS's own firmware behind its IOMMU, as on the iPad 2, with the mini's
       sensors, their set-files and MIPI settings, and every size scaled by
       the firmware from the sensor's whole picture. The firmware and the
-      set-files come out of the IPSW with `./cascadia a5 firmware`. See
+      set-files come out of the IPSW with `./cascadia mini1 firmware`. See
       `docs/research/p105-camera.md`
 - [x] Graphical Acceleration (SGX543MP2) — **the GPU draws** (2026-10-02).
       A kernel driver (`drivers/gpu/drm/apple-sgx`)
       powers the GPU with iOS's own sequence and boots **iOS's own GPU
-      microkernel** (taken from your IPSW by `./cascadia a5 firmware`); the
+      microkernel** (taken from your IPSW by `./cascadia mini1 firmware`); the
       shaders and the frame's state are this repository's own (a USSE
       assembler and PDS builder, checked word by word against iOS's GL
       driver), with the kernel's share computed by running the kext's own
@@ -208,7 +207,7 @@ see [K93 bring-up and limitations](docs/k93-bringup.md).
       2.1 through GLX and EGL** (2026-10-15). A Gallium driver in
       [mesa/](mesa/) with its own shader compiler (NIR to the GPU's USSE code:
       branches, loops, texture lookups, derivatives) on the kernel's DRM
-      render node; `./cascadia a5 dev mesa` builds it and makes it the system's.
+      render node; `./cascadia mini1 dev mesa` builds it and makes it the system's.
       **The desktop (labwc) composes on the GPU**, its Wayland programs
       beside it; SuperTux through SDL's GL renderer.
       **`tux-gpudemo`**, the GPU demo: Tux going round, his light baked, at
@@ -223,13 +222,13 @@ see [K93 bring-up and limitations](docs/k93-bringup.md).
 
 ## Where Linux keeps its files
 
-Two places, and `./cascadia a5 install` asks which (NAND is the one it
+Two places, and `./cascadia mini1 install` asks which (NAND is the one it
 recommends):
 
 | | **NAND** (the iPad itself) | **NFS** (your computer) |
 |---|---|---|
 | Linux's root | an ext4 volume "Linux" on the iPad's flash, beside iOS's | the host's disk over the cable |
-| Started by | the Cascadia app on iOS: one tap, no computer | `./cascadia a5 flash --kdfu` (or a Pi Pico) |
+| Started by | the Cascadia app on iOS: one tap, no computer | `./cascadia mini1 flash --kdfu` (or a Pi Pico) |
 | Speed | ~8 MB/s read, 8–10 write (no DMA yet) | 8.9 MB/s read, 7.0 write |
 | iOS | stays, with its data; Data is smaller by the volume | untouched |
 | The kernel's updates | the app, from the newest release (and back) | the computer |
@@ -723,12 +722,12 @@ Two more gotchas worth recording:
 
 ## Building
 
-**`./cascadia a5 install` does all of this in order** (it asks what it
+**`./cascadia mini1 install` does all of this in order** (it asks what it
 needs and carries on after a stop); **[docs/QUICKSTART.md](docs/QUICKSTART.md)
 is the walkthrough** — hardware,
 host setup, the IPSW, pwned DFU, the first shell, and what the failures
 look like. `install` takes the kernel, the desktop root and the iOS app from
-the prebuilt release (`prebuilt/stable/`, `./cascadia a5 get`); what follows is
+the prebuilt release (`prebuilt/stable/`, `./cascadia mini1 get`); what follows is
 building them from source.
 
 Needs git, docker (with a running daemon), python3 and rsync.  Everything else
@@ -737,19 +736,19 @@ happens inside the build image.  Verified on macOS/arm64 and Arch Linux/x86_64.
 ```bash
 git clone https://github.com/rzxvx/Project-Cascadia.git
 cd Project-Cascadia
-./cascadia a5 doctor     # says what this machine is missing
-./cascadia a5 kernel     # clone Linux, pinned to v6.12
-./cascadia a5 rootfs     # build the Alpine armhf rootfs for the initramfs
-./cascadia a5 build      # dtb + kernel + output/staging-bundle.bin
+./cascadia mini1 doctor     # says what this machine is missing
+./cascadia mini1 kernel     # clone Linux, pinned to v6.12
+./cascadia mini1 rootfs     # build the Alpine armhf rootfs for the initramfs
+./cascadia mini1 build      # dtb + kernel + output/staging-bundle.bin
 ```
 
 The iOS side (the Cascadia app, `app/build.sh`, and the volume helper
 `cascadia-hfs`) builds on a Mac with Xcode, `ldid` and `dpkg`; BearSSL, the
 app's TLS, is fetched on the first build. Elsewhere `install` takes both from
-the release. A release itself is `./cascadia a5 dev release` (then
+the release. A release itself is `./cascadia mini1 dev release` (then
 `dev promote` to make it the stable one).
 
-`./cascadia a5 rootfs` also bakes in the two things that cannot be installed
+`./cascadia mini1 rootfs` also bakes in the two things that cannot be installed
 afterwards: dropbear, authorised with this machine's own SSH public key, and
 `mount.nfs`. Both need docker, and both are skipped with a warning rather than
 a failure if it is not running -- the tree still boots and still gives a
@@ -758,8 +757,8 @@ console on the glass and over the cable.
 Touch needs one file that cannot come from the IPSW: the iPad's own
 multitouch calibration (syscfg `MtCl`). `tools/mtdump` saves it from the
 device's jailbroken iOS; put it at `build/keep/lib/firmware/mtcal.bin` before
-`./cascadia a5 build` (details in `docs/CASCADIA-CHEATSHEET.md`). Without it the
-system boots as before, just without touch. `./cascadia a5 build` then refuses to
+`./cascadia mini1 build` (details in `docs/CASCADIA-CHEATSHEET.md`). Without it the
+system boots as before, just without touch. `./cascadia mini1 build` then refuses to
 ship an archive that is missing stage 1, stage 2, the ACM console or the pinned
 address, which is the check that was missing when a clean clone quietly built a
 kernel around a pre-USB `/init`.
@@ -769,26 +768,26 @@ The kernel pin matters. Every edit to an existing kernel file is one patch
 applies or says why. Whole new files are copied separately. This replaced
 anchor-matched insertion, which skipped a stale anchor silently — and the first
 thing it skipped was the `apple_aic1_rearm()` call, so a clean tree built green
-and took no interrupts at all. `./cascadia a5 build` re-checks both the config
+and took no interrupts at all. `./cascadia mini1 build` re-checks both the config
 symbols and the boot stamps in `vmlinux` for that reason.
 
 Flashing needs the device, a Lightning cable, a way into pwned DFU, and pyusb
 (the USB side is `lib/appleusb.py` at the repository's top: no irecovery):
 
 ```bash
-./cascadia a5 firmware   # patch iBSS/iBEC out of your own IPSW
-./cascadia a5 flash      # iBSS -> iBEC -> bundle -> loader
+./cascadia mini1 firmware   # patch iBSS/iBEC out of your own IPSW
+./cascadia mini1 flash      # iBSS -> iBEC -> bundle -> loader
 ssh root@10.55.0.2
 ```
 
 `flash` ends by giving this machine `10.55.0.1` on the gadget's network
-interface and waiting for the device to answer; `./cascadia a5 link` does only
+interface and waiting for the device to answer; `./cascadia mini1 link` does only
 that step. It has to happen on every boot, because the interface is recreated
 each time the device enumerates, and without it `ssh` does not fail, it hangs.
 
 Reaching pwned DFU has two routes. checkm8 on A5 needs hardware that drives USB
 with tighter timing than a general-purpose host manages — a Raspberry Pi Pico,
-or an Arduino with a USB host shield. If you have neither, `./cascadia a5 flash
+or an Arduino with a USB host shield. If you have neither, `./cascadia mini1 flash
 --kdfu` goes the other way: from a jailbroken iOS, `kloader` boots a patched
 iBSS directly, with no extra hardware.
 [EverPwnage](https://github.com/LukeZGD/EverPwnage) jailbreaks A5 on iOS
@@ -801,17 +800,17 @@ The two routes do not take the same image. Anything sent after kDFU has to be
 unencrypted: once iOS has booted, the AES GID key is gone, so a stock-layout
 KBAG decrypts to nothing and the iBSS jumps into garbage — while the upload
 reports a clean 100% upload and the device simply looks switched off. So
-`./cascadia a5 firmware` packs the patched iBEC twice, once like the stock image
+`./cascadia mini1 firmware` packs the patched iBEC twice, once like the stock image
 and once as a plain img3 with no KBAG, and `--kdfu` picks the second. Legacy
 iOS Kit's own pwned iBSS is built the same way, which is the reason kDFU works
 there at all.
 
-No Apple firmware ships with this repository. `./cascadia a5 firmware` derives the
+No Apple firmware ships with this repository. `./cascadia mini1 firmware` derives the
 boot chain from an `iPad2,5_8.4.1_12H321_Restore.ipsw` you supply, and checks
 the result against reference hashes. The pin to that build is not arbitrary: the
 auto-go hook patches an address inside that exact iBEC.
 
-The host-side network and NFS helpers (`./cascadia a5 net`, `./cascadia a5 nfs`) have
+The host-side network and NFS helpers (`./cascadia mini1 net`, `./cascadia mini1 nfs`) have
 one script per host: `tools/mac-*.sh` (pf, nfsd) and `tools/linux-*.sh`
 (iptables or nftables, nfs-utils).
 
@@ -834,7 +833,7 @@ dts/            p105ap.dts, k93ap.dts — hand-written, generated from the Apple
                 ADT (k93ap-diag.dts: the iPad 2's first, RAM-only boot)
 rootfs/alpine/  the Alpine-side overlay: apk repositories, inittab, motd
 initramfs/      stage 1 (/init) and stage 2 (/sbin/p105-stage2) -- the boot
-                itself.  ./cascadia a5 rootfs lays both overlays onto the Alpine
+                itself.  ./cascadia mini1 rootfs lays both overlays onto the Alpine
                 minirootfs; nothing is edited inside build/
 tools/          p105-peek.c (MMIO tool), build/flash wrappers, LZSS helpers,
                 nand/ (nandctl, iosnand: PPN flash, the mini's, read-only;
@@ -848,7 +847,7 @@ tools/          p105-peek.c (MMIO tool), build/flash wrappers, LZSS helpers,
                 desktop/ (the desktop's setup: labwc, rotation)
 mesa/           the GPU's Mesa driver (Gallium: OpenGL ES 1.1/2.0, OpenGL 2.1):
                 its files, the patch that registers it, the device build
-                (./cascadia a5 dev mesa; mesa/devbuild.sh for a build beside it)
+                (./cascadia mini1 dev mesa; mesa/devbuild.sh for a build beside it)
 docs/           QUICKSTART.md — clean machine to a shell on the device
                 CASCADIA-CHEATSHEET.md — the real reference for working on it
                 GPU.md — the GPU: building, playing SuperTux, how it works
@@ -897,7 +896,7 @@ Build products (`output/`) and stock firmware are not tracked; everything in
   moving to it) → ~~the cameras~~ ✓ (V4L2, both, with their picture
   controls) → NAND as Linux's own storage → USB host.
 
-The iPhone 11 and the devices planned next: the
+Roadmap for the other device families: the
 [project README](../../README.md#roadmap).
 
 

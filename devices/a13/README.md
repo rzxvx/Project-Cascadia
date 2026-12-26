@@ -16,7 +16,7 @@ machine (macOS or Linux) to a phone that runs on its own.
 
 This is the A13 track of [Project Cascadia](../../README.md); the iPad mini 1
 (A5) lives in [devices/a5](../a5/README.md). This directory is self-contained,
-and every command here runs from the repository's top as `./cascadia a13 …`.
+and every command here runs from the repository's top as `./cascadia iphone11 …`.
 
 ## What works
 
@@ -48,7 +48,7 @@ container on Linux). The packages per system:
 [docs/QUICKSTART.md](docs/QUICKSTART.md).
 
 ```bash
-./cascadia a13 doctor                         # check everything
+./cascadia iphone11 doctor                         # check everything
 ```
 
 1. **Inputs** — the Apple-derived files the boot needs (iBSS, DeviceTree,
@@ -57,7 +57,7 @@ container on Linux). The packages per system:
    made up -- iBoot needs a real iPhone12,1 manifest (with `rdtr`, `rtsc`,
    `rkrn` entries), e.g. from a saved SHSH blob; give it once:
    ```bash
-   IM4M=/path/to/IM4M ./cascadia a13 inputs   # downloads, decrypts, patches
+   IM4M=/path/to/IM4M ./cascadia iphone11 inputs   # downloads, decrypts, patches
    ```
 2. **Periphery** — touch, the on-screen keyboard (it asks; Enter = yes),
    Wi-Fi/Bluetooth with `iw` and `wpa_supplicant`: the firmware from Apple's CDN (the Wi-Fi firmware needs the
@@ -66,20 +66,20 @@ container on Linux). The packages per system:
    phone has booted, so run it again after the first boot. Optional: without
    it the phone boots without these.
    ```bash
-   ./cascadia a13 periphery
+   ./cascadia iphone11 periphery
    ```
 3. **Build** (or take the payload from a release and put it in `boot/payload/`):
    ```bash
-   ./cascadia a13 build                       # m1n1 + kernel + initramfs
+   ./cascadia iphone11 build                       # m1n1 + kernel + initramfs
    ```
 4. **Pack** — adds your `~/.ssh/*.pub` as root's authorized keys and what
    periphery made, and wraps everything with your IM4M:
    ```bash
-   ./cascadia a13 pack
+   ./cascadia iphone11 pack
    ```
 5. **Boot** — plug in the iPhone in DFU, connect usbliter8, then:
    ```bash
-   ./cascadia a13 boot
+   ./cascadia iphone11 boot
    ```
 6. **Connect** — about 30 s later:
    ```bash
@@ -99,13 +99,13 @@ and the NAT and the export go by subnet, not by interface.
 **Touchscreen calibration.** The DT carries a calibration made on one phone.
 For yours, with the phone booted and the touchscreen up:
 ```bash
-./cascadia a13 recalibrate                    # tap the four corners when asked
-./cascadia a13 pack                           # then boot
+./cascadia iphone11 recalibrate                    # tap the four corners when asked
+./cascadia iphone11 pack                           # then boot
 ```
 
 ## Wi-Fi
 
-`./cascadia a13 periphery` gets the firmware and the phone's calibration (see
+`./cascadia iphone11 periphery` gets the firmware and the phone's calibration (see
 Boot it). On the phone:
 ```bash
 wifi                            # where things stand
@@ -125,10 +125,10 @@ The initramfs is a small RAM system. For a persistent one (`apk add` that
 survives a reboot), the phone can run Alpine Linux from a directory on the Mac:
 
 ```bash
-./cascadia a13 build rootfs                  # Alpine 3.24 aarch64 -> devices/a13/build/alpine-a13.tar.gz
-./cascadia a13 nfs on                        # sudo: unpack, export over the USB network (macOS or Linux)
-./cascadia a13 pack                          # picks the export up; boot as above
-./cascadia a13 net on                        # sudo, after boot: NAT for apk
+./cascadia iphone11 build rootfs                  # Alpine 3.24 aarch64 -> devices/a13/build/alpine-a13.tar.gz
+./cascadia iphone11 nfs on                        # sudo: unpack, export over the USB network (macOS or Linux)
+./cascadia iphone11 pack                          # picks the export up; boot as above
+./cascadia iphone11 net on                        # sudo, after boot: NAT for apk
 ```
 
 The initramfs brings up USB, waits for the Mac's DHCP address, mounts the

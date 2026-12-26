@@ -78,8 +78,8 @@
 #define SGX_KMS_MAX_SIZE	4096
 
 /* the display controller (apple,s5l8940x-clcd): in its first window, layer
- * 0's base address; in its second, the position it scans (>> 9: the line,
- * 0 to the screen's height - 1 over a frame) */
+ * 0's base address; in its second, at +0x54, the position it scans (>> 9:
+ * the line, 0 to the screen's height - 1 over a frame) */
 #define SGX_CLCD_L0_BASE	0x44
 #define SGX_CLCD_POS		0x54
 #define SGX_CLCD_LINE_SHIFT	9
@@ -314,10 +314,21 @@ static void sgx_kms_update(struct drm_simple_display_pipe *pipe,
 	mutex_unlock(&kms->ov_lock);
 }
 
+/* The line the display scans.  The second window's first word is not it
+ * (a constant 4): read there, the line never went round, and every flip
+ * waited out the whole frame and more -- 17-19 ms from the commit, flips
+ * at ~53 a second. */
+static u32 sgx_kms_line(struct apple_sgx_kms *kms)
+{
+	return readl(kms->clcd_pos + SGX_CLCD_POS) >> SGX_CLCD_LINE_SHIFT;
+}
+
 /* After the layer's base moved: until the display is into the next frame
  * (it takes the base there, or at once -- either way the buffer before is
  * no longer read): the line counter gone round and a line further, or a
- * frame's time, sleeping through most of it. */
+ * frame's time, sleeping through most of it.  The counter stays at line 0
+ * through the vertical blank (0.7 ms on the iPad 2): once round, it is
+ * looked at every few lines. */
 static void sgx_kms_wait_frame(struct apple_sgx_kms *kms)
 {
 	u32 h = kms->sgx->fb_h, prev, line, us;
@@ -325,15 +336,15 @@ static void sgx_kms_wait_frame(struct apple_sgx_kms *kms)
 	ktime_t end = ktime_add(ktime_get(), ktime_add_us(kms->vblank_period, 200));
 	bool wrapped = false;
 
-	prev = readl(kms->clcd_pos) >> SGX_CLCD_LINE_SHIFT;
+	prev = sgx_kms_line(kms);
 	while (ktime_before(ktime_get(), end)) {
-		line = readl(kms->clcd_pos) >> SGX_CLCD_LINE_SHIFT;
+		line = sgx_kms_line(kms);
 		wrapped |= line < prev;
 		if (wrapped && line >= 1)
 			return;
 		prev = line;
 		/* to the frame's end at most, in steps of 2 ms or less */
-		us = clamp((h - min(line, h)) * line_ns / 1000, 50u, 2000u);
+		us = wrapped ? 50 : clamp((h - min(line, h)) * line_ns / 1000, 50u, 2000u);
 		usleep_range(us, us + 50);
 	}
 }

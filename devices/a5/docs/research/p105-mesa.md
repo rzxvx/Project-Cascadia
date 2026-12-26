@@ -4684,6 +4684,15 @@ too (fbcon's). `apple_sgx.direct_scanout=0` (writable at run time): copies
 only. debugfs `apple-sgx/screen`: where the layer reads, and the updates
 shown either way.
 
+(Corrected 2026-12-19, on the iPad 2 under labwc: the wait read the
+position's window at +0, a constant 4, not at +0x54 -- the line never went
+round, and every flip waited out a frame's time and 200 us, rounded up by
+the 2 ms sleeps: 17-19 ms from the commit, ~53 flips a second at most,
+spread over the frame. Read at +0x54, the flips come at the display's
+60.000 Hz, each just after the counter goes round; it stays at line 0
+through the vertical blank, ~0.7 ms, and is looked at every few lines
+there.)
+
 God of War: every frame of the game's pointed at (8248 and 8555 in two
 runs; the ~50 copies X's own screen took around them), none copied; the
 picture right on the iPad's screen. The menu 37.1-37.3 -> 38.1-38.6

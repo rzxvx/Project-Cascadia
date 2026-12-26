@@ -1,43 +1,43 @@
 #!/usr/bin/env bash
 #
-# Project Cascadia -- iPad mini 1 / A5 (p105ap), through ./cascadia a5 at the
+# Project Cascadia -- iPad mini 1 / A5 (p105ap), through ./cascadia mini1 at the
 # repository's top (this file is devices/a5/cascadia).
 #
-#   ./cascadia a5 install     everything, from nothing to Linux on the iPad, step by
+#   ./cascadia mini1 install     everything, from nothing to Linux on the iPad, step by
 #                             step (run it again to carry on after a stop)
-#   ./cascadia a5 uninstall   a NAND install off the iPad: Linux's volume back to iOS
-#   ./cascadia a5 nand-volume the Linux volume on the NAND, step by step (status,
+#   ./cascadia mini1 uninstall   a NAND install off the iPad: Linux's volume back to iOS
+#   ./cascadia mini1 nand-volume the Linux volume on the NAND, step by step (status,
 #                             create, remove, backup, fill; install runs these)
-#   ./cascadia a5 setup       put on this computer what the build needs (asks first)
-#   ./cascadia a5 ssh         a shell on the iPad
-#   ./cascadia a5 get         the prebuilt kernel and desktop root (CHANNEL=experimental)
+#   ./cascadia mini1 setup       put on this computer what the build needs (asks first)
+#   ./cascadia mini1 ssh         a shell on the iPad
+#   ./cascadia mini1 get         the prebuilt kernel and desktop root (CHANNEL=experimental)
 #
-#   ./cascadia a5 doctor      check that this machine has what the build needs
-#   ./cascadia a5 kernel      fetch the pinned Linux source into build/linux
-#   ./cascadia a5 rootfs      build the Alpine armhf rootfs for the initramfs
-#   ./cascadia a5 build       dtb + kernel + staging bundle, with the safety checks
-#   ./cascadia a5 firmware    patch iBSS/iBEC out of a stock IPSW
-#   ./cascadia a5 mtcal       this iPad's own touch calibration, from its iOS (optional)
-#   ./cascadia a5 flash       boot the device over USB (Pi Pico, or --kdfu from iOS)
-#   ./cascadia a5 link        give this host 10.55.0.1 on the device's link (flash does it)
-#   ./cascadia a5 net on|off  share this host's internet with it  (macOS or Linux)
-#   ./cascadia a5 nfs on|off  export a root filesystem to it      (macOS or Linux)
-#   ./cascadia a5 desktop-root  a root with labwc, the GPU's Mesa and pack, SuperTux,
+#   ./cascadia mini1 doctor      check that this machine has what the build needs
+#   ./cascadia mini1 kernel      fetch the pinned Linux source into build/linux
+#   ./cascadia mini1 rootfs      build the Alpine armhf rootfs for the initramfs
+#   ./cascadia mini1 build       dtb + kernel + staging bundle, with the safety checks
+#   ./cascadia mini1 firmware    patch iBSS/iBEC out of a stock IPSW
+#   ./cascadia mini1 mtcal       this iPad's own touch calibration, from its iOS (optional)
+#   ./cascadia mini1 flash       boot the device over USB (Pi Pico, or --kdfu from iOS)
+#   ./cascadia mini1 link        give this host 10.55.0.1 on the device's link (flash does it)
+#   ./cascadia mini1 net on|off  share this host's internet with it  (macOS or Linux)
+#   ./cascadia mini1 nfs on|off  export a root filesystem to it      (macOS or Linux)
+#   ./cascadia mini1 desktop-root  a root with labwc, the GPU's Mesa and pack, SuperTux,
 #                             screenpad, autorotate, built here; nfs on seeds
 #                             a new root from it
 #
 # For working on the port (desktop-root runs these itself):
-#   ./cascadia a5 dev gpu     the GPU's pack (the template frame Mesa takes, sgx2d's
+#   ./cascadia mini1 dev gpu     the GPU's pack (the template frame Mesa takes, sgx2d's
 #                             demos): build, and install onto the iPad (or --install
 #                             HOST, --root DIR)
-#   ./cascadia a5 dev mesa    Mesa with the GPU's driver (OpenGL ES 1.1/2.0, desktop
+#   ./cascadia mini1 dev mesa    Mesa with the GPU's driver (OpenGL ES 1.1/2.0, desktop
 #                             2.1, GLX, tux-gpudemo): build, and install the same way
 #                             (release; a debug build: MESA_BUILD=debug)
-#   ./cascadia a5 dev release experimental|stable
+#   ./cascadia mini1 dev release experimental|stable
 #                             a prebuilt release from source: checked, packed,
 #                             its manifest written; prints how to publish it
-#   ./cascadia a5 dev promote the experimental release becomes the stable one
-#   ./cascadia a5 image       rebuild the build image if the Dockerfile changed
+#   ./cascadia mini1 dev promote the experimental release becomes the stable one
+#   ./cascadia mini1 image       rebuild the build image if the Dockerfile changed
 #
 # Everything is relative to this file, so the repository works wherever it is
 # cloned.  There is no ~/iBSSloader and no ~/Desktop anything.
@@ -49,15 +49,15 @@ IMAGE="${IMAGE:-cascadia-build}"
 cd "$ROOT"
 
 # Which A5 board.  The repository's ./cascadia sets CASCADIA_BOARD from the
-# name the device was chosen by (./cascadia a5 ... is the iPad mini 1,
-# ./cascadia k93 ... the iPad 2); BOARD= overrides it.  One kernel source, one
+# name the device was chosen by (./cascadia mini1 ... is the iPad mini 1,
+# ./cascadia ipad2 ... the iPad 2); BOARD= overrides it.  One kernel source, one
 # Alpine base; what differs is the device tree, a config fragment, the
 # loader's framebuffer geometry, Apple's files and where they come from.
 BOARD="${BOARD:-${CASCADIA_BOARD:-p105}}"
 case "$BOARD" in
     p105) BOARD_MODEL="iPad2,5"; BOARD_DESC="iPad mini 1 (iPad2,5)"
           BOARD_FW="$ROOT/build/firmware"; BOARD_KEEP="$ROOT/build/keep"
-          BOARD_CONFIG_EXTRA=""; BOARD_LOADER_FLAGS="" ;;
+          BOARD_CONFIG_EXTRA="config/p105-scheduling.config"; BOARD_LOADER_FLAGS="" ;;
     k93)  BOARD_MODEL="iPad2,1"; BOARD_DESC="iPad 2 Wi-Fi (iPad2,1)"
           BOARD_FW="$ROOT/build/k93/firmware"; BOARD_KEEP="$ROOT/build/k93/keep"
           BOARD_CONFIG_EXTRA="config/k93ap.config"
@@ -66,6 +66,11 @@ case "$BOARD" in
           BOARD_LOADER_FLAGS="-DBOARD_K93 -DFB_TEXT_W=1024 -DFB_TEXT_H=768 -DFB_TEXT_STRIDE=4096 -DBOOT_STACK_TOP=0x80007000" ;;
     *) printf 'error: unknown BOARD=%s (p105 or k93)\n' "$BOARD" >&2; exit 1 ;;
 esac
+# CONFIG_ADD is a space-separated list of extra kernel config fragments,
+# applied after the board's fragment. Paths are relative to devices/a5.
+if [ -n "${CONFIG_ADD:-}" ]; then
+    BOARD_CONFIG_EXTRA="${BOARD_CONFIG_EXTRA:+$BOARD_CONFIG_EXTRA }$CONFIG_ADD"
+fi
 export BOARD BOARD_MODEL BOARD_FW BOARD_KEEP
 
 say()  { printf '==> %s\n' "$*"; }
@@ -110,7 +115,7 @@ require_docker() {
 
 # The image is rebuilt whenever the Dockerfile changes, not only when it is
 # missing.  The first clean install on Arch found the gap: its image predated
-# the iBoot32Patcher step, so ./cascadia a5 firmware failed on a tool the
+# the iBoot32Patcher step, so ./cascadia mini1 firmware failed on a tool the
 # Dockerfile plainly installs, and the only way out was knowing to `docker rmi`
 # it.  The image carries a label with a hash of the Dockerfile it came from.
 # Unchanged layers come from docker's cache, so a rebuild for an old image
@@ -148,7 +153,7 @@ in_docker() {
     # error.  bash 4.4 and later made it fine, so this only ever breaks on the
     # Mac -- and it broke on the Mac, after passing on Arch.
     docker run --rm ${duser[@]+"${duser[@]}"} ${DOCKER_EXTRA[@]+"${DOCKER_EXTRA[@]}"} \
-        -v "$ROOT":/cascadia -w /cascadia "$IMAGE" bash -c "$1"
+        -v "$ROOT":/cascadia -w /cascadia "$IMAGE" bash -c "$@"
 }
 
 DOCKER_EXTRA=()
@@ -160,7 +165,7 @@ IPSW_URL="https://secure-appldnld.apple.com/ios8.4.1/031-31249-20150812-75235CC6
 
 # IPSW= wins, and a wrong IPSW= is an error rather than a quiet fallback.
 # Otherwise devices/a5 and the repository's top are searched under both
-# names: the one Apple serves, so `curl -LO` followed by ./cascadia a5
+# names: the one Apple serves, so `curl -LO` followed by ./cascadia mini1
 # firmware just works from either, and the short one this tree has always
 # used.
 find_ipsw() {
@@ -180,7 +185,7 @@ download_ipsw() {
     have curl || fail "no curl to download with"
     say "downloading $IPSW_NAME"
     curl -fL -C - --retry 3 -o "$REPO/$IPSW_NAME.part" "$IPSW_URL" \
-        || fail "the download stopped; run ./cascadia a5 firmware again to resume it"
+        || fail "the download stopped; run ./cascadia mini1 firmware again to resume it"
     python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).testzip()' "$REPO/$IPSW_NAME.part" 2>/dev/null \
         || fail "$REPO/$IPSW_NAME.part is not a whole IPSW (a zip); delete it and try again"
     mv "$REPO/$IPSW_NAME.part" "$REPO/$IPSW_NAME"
@@ -243,22 +248,22 @@ cmd_doctor() {
         Linux)  note "ok:      Linux -- build, flash, link, net and nfs all run here"
                 for t in exportfs rpcinfo; do
                     if have "$t"; then note "ok:      $t"
-                    else note "missing: $t -- ./cascadia a5 nfs needs nfs-utils (Arch: pacman -S nfs-utils)"; fi
+                    else note "missing: $t -- ./cascadia mini1 nfs needs nfs-utils (Arch: pacman -S nfs-utils)"; fi
                 done
-                if have iptables || have nft; then note "ok:      $(have iptables && echo iptables || echo nft) (./cascadia a5 net)"
-                else note "missing: iptables or nft -- ./cascadia a5 net needs one (Arch: pacman -S iptables-nft)"; fi ;;
+                if have iptables || have nft; then note "ok:      $(have iptables && echo iptables || echo nft) (./cascadia mini1 net)"
+                else note "missing: iptables or nft -- ./cascadia mini1 net needs one (Arch: pacman -S iptables-nft)"; fi ;;
         *)      note "note:    $(uname -s) -- untested; build may work, the rest will not" ;;
     esac
     say "boot chain (not needed to build a kernel)"
-    if p=$(find_ipsw); then note "ok:      IPSW ${p#$REPO/} (./cascadia a5 firmware)"
-    else note "missing: $IPSW_NAME for ./cascadia a5 firmware"
+    if p=$(find_ipsw); then note "ok:      IPSW ${p#$REPO/} (./cascadia mini1 firmware)"
+    else note "missing: $IPSW_NAME for ./cascadia mini1 firmware"
          note "         curl -LO '$IPSW_URL'"; fi
     # flash talks USB through lib/appleusb.py: pyusb (the system's or
     # build/pylib's), and libusb under it -- `mode` needs both to answer
     if python3 "$REPO/lib/appleusb.py" mode >/dev/null 2>&1; then
-        note "ok:      pyusb + libusb (./cascadia a5 flash)"
+        note "ok:      pyusb + libusb (./cascadia mini1 flash)"
     else
-        note "MISSING: pyusb or libusb -- ./cascadia a5 flash needs them: ./cascadia a5 setup"
+        note "MISSING: pyusb or libusb -- ./cascadia mini1 flash needs them: ./cascadia mini1 setup"
         rc=1
     fi
     note "         into pwned DFU: a Pi Pico with checkm8-a5, or --kdfu from a jailbroken iOS"
@@ -278,9 +283,9 @@ cmd_doctor() {
         if [ -e "$p" ]; then note "ok:      $p"
         else
             case $p in
-                build/linux*) hint='./cascadia a5 kernel' ;;
-                build/initramfs*) hint='./cascadia a5 rootfs' ;;
-                *) hint='./cascadia a5 build' ;;
+                build/linux*) hint='./cascadia mini1 kernel' ;;
+                build/initramfs*) hint='./cascadia mini1 rootfs' ;;
+                *) hint='./cascadia mini1 build' ;;
             esac
             note "missing: $p    ($hint)"
         fi
@@ -332,7 +337,7 @@ istep() {   # N TITLE [HOW-LONG]
 }
 iskip() { note "done already -- $*"; }
 inone() { note "not needed -- $*"; }
-isub() { bash "$ROOT/cascadia" "$@" || fail "step $ISTEP stopped (above).  Fix what it says and run ./cascadia a5 install again: it carries on from here."; }
+isub() { bash "$ROOT/cascadia" "$@" || fail "step $ISTEP stopped (above).  Fix what it says and run ./cascadia mini1 install again: it carries on from here."; }
 
 # Where Linux's root lives: nand (the LwVM volume "Linux", booted from the iPad
 # itself) or nfs (this computer, over the cable; RAM without an export).
@@ -409,11 +414,10 @@ cmd_install() {
     fi
 
     if [ $from = prebuilt ]; then
-        istep 2 "the prebuilt kernel and desktop root" "~400 MB to download"
-        local want; want=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' "$m" | head -1)
-        if [ "$(python3 "$REPO/lib/prebuilt.py" current "$ROOT/build/prebuilt" 2>/dev/null)" = "$want" ]; then
-            iskip "build/prebuilt/$want"
-        else isub get; fi
+        istep 2 "the prebuilt kernel and desktop root" "~400 MB the first time"
+        # A matching version can still have a damaged desktop archive. Before
+        # formatting, let get verify the cache and fetch only missing or bad files.
+        isub get
         istep 3 "the Alpine system the iPad boots into"
         inone "it is in the prebuilt kernel"
     else
@@ -489,7 +493,7 @@ cmd_install() {
         else
             echo "    Boot the iPad into its jailbroken iOS, unlock it, and plug it into this computer."
             echo "    Every step that writes to the iPad says what it does and asks first."
-            ask "ready?" || fail "run ./cascadia a5 install again when it is"
+            ask "ready?" || fail "run ./cascadia mini1 install again when it is"
             lx_up || size=$(install_nand_size)
             size=${size:-$(sed -n 's/^nand_size=//p' "$INSTALL_CONF" | tail -1)}
             [ -n "$size" ] || fail "boot iOS (the size of the volume is asked there) and run this again"
@@ -508,8 +512,8 @@ cmd_install() {
         say "done: Linux lives on the iPad"
         echo "    start it:     the Cascadia app on the home screen: hold the button"
         echo "    back to iOS:  reboot Linux (the next start goes to iOS)"
-        echo "    over the cable instead: ./cascadia a5 flash --kdfu (same system, same volume)"
-        echo "    take it off:  ./cascadia a5 uninstall"
+        echo "    over the cable instead: ./cascadia mini1 flash --kdfu (same system, same volume)"
+        echo "    take it off:  ./cascadia mini1 uninstall"
         return 0
     fi
 
@@ -552,20 +556,20 @@ cmd_install() {
         echo "    Put the iPad into DFU (hold Power + Home 10 s, then let go of Power and keep"
         echo "    Home 10 s more: the screen stays black), plug it into the Pico, wait for the"
         echo "    Pico's LED to say done, then plug the iPad into this computer."
-        ask "ready?" || fail "run ./cascadia a5 install again when it is"
+        ask "ready?" || fail "run ./cascadia mini1 install again when it is"
         isub flash
     else
         echo "    Boot the iPad into its jailbroken iOS, unlock it, and plug it into this computer."
-        ask "ready?" || fail "run ./cascadia a5 install again when it is"
+        ask "ready?" || fail "run ./cascadia mini1 install again when it is"
         isub flash --kdfu
     fi
 
     echo
     say "done: Linux is booting on the iPad (about 30 s)"
-    echo "    a shell:      ./cascadia a5 ssh       (or on the glass, with its keyboard)"
+    echo "    a shell:      ./cascadia mini1 ssh       (or on the glass, with its keyboard)"
     [ "$desktop" = y ] && echo "    the desktop:  desktop                 (on the iPad: on the glass, or over ssh)"
-    echo "    internet for it through this computer:  ./cascadia a5 net on   (or Wi-Fi: wifi, on the iPad)"
-    echo "    every later boot: ./cascadia a5 flash$([ "$route" = kdfu ] && echo ' --kdfu')"
+    echo "    internet for it through this computer:  ./cascadia mini1 net on   (or Wi-Fi: wifi, on the iPad)"
+    echo "    every later boot: ./cascadia mini1 flash$([ "$route" = kdfu ] && echo ' --kdfu')"
 }
 
 # ---------- ssh: a shell on the iPad -----------------------------------------
@@ -579,7 +583,7 @@ cmd_ssh() {
     ssh ${key[@]+"${key[@]}"} -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR \
         -o UserKnownHostsFile="$ROOT/build/known_hosts" "root@${IPAD:-10.55.0.2}" "$@" || rc=$?
     if [ $rc = 255 ]; then
-        echo "no ssh to ${IPAD:-10.55.0.2}.  Booted and on the cable?  ./cascadia a5 link gives this" >&2
+        echo "no ssh to ${IPAD:-10.55.0.2}.  Booted and on the cable?  ./cascadia mini1 link gives this" >&2
         echo "computer its address on the iPad's link (flash does it at every boot)." >&2
     fi
     return $rc
@@ -601,7 +605,7 @@ make_overlay() {
 
 # The iPad 2's Apple files: the digitizer's (Z2F13,2), the BCM4329's, the
 # GPU's microkernel and the camera ISP's firmware with its sensors' set-files,
-# which ./cascadia k93 firmware takes from the IPSW and from the iPad's own
+# which ./cascadia ipad2 firmware takes from the IPSW and from the iPad's own
 # iOS (tools/k93-firmware.sh).
 make_overlay_k93() {
     local f
@@ -612,7 +616,7 @@ make_overlay_k93() {
             cp "$BOARD_FW/$f" "$OVL/lib/firmware/$f"
             note "ok: $f ($BOARD_FW)"
         else
-            note "note: no $f yet -- ./cascadia k93 firmware"
+            note "note: no $f yet -- ./cascadia ipad2 firmware"
         fi
     done
 }
@@ -634,7 +638,7 @@ make_overlay_p105() {
         cp "$ROOT/build/firmware/brcmfmac4334.bin" "$OVL/lib/firmware/brcm/"
         note "ok: Wi-Fi firmware from the IPSW (build/firmware/brcmfmac4334.bin)"
     else
-        note "note: no Wi-Fi firmware -- ./cascadia a5 firmware extracts it from the IPSW"
+        note "note: no Wi-Fi firmware -- ./cascadia mini1 firmware extracts it from the IPSW"
     fi
     # Bluetooth's patchram, from BlueTool in the same IPSW.  btbcm asks for it
     # by the chip's subversion as soon as hci_bcm attaches, at boot.
@@ -643,7 +647,7 @@ make_overlay_p105() {
         cp "$ROOT/build/firmware/BCM4334B0.hcd" "$OVL/lib/firmware/brcm/"
         note "ok: Bluetooth firmware from the IPSW (build/firmware/BCM4334B0.hcd)"
     else
-        note "note: no Bluetooth firmware -- ./cascadia a5 firmware extracts it from the IPSW"
+        note "note: no Bluetooth firmware -- ./cascadia mini1 firmware extracts it from the IPSW"
     fi
     # The GPU's microkernel, for drivers/gpu/drm/apple-sgx.  Apple's, so it
     # comes out of the kernelcache like the rest (scripts/extract-sgx-firmware.py).
@@ -652,7 +656,7 @@ make_overlay_p105() {
         cp "$ROOT/build/firmware/sgx543.fw" "$OVL/lib/firmware/apple/"
         note "ok: GPU microkernel from the IPSW (build/firmware/sgx543.fw)"
     else
-        note "note: no GPU microkernel -- ./cascadia a5 firmware extracts it from the IPSW"
+        note "note: no GPU microkernel -- ./cascadia mini1 firmware extracts it from the IPSW"
     fi
     # The camera ISP's firmware and the sensors' set-files, for
     # drivers/media/platform/apple/apple-h4isp.c (scripts/extract-h4isp-firmware.py).
@@ -661,11 +665,11 @@ make_overlay_p105() {
         cp "$ROOT"/build/firmware/apple/h4isp-*.bin "$OVL/lib/firmware/apple/"
         note "ok: camera ISP firmware and set-files from the IPSW (build/firmware/apple/h4isp-*.bin)"
     else
-        note "note: no camera ISP firmware -- ./cascadia a5 firmware extracts it from the IPSW"
+        note "note: no camera ISP firmware -- ./cascadia mini1 firmware extracts it from the IPSW"
     fi
     # Not fatal: without it the image boots as before, just without touch.
     if [ ! -s "$OVL/lib/firmware/P105.mtprops" ] && [ ! -s "$BOARD_KEEP/lib/firmware/P105.mtprops" ]; then
-        note "note: no touch firmware -- touch stays off; ./cascadia a5 firmware extracts it from the IPSW"
+        note "note: no touch firmware -- touch stays off; ./cascadia mini1 firmware extracts it from the IPSW"
     fi
 }
 
@@ -679,10 +683,24 @@ make_overlay_common() {
     note "ok: build date $(cat "$OVL/etc/build-date") UTC"
     # The time zone: this machine's, the iPad's owner's (stage 2 sets the
     # clock by NTP once there is a network).  A zoneinfo file is the same on
-    # every architecture; musl reads /etc/localtime.
+    # every architecture; musl reads /etc/localtime.  C++'s std::chrono --
+    # waybar's clock -- finds a zone only by its name, in a link into
+    # zoneinfo or in /etc/timezone, and took the copy for UTC; so the name
+    # goes in /etc/timezone too: the one this machine's link gives, or its
+    # own /etc/timezone.
     if [ -r /etc/localtime ]; then
+        local tz
         cp -L /etc/localtime "$OVL/etc/localtime"
-        note "ok: time zone $(readlink /etc/localtime 2>/dev/null | sed 's|.*zoneinfo/||' || echo "(this machine's)")"
+        tz=$(readlink /etc/localtime 2>/dev/null | sed -n -E 's#.*zoneinfo/((posix|right)/)?##p' || true)
+        [ -n "$tz" ] || tz=$(head -n 1 /etc/timezone 2>/dev/null || true)
+        if [ -n "$tz" ]; then
+            printf '%s\n' "$tz" > "$OVL/etc/timezone"
+            note "ok: time zone $tz"
+        else
+            # Clear the previous build's zone name on an existing root.
+            : > "$OVL/etc/timezone"
+            note "ok: time zone (this machine's, with no name found: waybar's clock shows UTC)"
+        fi
     fi
     # dropbear's host key, made once and kept in build/keep so it outlives a
     # rootfs rebuild.  Without it dropbear -R made a new one at every boot of the
@@ -698,7 +716,7 @@ make_overlay_common() {
     fi
     # build/keep holds what the repository cannot reproduce -- the touch
     # daemon, the digitizer firmware, the ssh host key made just above -- and
-    # only ./cascadia a5 rootfs used to copy it in, so a firmware added later
+    # only ./cascadia mini1 rootfs used to copy it in, so a firmware added later
     # never reached the image.  Every build now.  One per board (the iPad 2's
     # is build/k93/keep): a host key and a panel calibration are one iPad's.
     if [ -d "$BOARD_KEEP" ]; then
@@ -759,7 +777,7 @@ make_overlay_common() {
     if [ -f "$AK" ]; then chmod 600 "$AK"; fi
 }
 
-# The prebuilt kernel half (./cascadia a5 get), when there is one.
+# The prebuilt kernel half (./cascadia mini1 get), when there is one.
 PREBUILT="$ROOT/build/prebuilt/current"
 have_prebuilt() { [ -f "$PREBUILT/linux-boot.bin" ] && [ -f "$PREBUILT/zImage-dtb" ]; }
 
@@ -768,7 +786,7 @@ have_prebuilt() { [ -f "$PREBUILT/linux-boot.bin" ] && [ -f "$PREBUILT/zImage-dt
 build_prebuilt() {
     local v
     v=$(basename "$(cd "$PREBUILT" && pwd -P)")
-    say "the kernel: prebuilt $v (./cascadia a5 kernel and rootfs build one here instead)"
+    say "the kernel: prebuilt $v (./cascadia mini1 kernel and rootfs build one here instead)"
     mkdir -p "$ROOT/output"
     cp "$PREBUILT/linux-boot.bin" "$PREBUILT/zImage-dtb" "$ROOT/output/"
     if [ "$(install_disk)" = nand ]; then
@@ -786,7 +804,7 @@ build_prebuilt() {
     assemble
 }
 
-# ./cascadia a5 get: the release a manifest in prebuilt/ names, into
+# ./cascadia mini1 get: the release a manifest in prebuilt/ names, into
 # build/prebuilt/<version>/ (CHANNEL=experimental for the newer one)
 a5_manifest() {
     local ch="${CHANNEL:-stable}"
@@ -794,7 +812,7 @@ a5_manifest() {
     elif [ "$ch" = stable ] && [ -f "$REPO/prebuilt/experimental/a5.json" ]; then echo "$REPO/prebuilt/experimental/a5.json"
     else return 1; fi
 }
-# ./cascadia a5 uninstall: the NAND install off the iPad -- the Linux volume's
+# ./cascadia mini1 uninstall: the NAND install off the iPad -- the Linux volume's
 # space back to iOS's Data, the app and the boot files gone.
 cmd_uninstall() {
     . "$REPO/lib/host.sh"
@@ -802,12 +820,12 @@ cmd_uninstall() {
     [ "$(install_disk)" = nand ] || [ -f "$NVS/state" ] || fail "no NAND install here (build/install.conf has no disk=nand)"
     echo "This takes Linux off the iPad: everything on its Linux volume is lost, the"
     echo "space goes back to iOS's Data, and the Cascadia app goes.  To keep a copy of"
-    echo "the Linux root first: start Linux from the app, then ./cascadia a5 nand-volume backup."
+    echo "the Linux root first: start Linux from the app, then ./cascadia mini1 nand-volume backup."
     local a=""
     [ -t 0 ] && read -r -p "    type yes to take Linux off the iPad: " a
     [ "$a" = yes ] || fail "stopped: nothing changed"
     echo "    Boot the iPad into iOS, unlock it, and plug it into this computer."
-    ask "ready?" || fail "run ./cascadia a5 uninstall again when it is"
+    ask "ready?" || fail "run ./cascadia mini1 uninstall again when it is"
     nand_uninstall
 }
 
@@ -823,12 +841,17 @@ cmd_build() {
     # The prebuilt release is the iPad mini's: its zImage-dtb carries the
     # mini's tree and its kernel lacks config/k93ap.config.  The iPad 2
     # builds its kernel here.
-    if [ "$BOARD" = p105 ] && have_prebuilt && { [ "${PREBUILT_KERNEL:-}" = 1 ] || [ ! -f "$ROOT/build/linux/Makefile" ]; }; then
+    if [ -n "${CONFIG_ADD:-}" ]; then
+        if [ "$BOARD" = p105 ] && [ "${PREBUILT_KERNEL:-}" = 1 ]; then
+            fail "CONFIG_ADD requires a source build. Clear PREBUILT_KERNEL=1."
+        fi
+        [ -f "$ROOT/build/linux/Makefile" ] || fail "CONFIG_ADD requires a source kernel tree. Fetch it with ./cascadia mini1 kernel."
+    elif [ "$BOARD" = p105 ] && have_prebuilt && { [ "${PREBUILT_KERNEL:-}" = 1 ] || [ ! -f "$ROOT/build/linux/Makefile" ]; }; then
         build_prebuilt; return
     fi
     say "board: $BOARD_DESC"
-    [ -f "$ROOT/build/linux/Makefile" ] || fail "no kernel here -- ./cascadia a5 get (prebuilt), or ./cascadia a5 kernel (to build one)"
-    [ -d "$ROOT/build/initramfs-root" ] || fail "no rootfs -- run: ./cascadia a5 rootfs"
+    [ -f "$ROOT/build/linux/Makefile" ] || fail "no kernel here -- ./cascadia mini1 get (prebuilt), or ./cascadia mini1 kernel (to build one)"
+    [ -d "$ROOT/build/initramfs-root" ] || fail "no rootfs -- run: ./cascadia mini1 rootfs"
     mkdir -p "$ROOT/build/out" "$ROOT/output"
 
     # KERNEL_SRC= makes build/linux a symlink to a tree somewhere else, which is
@@ -881,9 +904,9 @@ cmd_build() {
         ( cd "$k" && find . -type f ) | while read -r f; do rm -f "$ROOT/build/initramfs-root/$f"; done
     done
     # initramfs/ is the source of truth for the boot scripts, but only
-    # ./cascadia a5 rootfs used to copy it in -- an edit to initramfs/init followed
-    # by ./cascadia a5 build shipped the old init.  Overlay it on every build.
-    # rootfs/alpine/ the same way, and first, as ./cascadia a5 rootfs lays them:
+    # ./cascadia mini1 rootfs used to copy it in -- an edit to initramfs/init followed
+    # by ./cascadia mini1 build shipped the old init.  Overlay it on every build.
+    # rootfs/alpine/ the same way, and first, as ./cascadia mini1 rootfs lays them:
     # it was applied only there, so the login banner's list of what works
     # (etc/motd) stayed whatever the last rootfs build had seen.
     cp -a "$ROOT/rootfs/alpine/." "$ROOT/build/initramfs-root/"
@@ -914,7 +937,7 @@ cmd_build() {
     note "ok: /sbin/nandctl, /sbin/iosnand (static ARM)"
     # Wi-Fi's tools and the on-screen keyboard ride in the image (a RAM boot
     # has no network to apk add them with).  A tree made by an older
-    # ./cascadia a5 rootfs lacks them; add them rather than make it start over.
+    # ./cascadia mini1 rootfs lacks them; add them rather than make it start over.
     if [ ! -x "$ROOT/build/initramfs-root/sbin/wpa_supplicant" ] \
         || [ ! -x "$ROOT/build/initramfs-root/usr/sbin/iw" ] \
         || [ ! -x "$ROOT/build/initramfs-root/usr/bin/fbkeyboard" ] \
@@ -932,7 +955,8 @@ cmd_build() {
     # set -o pipefail INSIDE the container shell: without it a failed build
     # returns the status of whatever the output was piped into, and the stale
     # artifacts from last time get shipped as if they were fresh.
-    in_docker "set -o pipefail; CONFIG_EXTRA='$BOARD_CONFIG_EXTRA' bash scripts/build-kernel.sh 2>&1 | tail -25"
+    in_docker 'set -o pipefail; CONFIG_EXTRA="$1" bash scripts/build-kernel.sh 2>&1 | tail -25' \
+        bash "$BOARD_CONFIG_EXTRA"
 
     say "4/6 freshness"
     CPIO="$ROOT/build/linux/usr/initramfs_data.cpio"
@@ -944,14 +968,14 @@ cmd_build() {
     say "5/6 initramfs contents"
     # The kernel build embeds whatever it is pointed at without an opinion, so
     # check that what went in is the boot these docs describe.  This is the
-    # check that was missing while ./cascadia a5 rootfs still installed a pre-USB
+    # check that was missing while ./cascadia mini1 rootfs still installed a pre-USB
     # /init: the build was green, the kernel was fine, and the device came up
     # on the glass with no console over the cable, no 10.55.0.2 and no ssh.
     # LC_ALL=C because BSD grep in a UTF-8 locale silently skips regions of a
     # binary it cannot decode.
     for s in "P105: stage1 start" p105-stage2 ttyGS0 10.55.0.2; do
         LC_ALL=C grep -aFq "$s" "$CPIO" \
-            || fail "the archive has no '$s' -- build/initramfs-root is not what ./cascadia a5 rootfs builds"
+            || fail "the archive has no '$s' -- build/initramfs-root is not what ./cascadia mini1 rootfs builds"
     done
     note "ok: stage 1, stage 2, the ACM console and the pinned address are in the archive"
     # Ownership, read out of the archive's own headers.  Every entry must be
@@ -964,8 +988,8 @@ cmd_build() {
     bad_uid=$(printf '%s\n' "$owners" | sed -n 1p)
     bad_gid=$(printf '%s\n' "$owners" | sed -n 2p)
     [ "$bad_uid" = "-" ] || fail "files in the archive are not owned by root ($bad_uid).
-The kernel config maps the builder's uid to 0 (CONFIG_INITRAMFS_ROOT_UID=-1),
-so this is a file in build/initramfs-root owned by some third uid."
+Check for unexpected owners in build/initramfs-root. The kernel maps the uid
+selected by CONFIG_INITRAMFS_ROOT_UID to root in the archive."
     note "ok: every entry is owned by root"
     [ "$bad_gid" = "-" ] || note "note: some entries keep a non-root group ($bad_gid) -- harmless; rootfs and build ran under different groups"
 
@@ -974,7 +998,7 @@ so this is a file in build/initramfs-root owned by some third uid."
              usr/sbin/iw sbin/wpa_supplicant usr/bin/fbkeyboard usr/lib/bluetooth/bluetoothd \
              usr/bin/aplay etc/asound.conf; do
         if LC_ALL=C grep -aFq "$s" "$CPIO"; then note "ok:      $s"
-        else note "missing: $s  -- ./cascadia a5 rootfs installs it when docker is up"; fi
+        else note "missing: $s  -- ./cascadia mini1 rootfs installs it when docker is up"; fi
     done
 
     say "6/6 bundle"
@@ -1007,7 +1031,7 @@ assemble() {
 
 # The GPU's pack (docs/GPU.md), in one command: the template frame Mesa
 # takes, and sgx2d's demos.  It needs the IPSW's kernelcache and the GL
-# driver's event template from ./cascadia a5 firmware (run here if it has not
+# driver's event template from ./cascadia mini1 firmware (run here if it has not
 # been), nothing from the device.  Built in the build image -- unicorn for
 # the kext's emulated code, the ARM cross compiler for the device's
 # binaries -- and installed from the host: into the running device's NFS
@@ -1018,7 +1042,7 @@ assemble() {
 # the mini's addresses.
 cmd_gpu() {
     if [ ! -f "$ROOT/build/firmware/kernelcache.12H321.macho" ] || [ ! -f "$ROOT/build/firmware/gl-event.pds" ]; then
-        say "the GPU pack is made from the IPSW: ./cascadia a5 firmware"
+        say "the GPU pack is made from the IPSW: ./cascadia mini1 firmware"
         cmd_firmware
     fi
     DOCKER_EXTRA=()
@@ -1042,7 +1066,7 @@ cmd_gpu() {
 # against the libraries the device's root has.  The source is fetched here
 # first, natively (mesa/fetch.sh): the first try cloned it inside the image
 # and sat there for over an hour.  mesa/build.sh does the build;
-# mesa/install.py puts it where ./cascadia a5 dev gpu puts the GPU's pack.
+# mesa/install.py puts it where ./cascadia mini1 dev gpu puts the GPU's pack.
 cmd_mesa() {
     require_docker
     bash "$ROOT/mesa/fetch.sh"
@@ -1068,7 +1092,7 @@ cmd_mesa() {
     fi
 }
 
-# ---------- dev release: what ./cascadia a5 get fetches ---------------------
+# ---------- dev release: what ./cascadia mini1 get fetches ---------------------
 # Built from source here, checked for anything of this machine's, packed
 # into build/release/<version>/, and named by prebuilt/<channel>/a5.json.
 # Publishing is yours: it prints the gh command, and the manifest is a
@@ -1076,8 +1100,8 @@ cmd_mesa() {
 GH_REPO="${GH_REPO:-rzxvx/Project-Cascadia}"
 cmd_release() {
     local ch="${1:-experimental}" rev ver R kv
-    case "$ch" in experimental|stable) ;; *) fail "./cascadia a5 dev release experimental|stable" ;; esac
-    [ -f "$ROOT/build/linux/Makefile" ] || fail "a release is built from source: ./cascadia a5 kernel, ./cascadia a5 rootfs first"
+    case "$ch" in experimental|stable) ;; *) fail "./cascadia mini1 dev release experimental|stable" ;; esac
+    [ -f "$ROOT/build/linux/Makefile" ] || fail "a release is built from source: ./cascadia mini1 kernel, ./cascadia mini1 rootfs first"
     [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] \
         || fail "commit first: a release names the commit it is built from, and that has to be all of it"
     rev=$(git -C "$REPO" rev-parse --short HEAD)
@@ -1127,7 +1151,7 @@ cmd_release() {
     cat > "$R/NOTES.md" <<EOT
 # Cascadia $ver -- iPad mini 1 (iPad2,5)
 
-Prebuilt halves for \`./cascadia a5 get\` (then \`./cascadia a5 install\`): the
+Prebuilt halves for \`./cascadia mini1 get\` (then \`./cascadia mini1 install\`): the
 kernel ${kv:-6.12} with its base system, and the desktop root (labwc on the GPU,
 SuperTux, screenpad, the on-screen keyboard).  Built from commit $rev.
 
@@ -1177,7 +1201,7 @@ cmd_promote() {
 }
 
 # A desktop root from a release has no GPU pack -- it is made from the user's
-# own IPSW -- so the first nfs on puts one in (./cascadia a5 dev gpu --root).
+# own IPSW -- so the first nfs on puts one in (./cascadia mini1 dev gpu --root).
 nfs_gpu_pack() {
     local dst
     [ "$(uname -s)" = Darwin ] && dst="${DST:-$HOME/cascadia-root}" || dst="${DST:-/srv/cascadia-root}"
@@ -1203,19 +1227,42 @@ host_tool() {
 if [ "$BOARD" = k93 ]; then
     case "${1:-}" in
         get|install|uninstall|nand-volume)
-            fail "./cascadia k93 $1 is the iPad mini's (its prebuilt releases, its NAND install) -- for the iPad 2: ./cascadia k93 firmware, rootfs, build, flash (docs/k93-bringup.md)" ;;
-        dev) case "${2:-}" in release|promote) fail "./cascadia k93 dev $2: the releases are the iPad mini's" ;; esac ;;
+            fail "./cascadia ipad2 $1 is the iPad mini's (its prebuilt releases, its NAND install) -- for the iPad 2: ./cascadia ipad2 firmware, rootfs, build, flash (docs/k93-bringup.md)" ;;
+        dev) case "${2:-}" in release|promote) fail "./cascadia ipad2 dev $2: the releases are the iPad mini's" ;; esac ;;
     esac
 fi
 
+cmd_usage() {
+    if [ "$BOARD" = k93 ]; then
+        cat <<'EOF'
+iPad 2 Wi-Fi (iPad2,1 / K93AP, A5) — experimental
+
+Usage: ./cascadia ipad2 <command> [arguments]
+
+  doctor    check host and build inputs
+  firmware  prepare the iPad 2 boot firmware
+  kernel    fetch the pinned Linux source
+  rootfs    assemble the Alpine RAM rootfs
+  build     build the iPad 2 kernel and boot bundle
+  flash --kdfu  boot from jailbroken iOS (see docs/k93-bringup.md)
+  link      configure the USB network link
+  net       manage internet sharing (on|off|status)
+  nfs       manage the NFS root (on|off|status)
+EOF
+    else
+        sed -n '2,40p' "$ROOT/cascadia" | sed 's/^# \{0,1\}//'
+    fi
+}
+
+
 case "${1:-}" in
+    ''|help|-h|--help) [ "$#" -le 1 ] || fail 'help takes no arguments'; cmd_usage ;;
     doctor) cmd_doctor ;;
     kernel) cmd_kernel ;;
     rootfs) cmd_rootfs ;;
     build)  cmd_build ;;
     firmware) cmd_firmware ;;
-    mtcal)  if [ "$BOARD" = k93 ]; then cmd_firmware      # it fetches the calibration with the rest
-            else bash "$ROOT/tools/mtcal.sh"; fi ;;
+    mtcal)  bash "$ROOT/tools/mtcal.sh" ;;
     flash)  shift; bash "$ROOT/tools/flash.sh" "$@" ;;
     link)   bash "$ROOT/tools/host-link.sh" ;;
     image)  ensure_image; say "$IMAGE is current" ;;
@@ -1228,7 +1275,7 @@ case "${1:-}" in
                 release) shift; cmd_release "$@" ;;
                 promote) cmd_promote ;;
                 mesa) shift; cmd_mesa "$@" ;;
-                *)    fail "./cascadia a5 dev gpu | mesa | release | promote  (./cascadia a5 lists them)" ;;
+                *)    fail "./cascadia mini1 dev gpu | mesa | release | promote  (./cascadia mini1 lists them)" ;;
             esac ;;
     desktop-root) bash "$ROOT/tools/desktop/make-root.sh" ;;
     setup)  cmd_setup ;;
@@ -1237,6 +1284,6 @@ case "${1:-}" in
     uninstall) cmd_uninstall ;;
     ssh)    shift; cmd_ssh "$@" ;;
     nand-volume) shift; ensure_image; IMAGE="$IMAGE" bash "$ROOT/tools/nand-volume/nand-volume.sh" "$@" ;;
-    mesa|gpu) fail "./cascadia a5 $1 is ./cascadia a5 dev $1 now (desktop-root puts both into the root for you)" ;;
-    *)      sed -n '2,40p' "$ROOT/cascadia" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    mesa|gpu) fail "./cascadia mini1 $1 is ./cascadia mini1 dev $1 now (desktop-root puts both into the root for you)" ;;
+    *)      cmd_usage; exit 2 ;;
 esac

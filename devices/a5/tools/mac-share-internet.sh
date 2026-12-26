@@ -21,18 +21,28 @@
 # everyone, so this never calls it.
 set -euo pipefail
 
-ANCHOR="com.apple/cascadia"
-RULES="/etc/pf.anchors/cascadia"
-TOKENFILE="${TMPDIR:-/tmp}/cascadia-pf.token"
+ANCHOR="${CASCADIA_PF_ANCHOR:-com.apple/cascadia}"
+RULES="${CASCADIA_PF_RULES:-/etc/pf.anchors/cascadia}"
+TOKENFILE="${CASCADIA_PF_TOKENFILE:-${TMPDIR:-/tmp}/cascadia-pf.token}"
+FORWARD_FILE="${CASCADIA_FORWARD_FILE:-${TMPDIR:-/tmp}/cascadia-ip-forwarding}"
 LAN="${LAN:-10.55.0.0/24}"
+ROOT="${CASCADIA_DEVICE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+MAC=$(LC_ALL=C grep -o 'g_cdc.host_addr=[0-9A-Fa-f:]*' "$ROOT/dts/${BOARD:-p105}ap.dts" 2>/dev/null \
+      | head -1 | cut -d= -f2 | tr 'A-F' 'a-f' || true)
 
 [ "$(uname -s)" = "Darwin" ] || { echo "this one runs on the Mac, not the device" >&2; exit 1; }
 
 # Downstream: the gadget.  Its hardware port name is g_cdc's own DRIVER_DESC,
 # which is why it is worth matching on rather than on an interface number.
 find_down() {
-    networksetup -listallhardwareports \
-        | awk '/Hardware Port: CDC Composite Gadget/{getline; print $2; exit}'
+    if [ -n "$MAC" ]; then
+        ifconfig -a 2>/dev/null | awk -v mac="$MAC" '
+            /^[a-z]/                            { iface = $1; sub(/:$/, "", iface) }
+            $1 == "ether" && tolower($2) == mac { print iface; exit }'
+    else
+        networksetup -listallhardwareports \
+            | awk '/Hardware Port: CDC Composite Gadget/{getline; print $2; exit}'
+    fi
 }
 # Upstream: whatever currently carries the default route.
 find_up() { route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}'; }
@@ -52,9 +62,12 @@ pass in quick on $DOWN inet from $LAN to any keep state
 pass out quick on $UP inet from $LAN to any keep state
 EOF
     sudo pfctl -vnf "$RULES" >/dev/null       # syntax check before loading
+    [ -s "$FORWARD_FILE" ] || sysctl -n net.inet.ip.forwarding > "$FORWARD_FILE"
     sudo sysctl -w net.inet.ip.forwarding=1 >/dev/null
     sudo pfctl -a "$ANCHOR" -f "$RULES"
-    sudo pfctl -E 2>&1 | awk '/Token/{print $3}' > "$TOKENFILE"
+    if [ ! -s "$TOKENFILE" ]; then
+        sudo pfctl -E 2>&1 | awk '/Token/{print $3}' > "$TOKENFILE"
+    fi
     echo "==> on.  Token $(cat "$TOKENFILE") saved to $TOKENFILE"
     echo "    test from the device:  ping -c3 1.1.1.1  &&  apk update"
     ;;
@@ -66,7 +79,10 @@ off)
         sudo pfctl -X "$(cat "$TOKENFILE")" 2>/dev/null || true
         rm -f "$TOKENFILE"
     fi
-    sudo sysctl -w net.inet.ip.forwarding=0 >/dev/null
+    if [ -s "$FORWARD_FILE" ]; then
+        sudo sysctl -w "net.inet.ip.forwarding=$(cat "$FORWARD_FILE")" >/dev/null
+        rm -f "$FORWARD_FILE"
+    fi
     echo "==> off (pf itself left enabled for whoever else is using it)"
     ;;
 status)

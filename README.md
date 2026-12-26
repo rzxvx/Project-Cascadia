@@ -14,34 +14,54 @@ Photos and screenshots of every device: [gallery/](gallery/README.md).
 | Device | Model | Chip | What works | Start here |
 |---|---|---|---|---|
 | iPad mini 1 (Wi-Fi) | iPad2,5 / A1432 / p105ap | Apple A5 (S5L8942X) | Linux 6.12: both cores, both cameras, usb-host, touch, Wi-Fi, Bluetooth, speakers, battery, the GPU (OpenGL ES 2.0 / GL 2.1), a Wayland desktop (labwc); on the iPad's own NAND next to iOS 8.4.1 (the only version checked), started from the Cascadia app without a computer (or over the cable from an NFS root); iOS's files readable | [devices/a5](devices/a5/README.md) · [quickstart](devices/a5/docs/QUICKSTART.md) |
+| iPad 4 (Wi-Fi + Cellular) | iPad3,6 / P103AP | Apple A6X (S5L8955X) | Experimental: Linux 6.12 boots through clean DFU or kDFU, with RAM or NFS root; USB Ethernet/SSH, touch, on-screen keyboard and speakers work; Wi-Fi scans networks; Bluetooth HCI responds. Pairing, Wi-Fi association and GPU integration remain open | [iPad 4 quick start](devices/a6x/README.md#quick-start-ram-boot-over-usb) · [roadmap](devices/a6x/ROADMAP.md) |
 | iPad 2 (Wi-Fi) | iPad2,1 / A1395 / k93ap | Apple A5 (S5L8940X) | Linux 6.12: both cores, touch, Wi-Fi, Bluetooth, the speaker, headphones, the built-in and a headset's microphone, both cameras, the volume buttons, battery and charging, sensors (autorotate), the GPU, XFCE over NFS; boots from its jailbroken iOS without a computer | [K93 bring-up](devices/a5/docs/k93-bringup.md) |
 | iPhone XR | iPhone11,8 / N841AP | Apple A12 (T8020) | as its author reports it: Linux 7.3, framebuffer, touch, USB networking/SSH, Wi-Fi, UART Bluetooth, Debian/XFCE over NFS -- not built or tested by the maintainer | [devices/a12](devices/a12/README.md) · [Debian/XFCE](devices/a12/DEBIAN_XFCE_NFS.md) |
-| iPad 7 (Wi-Fi) | iPad7,11 / J171AP | Apple A10 (T8010) | an open boot chain (checkm8 by gaster, patched iBSS, m1n1, no checkra1n); Linux 7.2 over USB (shell, network, SSH), the internal NVMe (read-only), battery, multi-touch with the on-screen keyboard, Alpine on its own 10 GB partition next to iPadOS (APFS shrunk by iPadOS itself), the Mac's internet over USB, labwc (Wayland) drawn by the CPU, GPU, Wi-Fi and Bluetooth; sound and rotation in progress | [devices/a10](devices/a10/README.md) |
+| iPad 7 (Wi-Fi + Cellular) | iPad7,11 / J171AP + iPad7,12 / J172AP | Apple A10 (T8010) | an open boot chain (checkm8 by gaster, patched iBSS, m1n1, no checkra1n); Linux 7.2 over USB (shell, network, SSH), the internal NVMe (read-only), battery, multi-touch with the on-screen keyboard, Alpine on its own 10 GB partition next to iPadOS (APFS shrunk by iPadOS itself), the Mac's internet over USB, labwc (Wayland) drawn by the CPU, GPU, Wi-Fi and Bluetooth; sound and rotation in progress | [devices/a10](devices/a10/README.md) |
 | iPad 8 (Wi-Fi)  | iPad11,6 / A2270 / J171aAP | Apple A12 (T8020) | Contributor-tested Linux 7.3: native display/brightness, touch, USB networking/SSH, Wi-Fi, UART Bluetooth and G11 GPU-accelerated Omarchy over NFS. Internal-speaker audio and volume controls contributor-tested; sustained-rendering fix awaits hardware retest | [devices/a12](devices/a12/README.md) (`--device ipad8`) · [display](devices/a12/DISPLAY.md) · [GPU](devices/a12/GPU.md) · [audio](devices/a12/AUDIO.md) |
 | iPhone XS Max | iPhone11,6 / D331pAP | Apple A12 (T8020) | Linux 7.3: all six cores, display, touch, USB networking, Wi-Fi, Bluetooth. On [badapple](https://forgejo.toe.quest/kiki/badapple) also the internal storage as ext4, cpufreq and the GPU (OpenCL, OpenGL ES 2/3 and Vulkan, in progress) | [devices/a12](devices/a12/README.md#xs-max) (`A12_BOARD=d331p`) · [badapple](https://forgejo.toe.quest/kiki/badapple) |
 | iPhone 11 | iPhone12,1 / n104ap | Apple A13 (T8030) | Linux 7.2: all six cores, touch, Wi-Fi, Bluetooth, XFCE, the internal storage as Linux's disk, no cable after the boot | [devices/a13](devices/a13/README.md) · [quickstart](devices/a13/docs/QUICKSTART.md) |
 
 ## Using it
 
-One command for every device, from the repository's top:
+Run `./cascadia` to see the device table and examples. Device names are the
+first argument, independent of the chip family:
 
 ```bash
 git clone https://github.com/rzxvx/Project-Cascadia.git
 cd Project-Cascadia
-./cascadia a5 install         # iPad mini 1: everything, step by step
-./cascadia k93 firmware       # iPad 2 (experimental): then build and flash --kdfu, from
+./cascadia mini1 install      # iPad mini 1: full install, step by step
+./cascadia ipad2 firmware     # iPad 2 (experimental): then build and flash --kdfu, from
                               # its jailbroken iOS -- devices/a5/docs/k93-bringup.md
-./cascadia a12 doctor         # iPhone XR (experimental, contributed): its host requirements
-./cascadia a12 --device ipad8 doctor  # iPad 8 Wi-Fi (experimental, contributed)
-./cascadia a13 doctor         # iPhone 11: what this machine is missing
+./cascadia xr doctor          # iPhone XR (contributed): check host requirements
+./cascadia ipad8 doctor       # iPad 8 Wi-Fi (contributed)
+./cascadia xsmax doctor       # iPhone XS Max (contributed)
+./cascadia ipad7 doctor       # iPad 7: check host requirements
+./cascadia iphone11 doctor    # iPhone 11: check host requirements
+./cascadia ipad4 firmware     # iPad 4: find, download or select the P103 IPSW
+./cascadia ipad4 mtcal        # optional: this P103 panel's touch calibration from iOS
+./cascadia ipad4 bootchain    # derive patched iBSS/iBEC from an extracted P103 IPSW
+./cascadia ipad4 kernel       # fetch the P103 Linux 6.12 source tree
+./cascadia ipad4 doctor       # check P103 host tools and build inputs
+./cascadia ipad4 rootfs       # assemble the P103 Alpine RAM rootfs
+./cascadia ipad4 build        # compile P103 Linux, DeviceTree, loader and RAM bundle
+./cascadia ipad4 pwner        # prepare ipwnder for clean DFU on macOS (also done by boot)
+./cascadia ipad4 link         # set the host USB network address, wait for the iPad
+./cascadia ipad4 net status   # host internet-sharing state (on/off/status)
+./cascadia ipad4 nfs status   # host NFS export and next-boot root (on/off/status)
+./cascadia ipad4 flash        # clean DFU, runs ipwnder by default; requires P103 boot artifacts
+./cascadia ipad4 flash --kdfu # from jailbroken iOS, with a plaintext iBEC
 ```
 
-`./cascadia a5 …`, `./cascadia k93 …`, `./cascadia a12 …` and `./cascadia a13 …` are the device's own commands
-(`./cascadia a5` alone lists them). The device used last is remembered, so
-after the first one a plain `./cascadia build` means the same device again;
-`./cascadia device` shows or changes it. The quickstarts above walk through
-everything from a clean machine, on macOS or Linux (Debian / Ubuntu, Arch,
-Fedora).
+For a first iPad 4 RAM boot, follow the [P103 quick start](devices/a6x/README.md#quick-start-ram-boot-over-usb).
+Panel calibration is optional for USB/SSH; it is required for touch.
+
+Each device name routes to its hardware family's shared code. The previous
+SoC-style commands (`a5`, `k93`, `a10`, `a12`, `a13`) remain accepted aliases.
+The device used last is remembered, so after the first command a plain
+`./cascadia build` means the same device again; `./cascadia device` shows or
+changes the selection. Each available quickstart covers host setup on macOS or
+Linux (Debian / Ubuntu, Arch or Fedora) for its device profile.
 
 The iPad mini 1's kernel, desktop root and iOS app come ready-made from
 [Releases](https://github.com/rzxvx/Project-Cascadia/releases), so `install`
@@ -56,8 +76,8 @@ A5-based devices — beginning with the iPad mini 1 (iPad2,5), where no prior
 Linux port existed: postmarketOS covers A8+, Project Sandcastle targeted A10,
 and the A5 had been a blind spot. The goal is not just to boot Linux, but to
 build a foundation for later chips, documenting everything along the way,
-including the parts that did not work. The A13 (iPhone 11) is the second
-device.
+including the parts that did not work. The repository now includes device
+tracks for A5, A6X research, A10, A12 and A13 hardware.
 
 ## Repository layout
 
@@ -65,6 +85,8 @@ device.
 cascadia        the entry point: ./cascadia <device> <command>
 devices/a5/     the A5 tree (iPad mini 1, iPad 2): kernel patches, device
                 tree, initramfs, Mesa's GPU driver, tools, docs, research
+devices/a6x/    the A6X track (iPad 4 P103): firmware, source build,
+                RAM boot, host tools, roadmap and research notes
 devices/a12/    the A12 tree (iPhone XR, XS Max, iPad 8 Wi-Fi): shared
                 kernel, board-specific boot/DT/firmware, NFS roots, G11 GPU
 devices/a13/    the A13 tree (iPhone 11): m1n1 and kernel patches, boot,
@@ -72,10 +94,11 @@ devices/a13/    the A13 tree (iPhone 11): m1n1 and kernel patches, boot,
 gallery/        photos and screenshots, by device
 ```
 
-Each device's directory is self-contained, with its own README, quickstart,
-roadmap and research notes. Build products and Apple's files stay out of git:
-each tree builds into its own `build/`, and the boot chain is derived from an
-IPSW (or Apple's CDN) on your machine.
+Each chip-family directory keeps its shared code and device-specific notes;
+the available quickstarts and research guides are linked from its README.
+Build products and Apple's files stay out of git: each tree builds into its
+own `build/`, and the boot chain is derived from an IPSW (or Apple's CDN) on
+your machine.
 
 ## Roadmap
 
@@ -86,6 +109,12 @@ IPSW (or Apple's CDN) on your machine.
   2 done, phase 3 but for the NAND as Linux's storage -- headphones, the
   built-in and a headset's microphone and both cameras included.
   [devices/a5/docs/k93-bringup.md](devices/a5/docs/k93-bringup.md)
+- **iPad 4 Cellular (A6X)** — experimental P103 bring-up: the source-built
+  Linux 6.12 image boots through clean DFU or kDFU, from RAM or an NFS root.
+  USB/SSH, touch, the on-screen keyboard and speakers work; Wi-Fi scans nearby
+  networks. See [devices/a6x](devices/a6x/README.md), the
+  [roadmap](devices/a6x/ROADMAP.md) and
+  [P103 bring-up notes](devices/a6x/docs/research/p103-status.md).
 - **iPad 7 (A10)** — bring-up started 2026-11-22: Linux over USB with the
   NVMe, touch, Alpine on its own partition, Wi-Fi & Bluetooth, labwc and GPU up
   on an iPad7,11; Sound and more next
@@ -118,7 +147,6 @@ IPSW (or Apple's CDN) on your machine.
 In no particular order:
 - iPad 6 - A10 (2Gb ram)
 - iPad Air 2 — A8X
-- iPad 4 - A6X
 - iPad mini 4 — A8
 - iPad 3 - A5X
 - iPad mini 2 - A7
@@ -169,6 +197,8 @@ pretty far.
 - **Thomas Pornin** — BearSSL, the app's TLS (MIT)
 - **crystal-lized** — PPN NAND and Swiss FTL findings (iPhone 5) and the first
   writable path; the iPad mini 1 NAND driver is built on them
+- **danrogit** — substantial A6X/iPad 4 P103 board and bring-up groundwork in
+  the [`cascadia-ipad4-a6x` fork](https://github.com/danrogit/cascadia-ipad4-a6x/tree/ipad4-p103)
 
 The A13 track's own credits (m1n1, Hoolock, Asahi Linux, usbliter8) are in
 [devices/a13/README.md](devices/a13/README.md), the A12 track's in

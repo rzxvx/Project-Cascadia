@@ -73,6 +73,7 @@ echo "==> ok: $checked ARM binaries"
 echo "==> installing into $TREE"
 ( cd "$EX" && find . \( -type f -o -type l \) -print | while read -r f; do
     mkdir -p "$TREE/$(dirname "$f")"
-    cp -a "$f" "$TREE/$f"
+    # A previous run may have installed a file without owner write permission.
+    cp -a -f "$f" "$TREE/$f"
 done )
 echo "==> done.  Rebuild to embed:  ./cascadia a5 build"

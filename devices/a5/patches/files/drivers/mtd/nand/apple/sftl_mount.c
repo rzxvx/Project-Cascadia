@@ -431,9 +431,12 @@ static int context_try(struct sftl *fs, u32 sb)
 				false, pagebuf + i * SFTL_PAGE_SIZE,
 				pagebuf + SFTL_CTX_PAGES * SFTL_PAGE_SIZE +
 				i * SFTL_META_PAGE, &st);
-		if (ret)
+		if (ret) {
+			sftl_warn("context sb %u page %u: read error %d", sb, row, ret);
 			goto out;
+		}
 		if (!status_ok(st)) {
+			sftl_warn("context sb %u page %u: status %#x", sb, row, st);
 			ret = -EIO;
 			goto out;
 		}
@@ -449,6 +452,7 @@ static int context_try(struct sftl *fs, u32 sb)
 		}
 		if (meta[0] != SFTL_MT_CONTEXT || meta[1] != ctx_flag[sec] ||
 		    sftl_get48(meta + 2) != base + i) {
+			sftl_warn("context sb %u LBA %u: metadata mismatch", sb, i);
 			ret = -EIO;
 			goto out;
 		}
@@ -513,8 +517,11 @@ static int context_try(struct sftl *fs, u32 sb)
 				if (slot == 0) {
 					ret = read_page(fs, bank, sb, page, false, fs->io_data,
 							fs->io_meta, &st);
-					if (ret)
+					if (ret) {
+						sftl_warn("context sb %u page %u: read error %d",
+							  sb, o / SFTL_LBAS_PER_PAGE, ret);
 						goto out;
+					}
 					if (!status_ok(st))
 						break;
 				}
@@ -531,8 +538,10 @@ static int context_try(struct sftl *fs, u32 sb)
 			if (ended)
 				continue;
 			ret = tree_ingest(fs, img, &cursor, &runs);
-			if (ret)
+			if (ret) {
+				sftl_warn("context sb %u tree LBA %u: ingest failed (%d)", sb, t, ret);
 				goto out;
+			}
 			used++;
 		}
 		fs->ctx_lbas = SFTL_CTX_TREE_VBA + t;

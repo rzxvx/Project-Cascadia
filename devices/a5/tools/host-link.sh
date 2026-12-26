@@ -28,7 +28,7 @@
 # knows.  The Linux branch has not met real hardware yet.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${CASCADIA_DEVICE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 IP_HOST="${IP_HOST:-10.55.0.1}"
 IP_DEV="${IP_DEV:-10.55.0.2}"
 LINK_WAIT="${LINK_WAIT:-180}"
@@ -155,5 +155,5 @@ else
 fi
 echo "       The ACM console needs no address at all:" >&2
 echo "         ls /dev/cu.usbmodem* /dev/ttyACM* 2>/dev/null;  screen <that> 115200" >&2
-echo "       and from there:  ip addr show usb0;  dmesg | grep P105:" >&2
+echo "       and from there:  ip addr show usb0;  dmesg | grep -i ${BOARD:-p105}:" >&2
 exit 1

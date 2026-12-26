@@ -27,7 +27,7 @@ Same order as the iPad mini 1. Each step notes what already exists (Hoolock
 - [x] Working tick (arch timer), wall clock from the PMIC RTC.
 - [x] A root file system beyond the initramfs: Alpine 3.24 over NFS from the
       Mac, `apk` through the Mac's NAT.
-- [x] One host command to boot: `./cascadia a13` (doctor, build, pack, boot,
+- [x] One host command to boot: `./cascadia iphone11` (doctor, build, pack, boot,
       nfs, net, release), macOS and Linux.
 
 ## Phase 3 — Hardware, in A5 order

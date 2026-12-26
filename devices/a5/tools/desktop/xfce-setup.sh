@@ -46,7 +46,7 @@ set -e
 # thumbnails), and tumbler alone drags in WebKit, GStreamer, FFmpeg, a speech
 # synthesizer, poppler and gnome-keyring (~200 MB) for previews in Thunar.
 apk add --no-progress xorg-server xf86-video-fbdev xf86-input-libinput eudev \
-    xinit exo garcon libxfce4ui libxfce4util libxfce4windowing thunar thunar-volman \
+    xinit dbus exo garcon libxfce4ui libxfce4util libxfce4windowing thunar thunar-volman \
     xfce4-appfinder xfce4-panel xfce4-power-manager xfce4-session xfce4-settings \
     xfconf xfdesktop xfwm4 font-dejavu xfce4-terminal svkbd touchegg xrandr xinput
 
@@ -111,7 +111,10 @@ system_bus_ready() {
         --reply-timeout=2000 --dest=org.freedesktop.DBus \
         /org/freedesktop/DBus org.freedesktop.DBus.ListNames >/dev/null 2>&1
 }
-if ! system_bus_ready; then
+if command -v cascadia-system-bus >/dev/null; then
+    cascadia-system-bus || exit 1
+elif ! system_bus_ready; then
+    # Older boot images lack the shared starter.
     # Alpine's system.conf uses this pid file. Never replace a live or
     # ambiguous owner, and never kill a bus to make desktop startup succeed.
     if [ -e /run/dbus/dbus.pid ]; then
@@ -233,7 +236,17 @@ done
 [ -n "$placed" ] || args="$args -t int -s $new"
 # shellcheck disable=SC2086
 xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids $args
-xfce4-panel -r
+# Autorotate also restarts the panel. Wait for it to answer again, then
+# request the restart without a reply, which can get lost as it exits.
+n=0
+until dbus-send --session --print-reply --reply-timeout=500 \
+        --dest=org.xfce.Panel /org/xfce/Panel \
+        org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; do
+    n=$((n + 1)); [ "$n" -ge 40 ] && exit 0
+    sleep 0.5
+done
+dbus-send --session --type=method_call --dest=org.xfce.Panel /org/xfce/Panel \
+    org.xfce.Panel.Terminate boolean:true
 END
 chmod 755 /usr/local/bin/kbd-toggle /usr/local/bin/desktop-xfce /usr/local/bin/cascadia-xfce-firstrun
 # The first version of this script called it cascadia-panel-kbd.

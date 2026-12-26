@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# P103 / iPad 4 (Wi-Fi + Cellular, A6X) command entry point.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$ROOT/../.." && pwd)"
+IPSW_NAME="iPad3,6_8.4.1_12H321_Restore.ipsw"
+IPSW_URL="https://secure-appldnld.apple.com/ios8.4.1/031-31187-20150812-751A8A7E-3C8F-11E5-B300-B71A3A53DB92/iPad3%2C6_8.4.1_12H321_Restore.ipsw"
+IPSW_SHA1="ebafd3826dc6299dcbbed56459ce8661379d935d"
+
+fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
+say() { printf '==> %s\n' "$*"; }
+
+usage() {
+    cat <<'EOF'
+iPad 4 P103 (iPad3,6, A6X) — experimental
+
+Usage: ./cascadia ipad4 <command> [arguments]
+
+Commands:
+  status                    show the current P103 bring-up state
+  doctor                    check host tools and P103 build inputs
+  firmware [IPSW]           select/extract the iOS 8.4.1 IPSW and patch iBSS/iBEC
+  mtcal                     capture this panel's calibration from jailbroken iOS
+  bootchain                 patch the P103 iBSS/iBEC from extracted stock images
+  kernel                    fetch the pinned Linux 6.12 source into devices/a6x/build
+  rootfs                    assemble the P103 Alpine RAM rootfs with touch and SSH
+  build [-j N]              build the P103 kernel, DTB, loader and RAM bundle
+  pwner                     download/cache ipwnder for clean DFU on macOS
+  link                      configure the host side of the P103 USB network
+  net on|off|status         share or stop sharing host internet
+  nfs on|off|status         export the P103 root over USB NFS
+  flash [--kdfu]           boot from clean DFU with ipwnder (or iOS with --kdfu)
+  boot [--kdfu]            alias for flash
+  help                      show this help
+
+Without IPSW, the command first looks for
+iPad3,6_8.4.1_12H321_Restore.ipsw here. If missing, it offers to download it
+or choose a folder containing it.
+Firmware outputs stay in ignored devices/a6x/build/firmware/.
+EOF
+}
+
+cmd_status() {
+    cat <<'EOF'
+iPad 4 Wi-Fi + Cellular (iPad3,6 / P103AP, A6X): experimental.
+The main-tree Linux 6.12 image boots from RAM over USB Ethernet/SSH on P103.
+Touch events were confirmed with a calibrated earlier image; touch on the new
+source-built image and the full one-command DFU boot still need a repeat test.
+Without panel calibration, the build provides USB/SSH and leaves touch off.
+Other peripherals remain experimental.
+See devices/a6x/README.md and devices/a6x/ROADMAP.md.
+EOF
+}
+
+cmd_firmware() {
+    [ "$#" -le 1 ] || fail "usage: ./cascadia ipad4 firmware [path/to/iPad3,6_8.4.1_12H321_Restore.ipsw]"
+    local ipsw_path image
+    ipsw_path="${IPSW:-${1:-}}"
+    if [ -z "$ipsw_path" ] && [ -f "$ROOT/$IPSW_NAME" ]; then
+        ipsw_path="$ROOT/$IPSW_NAME"
+        say "found $IPSW_NAME in devices/a6x"
+    fi
+
+    if [ -z "$ipsw_path" ]; then
+        [ -t 0 ] || fail "no $IPSW_NAME in devices/a6x; run this command in a terminal to download it or choose its folder"
+        echo "No $IPSW_NAME found in $ROOT (about 1.72 GB)."
+        echo "  1) Download it from Apple's server into devices/a6x"
+        echo "  2) Choose a folder that already contains it"
+        local choice
+        read -r -p "Choose [1/2, q to cancel]: " choice || choice=q
+        case "$choice" in
+            1|d|D)
+                command -v curl >/dev/null 2>&1 || fail "curl is required to download the IPSW"
+                local part="$ROOT/$IPSW_NAME.part"
+                say "downloading $IPSW_NAME from Apple (about 1.72 GB)"
+                curl -fL -C - --retry 3 --retry-delay 3 -o "$part" "$IPSW_URL" \
+                    || fail "download stopped; run ./cascadia ipad4 firmware again to resume it"
+                local got_sha
+                got_sha="$(python3 -c 'import hashlib,sys; h=hashlib.sha1(); f=open(sys.argv[1],"rb"); [h.update(b) for b in iter(lambda:f.read(4*1024*1024),b"")]; print(h.hexdigest())' "$part")"
+                [ "$got_sha" = "$IPSW_SHA1" ] || fail "download SHA-1 mismatch; expected $IPSW_SHA1, got $got_sha"
+                mv "$part" "$ROOT/$IPSW_NAME"
+                ipsw_path="$ROOT/$IPSW_NAME"
+                ;;
+            2|f|F)
+                local folder=""
+                case "$(uname -s)" in
+                    Darwin)
+                        folder="$(osascript -e 'POSIX path of (choose folder with prompt "Choose the folder containing iPad3,6_8.4.1_12H321_Restore.ipsw")' 2>/dev/null || true)"
+                        ;;
+                    Linux)
+                        if command -v zenity >/dev/null 2>&1; then
+                            folder="$(zenity --file-selection --directory --title='Choose folder containing the iPad 4 IPSW' 2>/dev/null || true)"
+                        elif command -v kdialog >/dev/null 2>&1; then
+                            folder="$(kdialog --getexistingdirectory "$PWD" --title 'Choose folder containing the iPad 4 IPSW' 2>/dev/null || true)"
+                        fi
+                        ;;
+                esac
+                if [ -z "$folder" ]; then
+                    read -r -p "Folder path (empty to cancel): " folder || folder=""
+                fi
+                [ -n "$folder" ] || fail "folder selection cancelled"
+                ipsw_path="$folder/$IPSW_NAME"
+                [ -f "$ipsw_path" ] || fail "no $IPSW_NAME in $folder"
+                ;;
+            *) fail "cancelled; pass an IPSW path or run the command again" ;;
+        esac
+    fi
+
+    [ -f "$ipsw_path" ] || fail "no IPSW at $ipsw_path"
+    ipsw_path="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$ipsw_path")"
+
+    # Share the repository's existing Python/AES image with the A5 firmware
+    # tools. The P103 extractor itself and all outputs live under devices/a6x.
+    image="${IMAGE:-cascadia-build}"
+    IMAGE="$image" bash "$REPO/devices/a5/cascadia" image >/dev/null
+    say "P103 IPSW: $ipsw_path"
+    if [ "$(uname -s)" = Linux ]; then
+        docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$REPO":/cascadia -v "$ipsw_path":/ipsw.ipsw:ro -w /cascadia \
+            "$image" python3 devices/a6x/scripts/extract-firmware.py \
+            /ipsw.ipsw /cascadia/devices/a6x/build/firmware
+    else
+        docker run --rm \
+            -v "$REPO":/cascadia -v "$ipsw_path":/ipsw.ipsw:ro -w /cascadia \
+            "$image" python3 devices/a6x/scripts/extract-firmware.py \
+            /ipsw.ipsw /cascadia/devices/a6x/build/firmware
+    fi
+    cmd_bootchain
+}
+
+cmd_bootchain() {
+    local image="${IMAGE:-cascadia-build}"
+    IMAGE="$image" bash "$REPO/devices/a5/cascadia" image >/dev/null
+    if [ "$(uname -s)" = Linux ]; then
+        docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$REPO":/cascadia -w /cascadia "$image" \
+            python3 devices/a6x/scripts/prepare-boot-chain.py
+    else
+        docker run --rm -v "$REPO":/cascadia -w /cascadia "$image" \
+            python3 devices/a6x/scripts/prepare-boot-chain.py
+    fi
+}
+
+cmd_kernel() {
+    bash "$ROOT/scripts/fetch-kernel.sh"
+}
+
+cmd_doctor() {
+    bash "$ROOT/scripts/doctor.sh"
+}
+
+cmd_rootfs() {
+    bash "$ROOT/scripts/build-rootfs.sh"
+}
+
+cmd_mtcal() {
+    bash "$ROOT/scripts/mtcal.sh"
+}
+
+cmd_build() {
+    bash "$ROOT/scripts/build.sh" "$@"
+}
+
+cmd_pwner() {
+    python3 "$ROOT/scripts/ipwnder.py"
+}
+
+host_tool() {
+    local name="$1"
+    case "$(uname -s)" in
+        Darwin) printf '%s\n' "$REPO/devices/a5/tools/mac-$name.sh" ;;
+        Linux) printf '%s\n' "$REPO/devices/a5/tools/linux-$name.sh" ;;
+        *) fail "host networking is supported on macOS and Linux" ;;
+    esac
+}
+
+cmd_link() {
+    BOARD=p103 CASCADIA_DEVICE_ROOT="$ROOT" \
+        bash "$REPO/devices/a5/tools/host-link.sh"
+}
+
+cmd_net() {
+    [ "$#" -eq 1 ] || fail 'usage: ./cascadia ipad4 net on|off|status'
+    case "$1" in on|off|status) ;; *) fail 'usage: ./cascadia ipad4 net on|off|status' ;; esac
+    BOARD=p103 CASCADIA_DEVICE_ROOT="$ROOT" \
+    CASCADIA_PF_ANCHOR=com.apple/cascadia-ipad4 \
+    CASCADIA_PF_RULES=/etc/pf.anchors/cascadia-ipad4 \
+    CASCADIA_PF_TOKENFILE="${TMPDIR:-/tmp}/cascadia-ipad4-pf.token" \
+    CASCADIA_FORWARD_FILE="${TMPDIR:-/tmp}/cascadia-ipad4-ip-forwarding" \
+    CASCADIA_NET_TAG=cascadia_ipad4 \
+    CASCADIA_NET_STATE="${XDG_RUNTIME_DIR:-/tmp}/cascadia-ipad4-ip_forward" \
+        bash "$(host_tool share-internet)" "$1"
+}
+
+cmd_nfs() {
+    [ "$#" -eq 1 ] || fail 'usage: ./cascadia ipad4 nfs on|off|status'
+    case "$1" in on|off|status) ;; *) fail 'usage: ./cascadia ipad4 nfs on|off|status' ;; esac
+    local dst
+    if [ "$(uname -s)" = Darwin ]; then
+        dst="${DST:-$HOME/cascadia-ipad4-root}"
+    else
+        dst="${DST:-/srv/cascadia-ipad4-root}"
+    fi
+    BOARD=p103 CASCADIA_DEVICE_ROOT="$ROOT" CASCADIA_NFS_STAGE2=p103-stage2 \
+    CASCADIA_COMMAND_DEVICE=ipad4 \
+    CASCADIA_NFS_EXPORTS=/etc/exports.d/cascadia-ipad4.exports \
+    BOARD_KEEP="$ROOT/build/keep" SRC="$ROOT/build/initramfs-root" \
+    DST="$dst" DESKTOP=0 \
+        bash "$(host_tool nfs-export)" "$1"
+}
+
+cmd_flash() {
+    bash "$ROOT/scripts/flash.sh" "$@"
+}
+
+case "${1:-help}" in
+    status) shift; [ "$#" -eq 0 ] || fail "usage: ./cascadia ipad4 status"; cmd_status ;;
+    doctor) shift; [ "$#" -eq 0 ] || fail "usage: ./cascadia ipad4 doctor"; cmd_doctor ;;
+    firmware) shift; cmd_firmware "$@" ;;
+    mtcal) shift; [ "$#" -eq 0 ] || fail 'usage: ./cascadia ipad4 mtcal'; cmd_mtcal ;;
+    bootchain) shift; [ "$#" -eq 0 ] || fail 'usage: ./cascadia ipad4 bootchain'; cmd_bootchain ;;
+    kernel) shift; [ "$#" -eq 0 ] || fail "usage: ./cascadia ipad4 kernel"; cmd_kernel ;;
+    rootfs) shift; [ "$#" -eq 0 ] || fail "usage: ./cascadia ipad4 rootfs"; cmd_rootfs ;;
+    build) shift; cmd_build "$@" ;;
+    pwner) shift; [ "$#" -eq 0 ] || fail 'usage: ./cascadia ipad4 pwner'; cmd_pwner ;;
+    link) shift; [ "$#" -eq 0 ] || fail 'usage: ./cascadia ipad4 link'; cmd_link ;;
+    net) shift; cmd_net "$@" ;;
+    nfs) shift; cmd_nfs "$@" ;;
+    flash) shift; cmd_flash "$@" ;;
+    boot) shift; cmd_flash "$@" ;;
+    help|-h|--help) [ "$#" -le 1 ] || fail 'help takes no arguments'; usage ;;
+    *) fail "unknown P103 command '$1' (try: ./cascadia ipad4 help)" ;;
+esac

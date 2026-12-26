@@ -19,8 +19,10 @@ hundreds of MB, and every version would stay in the history for good.
 Standard library only.
 """
 import hashlib
+import http.client
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -82,20 +84,40 @@ def fetch(url, path, size):
         req = urllib.request.Request(url, headers={'Range': 'bytes=%d-' % have} if have else {})
         try:
             with urllib.request.urlopen(req, timeout=60, context=TLS) as r, open(part, 'ab' if have else 'wb') as f:
-                if have and r.status != 206:           # no ranges: start again
-                    f.truncate(0); have = 0
+                end = size
+                if r.status == 206:
+                    m = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+|\*)', r.headers.get('Content-Range') or '')
+                    if (not m or int(m[1]) != have or not have <= int(m[2]) < size
+                            or m[3] not in ('*', str(size))):
+                        raise OSError('unexpected Content-Range')
+                    end = int(m[2]) + 1
+                elif r.status != 200:
+                    raise OSError('unexpected HTTP status %s' % r.status)
+                restart = bool(have) and r.status == 200  # ignored Range
                 t0, last = time.time(), 0
-                while True:
+                while restart or have < end:
                     b = r.read(CHUNK)
                     if not b:
                         break
-                    f.write(b); have += len(b)
+                    next_offset = (0 if restart else have) + len(b)
+                    if next_offset > end or (next_offset == end and r.read(1)):
+                        raise OSError('more bytes than expected')
+                    if restart:                     # keep the prefix on an empty reply
+                        f.truncate(0)
+                        restart = False
+                    f.write(b)
+                    have = next_offset
                     if time.time() - last > 0.5 or have == size:
                         last = time.time()
                         rate = have / max(time.time() - t0, 0.1) / 1048576
                         sys.stderr.write('\r    %s  %5.1f%%  %6.1f MB  %5.1f MB/s ' % (
                             os.path.basename(path), 100.0 * have / size, have / 1048576, rate))
-        except (OSError, urllib.error.URLError) as e:
+            # EOF can arrive without an error. A complete, capped 206 range
+            # advances the offset normally and should not use a retry.
+            if have < end:
+                raise OSError('short download (%d of %d bytes)' % (have, size))
+        except (OSError, http.client.HTTPException) as e:
+            have = os.path.getsize(part) if os.path.exists(part) else 0
             if 'CERTIFICATE_VERIFY_FAILED' in str(e):  # (no try of it again helps)
                 sys.stderr.write('\n')
                 fail('%s: %s\n    This Python trusts no certificate authority.  On macOS, with Python '

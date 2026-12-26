@@ -34,11 +34,13 @@
  * drawn turned into the overlay.
  *
  * The touches: the touchscreen is grabbed (EVIOCGRAB) while the controls
- * show.  The fingers that are not the controller's go on to a touchscreen
- * of its own (uinput, "screenpad touch") in the turned screen's
- * coordinates, so X, which maps a new touchscreen to its whole screen,
- * needs no turn for it.  Keys go out of a uinput keyboard; the gamepad is
- * a uinput Xbox 360 pad (its IDs and layout), so SDL maps it as one.
+ * show, and they show only with no finger on the glass, which they wait
+ * for (show).  The fingers that are not the controller's go on to a
+ * touchscreen of its own (uinput, "screenpad touch") in the turned
+ * screen's coordinates, so X, which maps a new touchscreen to its whole
+ * screen, needs no turn for it.  Keys go out of a uinput keyboard; the
+ * gamepad is a uinput Xbox 360 pad (its IDs and layout), so SDL maps it
+ * as one.
  *
  * SIGUSR1 sets the controls aside -- hidden, the touchscreen and the overlay
  * let go -- and SIGUSR2 brings them back: task-killer does both around its
@@ -86,6 +88,7 @@
 
 #define MAX_CONTROLS	48
 #define NSLOTS		10
+#define LIFT_WAIT	1.5	/* s: the longest the controls wait for the glass */
 #define CLONE_MAX	4095	/* the touch clone's axes: the turned screen, 0..4095 */
 #define OV_PITCH	4096	/* the overlay buffer: 1024 pixels a line, either way */
 #define OV_LINES	1024
@@ -1190,6 +1193,22 @@ static struct finger {
 } F[NSLOTS];
 static int cur_slot, clone_touch;
 
+/* how many fingers are on the glass now, as the kernel has them */
+static int fingers_on(void)
+{
+	struct { __u32 code; __s32 id[NSLOTS]; } q;
+	int n = 0;
+
+	q.code = ABS_MT_TRACKING_ID;
+	for (int s = 0; s < NSLOTS; s++)
+		q.id[s] = -1;		/* (the kernel fills only the slots it has) */
+	if (ioctl(ts, EVIOCGMTSLOTS(sizeof(q)), &q) < 0)
+		return 0;
+	for (int s = 0; s < NSLOTS; s++)
+		n += q.id[s] >= 0;
+	return n;
+}
+
 static int is_touch(int fd)
 {
 	unsigned long abs[ABS_CNT / (8 * sizeof(long)) + 1] = { 0 };
@@ -1458,9 +1477,13 @@ static void touch_read(void)
 		}
 }
 
+static double lift_from;	/* since when the controls wait for the glass */
+
 /* show or hide, as the screen is now */
 static void show(int on)
 {
+	if (!on)
+		lift_from = 0;
 	if (on == shown)
 		return;
 	if (!on) {
@@ -1478,8 +1501,33 @@ static void show(int on)
 		shown = 0;
 		return;
 	}
-	if (!grabbed && !ioctl(ts, EVIOCGRAB, 1))
-		grabbed = 1;
+	if (!grabbed) {
+		/* A finger on the glass now would lift into the grab alone, and
+		 * the compositor, which saw it land, would have it down from then
+		 * on: libinput until the next touch, which it drops, and labwc
+		 * then takes every touch on a window's title bar for a click where
+		 * the pointer last was.  So the controls wait for the glass to be
+		 * clear, LIFT_WAIT at most (screen_check comes back every 0.25 s),
+		 * and look again once grabbed, for a finger that landed between. */
+		double t = now();
+
+		if (!lift_from)
+			lift_from = t;
+		if (t - lift_from < LIFT_WAIT && fingers_on()) {
+			if (t == lift_from)
+				fputs("screenpad: a finger on the glass: the controls wait for it to lift\n",
+				      stderr);
+			return;
+		}
+		if (!ioctl(ts, EVIOCGRAB, 1))
+			grabbed = 1;
+		if (grabbed && t - lift_from < LIFT_WAIT && fingers_on()) {
+			if (!ioctl(ts, EVIOCGRAB, 0))
+				grabbed = 0;
+			return;
+		}
+	}
+	lift_from = 0;
 	/* the fingers down now are the system's until they lift */
 	for (int s = 0; s < NSLOTS; s++)
 		F[s].down = F[s].mine = 0, F[s].id = -1;

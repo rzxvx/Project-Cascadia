@@ -2,7 +2,7 @@
 
 | File | What it is |
 |---|---|
-| `QUICKSTART.md` | From a clean machine to Linux on the iPad (on its own NAND beside iOS, started from the Cascadia app, or over the cable from an NFS root): what hardware is needed, `./cascadia a5 install`, the boot chain, flashing, the desktop, and a table of what the failures look like. |
+| `QUICKSTART.md` | From a clean machine to Linux on the iPad (on its own NAND beside iOS, started from the Cascadia app, or over the cable from an NFS root): what hardware is needed, `./cascadia mini1 install`, the boot chain, flashing, the desktop, and a table of what the failures look like. |
 | `GPU.md` | The GPU: its OpenGL, the demos, SuperTux, how the driver works. |
 | `CASCADIA-CHEATSHEET.md` | The working reference: boot chain, flash procedure, every address, every driver, and the full log of what was tried and what it did. Start here. |
 | `k93-bringup.md` | The iPad 2 Wi-Fi (iPad2,1 / K93AP): how it differs from the mini, what works, the boot from iOS without a computer (and its dark screen), a second iPad 2 (iOS 8.4.1, PPN flash), touch, Wi-Fi, the GPU, audio. |
