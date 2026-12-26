@@ -12,9 +12,20 @@ B = "02:00:00:00:BB:02"
 ONE = f"Device {A} Kitchen Keys"
 TWO = f"Device {B} Other Keys"
 BOTH = ONE + "\n" + TWO
+TIMEOUT = r"""#!/bin/sh
+[ "$1" = -s ] && [ "$2" = KILL ] && [ "$4" = bluetoothctl ] || exit 1
+printf '%s %s\n' "$5" "$3" >> limits
+shift 3
+exec "$@"
+"""
 CTL = r"""#!/bin/sh
-[ "$1" = --timeout ] || exit 1
-shift 2
+if [ "$1" = --timeout ]; then
+    [ "$3" = scan ] || exit 1
+    printf 'scan %s\n' "$2" >> limits
+    shift 2
+elif [ "$1" = scan ]; then
+    exit 1
+fi
 printf '%s\n' "$*" >> events
 case "$1" in
     devices)
@@ -41,9 +52,10 @@ class Bluetooth(unittest.TestCase):
         self.root = Path(folder.name)
         for name in ("grep", "tr", "awk", "sed", "head", "sort"):
             (self.root / name).symlink_to(shutil.which(name))
-        ctl = self.root / "bluetoothctl"
-        ctl.write_text(CTL)
-        ctl.chmod(0o700)
+        for name, script in (("bluetoothctl", CTL), ("timeout", TIMEOUT)):
+            tool = self.root / name
+            tool.write_text(script)
+            tool.chmod(0o700)
         # Keep lookup, address validation, info polling and the actual dispatch.
         # Do not invoke any service startup, device operation or pairing agent.
         code = SCRIPT.read_text()
@@ -59,6 +71,7 @@ class Bluetooth(unittest.TestCase):
         env.setdefault("LIST", BOTH)
         path = self.root / "events"
         path.write_text("")
+        (self.root / "limits").write_text("")
         for flag in ("scanned", "removed"):
             (self.root / flag).unlink(missing_ok=True)
         result = subprocess.run(["/bin/sh", "bluetooth", *args], cwd=self.root,
@@ -68,6 +81,15 @@ class Bluetooth(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if ok else 1,
                          (result.stdout, result.stderr, self.events))
         return result.stdout + result.stderr
+
+    def test_only_scans_hold_bluetoothctl_open(self):
+        limits = self.root / "limits"
+        self.run_bt("scan", "7", LIST="")
+        self.assertEqual(limits.read_text().splitlines(), ["scan 7", "devices 5", "show 5"])
+        self.run_bt("connect", A)
+        self.assertEqual(limits.read_text().splitlines(), ["info 5", "connect 15", "info 5"])
+        self.run_bt("forget", A, AFTER=TWO)
+        self.assertEqual(limits.read_text().splitlines(), ["info 5", "remove 10", "devices 5"])
 
     def test_case_insensitive_literal_and_deduplication(self):
         row = rf"Device {A.lower()} AA \n .*[x] $()"
