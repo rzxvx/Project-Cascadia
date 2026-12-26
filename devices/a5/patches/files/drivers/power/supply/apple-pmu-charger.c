@@ -32,8 +32,11 @@
  * input_current_limit.
  *
  * The rules this file keeps:
- *  - 0x3d is the only register it writes.  pmu_chg_write() refuses any
- *    other.  It never reads 0x01..0x09: those clear on read.
+ *  - pmu_chg_write() only writes 0x3d; pmu_chg_clear_inhibit() runs at most
+ *    once after an unplugged boot (when armed, online, and battery temp is
+ *    valid and cool) to clear iBEC's startup-inherited inhibit bits (0x1b
+ *    bit 2, 0x1c bit 7, 0x3f bit 7).  Any inhibit asserted later in a
+ *    session is left untouched.  It never reads 0x01..0x09 (clear on read).
  *  - It writes nothing until armed (module parameter, default off); until
  *    then it logs what it would do.  Disarming puts back the value it found
  *    at probe.
@@ -56,7 +59,13 @@
 
 #define PMU_STATUS0		0x0a	/* bit 6: VBUS there */
 #define PMU_STATUS0_VBUS	BIT(6)
-#define PMU_ILIM		0x3d	/* the only register written */
+#define PMU_SUSPEND_A		0x1b	/* bit 2: USB input suspend (set by iBEC when booted unplugged) */
+#define PMU_SUSPEND_A_USB	BIT(2)
+#define PMU_SUSPEND_B		0x1c	/* bit 7: USB input suspend pair */
+#define PMU_SUSPEND_B_USB	BIT(7)
+#define PMU_ILIM		0x3d	/* USB input current limit */
+#define PMU_CHG_CTRL		0x3f	/* bit 7: charger disable (set by iBEC when booted unplugged) */
+#define PMU_CHG_CTRL_DISABLE	BIT(7)
 
 #define ILIM_MIN_CODE		0x02	/* < 100 mA; also the PMU's own sag value */
 #define ILIM_STEP		8	/* codes per ramp step, 100 mA */
@@ -89,6 +98,7 @@ struct pmu_chg {
 	bool online;
 	bool was_armed;
 	bool hot;
+	bool startup_inhibit_pending;	/* booted unplugged: clear iBEC inhibit once */
 	u8 logged_code;			/* last "would set" logged, to say it once */
 };
 
@@ -141,6 +151,40 @@ static int pmu_chg_read(struct pmu_chg *c, unsigned int reg, u8 *val)
 	if (!ret)
 		*val = v;
 	return ret;
+}
+
+/* On an untethered (unplugged) boot, iBEC sets USB input-suspend (0x1b bit 2,
+ * 0x1c bit 7) and charger-disable (0x3f bit 7: 0xbf vs 0x3f).  Clear those
+ * startup-inherited inhibit bits once when VBUS appears and temperature is
+ * valid/cool so raising 0x3d actually charges the battery, matching iBEC's
+ * plugged-in handover state without overriding any inhibit asserted later. */
+static int pmu_chg_clear_inhibit_bit(struct pmu_chg *c, unsigned int reg, u8 mask)
+{
+	u8 val, next;
+	int ret;
+
+	ret = pmu_chg_read(c, reg, &val);
+	if (ret)
+		return ret;
+	if (!(val & mask))
+		return 0;
+	next = val & ~mask;
+	ret = regmap_write(c->map, reg, next);
+	if (!ret)
+		dev_info(c->dev, "cleared untethered-boot inhibit 0x%02x: 0x%02x -> 0x%02x\n",
+			 reg, val, next);
+	return ret;
+}
+
+static void pmu_chg_clear_inhibit(struct pmu_chg *c)
+{
+	int ret = 0;
+
+	ret |= pmu_chg_clear_inhibit_bit(c, PMU_SUSPEND_A, PMU_SUSPEND_A_USB);
+	ret |= pmu_chg_clear_inhibit_bit(c, PMU_SUSPEND_B, PMU_SUSPEND_B_USB);
+	ret |= pmu_chg_clear_inhibit_bit(c, PMU_CHG_CTRL, PMU_CHG_CTRL_DISABLE);
+	if (!ret)
+		c->startup_inhibit_pending = false;
 }
 
 static void pmu_chg_sagged(struct pmu_chg *c, u8 at)
@@ -259,6 +303,8 @@ static void pmu_chg_work(struct work_struct *w)
 		goto out;
 	}
 	c->was_armed = true;
+	if (c->startup_inhibit_pending && !c->hot)
+		pmu_chg_clear_inhibit(c);
 
 	/* steady state: the PMU dropped what we set, so the source sagged */
 	if (cur == ILIM_MIN_CODE && c->last_written > ILIM_MIN_CODE) {
@@ -353,6 +399,7 @@ static int pmu_chg_probe(struct platform_device *pdev)
 	if (pmu_chg_read(c, PMU_ILIM, &c->probe_code) || pmu_chg_read(c, PMU_STATUS0, &st))
 		return -EIO;
 	c->online = st & PMU_STATUS0_VBUS;
+	c->startup_inhibit_pending = !c->online;
 
 	cfg.drv_data = c;
 	cfg.of_node = pdev->dev.of_node;

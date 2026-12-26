@@ -63,15 +63,21 @@ union power_supply_propval {int intval;};
 static struct delayed_work *to_delayed_work(struct work_struct *w) {return container_of(w,struct delayed_work,work);}
 static void mutex_lock(struct mutex *m) {assert(!m->held);m->held=1;}
 static void mutex_unlock(struct mutex *m) {assert(m->held);m->held=0;}
-static int writes, reads, fail_write, fail_read, missing, temp_error;
+static int writes, reads, inhibit_writes, inhibit_reads, fail_write, fail_read, missing, temp_error;
 static int temperature=250, put_count, scheduled;
 static u8 regs[256];
 static struct power_supply battery;
 static int regmap_write(struct regmap *m,unsigned int r,unsigned int v) {
- (void)m;assert(r==0x3d);writes++;if(fail_write)return -EIO;regs[r]=v;return 0;
+ (void)m;assert(r==0x3d||r==0x1b||r==0x1c||r==0x3f);writes++;
+ if(r!=0x3d)inhibit_writes++;
+ if(fail_write)return -EIO;
+ regs[r]=v;return 0;
 }
 static int regmap_read(struct regmap *m,unsigned int r,unsigned int *v) {
- (void)m;assert(r==0x3d||r==0x0a);reads++;if(fail_read)return -EIO;*v=regs[r];return 0;
+ (void)m;assert(r==0x3d||r==0x0a||r==0x1b||r==0x1c||r==0x3f);reads++;
+ if(r!=0x3d&&r!=0x0a)inhibit_reads++;
+ if(fail_read)return -EIO;
+ *v=regs[r];return 0;
 }
 static struct power_supply *power_supply_get_by_name(const char *name) {(void)name;return missing?NULL:&battery;}
 static int power_supply_get_property(struct power_supply *p,int prop,union power_supply_propval *v) {
@@ -88,7 +94,8 @@ static int max_input_ma=1000;
         fixture += '\n'.join(re.findall(r'^#define .*$', src, re.M)) + '\n'
         fixture += re.search(r'struct pmu_chg \{.*?\n\};', src, re.S).group() + '\n'
         for name in ['pmu_chg_ma_to_code', 'pmu_chg_code_to_ma', 'pmu_chg_write',
-                     'pmu_chg_read', 'pmu_chg_sagged', 'pmu_chg_ramp',
+                     'pmu_chg_read', 'pmu_chg_clear_inhibit_bit', 'pmu_chg_clear_inhibit',
+                     'pmu_chg_sagged', 'pmu_chg_ramp',
                      'pmu_chg_battery_hot', 'pmu_chg_target', 'pmu_chg_work']:
             fixture += function(src, name) + '\n'
         fixture += r'''
@@ -117,6 +124,30 @@ int main(int argc,char **argv) {
   missing=1;assert(pmu_chg_target(&c)==2 && c.hot);
   missing=0;temperature=420;assert(pmu_chg_target(&c)==2 && c.hot);
   temperature=390;assert(pmu_chg_target(&c)==0x22 && !c.hot);break;
+ case 7: /* Untethered-boot inhibit cleared once when armed, online, and cool. */
+  c.startup_inhibit_pending=true;
+  regs[0x1b]=0x04;regs[0x1c]=0x90;regs[0x3f]=0xbf;regs[0x3d]=0;
+  pmu_chg_work(&c.work.work); /* disarmed: untouched */
+  assert(writes==0 && c.startup_inhibit_pending && regs[0x1b]==0x04 && regs[0x1c]==0x90 && regs[0x3f]==0xbf);
+  armed=true;temperature=460;pmu_chg_work(&c.work.work); /* hot: untouched */
+  assert(inhibit_writes==0 && c.startup_inhibit_pending && regs[0x1b]==0x04 && regs[0x3f]==0xbf);
+  temperature=250;pmu_chg_work(&c.work.work); /* cool: cleared once */
+  assert(!c.startup_inhibit_pending && inhibit_writes==3 && regs[0x1b]==0x00 && regs[0x1c]==0x10 && regs[0x3f]==0x3f && regs[0x3d]==0x22);
+  break;
+ case 8: /* Inhibit appearing later in a charging session is not overridden. */
+  armed=true;c.online=true;c.startup_inhibit_pending=false;regs[0x3d]=0x22;
+  regs[0x1b]=0x04;regs[0x1c]=0x90;regs[0x3f]=0xbf;
+  pmu_chg_work(&c.work.work);
+  assert(inhibit_writes==0 && inhibit_reads==0 && regs[0x1b]==0x04 && regs[0x1c]==0x90 && regs[0x3f]==0xbf);
+  break;
+ case 9: /* Powered start followed by disconnect and reconnect never touches inhibit regs. */
+  armed=true;c.online=true;c.startup_inhibit_pending=false;
+  pmu_chg_work(&c.work.work);assert(regs[0x3d]==0x22 && inhibit_writes==0 && inhibit_reads==0);
+  regs[0x0a]=0x03;regs[0x3d]=2; /* cable out; PMU resets 0x3d */
+  pmu_chg_work(&c.work.work);assert(!c.online && inhibit_writes==0 && inhibit_reads==0);
+  regs[0x0a]=0x40; /* cable back in */
+  pmu_chg_work(&c.work.work);assert(c.online && regs[0x3d]==0x22 && inhibit_writes==0 && inhibit_reads==0);
+  break;
  default:assert(0);
  }
  assert(!c.lock.held);puts("PASS synthetic I/O; no physical cutoff claim");return 0;
@@ -145,6 +176,9 @@ int main(int argc,char **argv) {
     def test_failed_disarm_restore(self): self.case(4)
     def test_disarm_without_status_reads(self): self.case(5)
     def test_error_hysteresis(self): self.case(6)
+    def test_untethered_inhibit_clear(self): self.case(7)
+    def test_mid_session_inhibit_preserved(self): self.case(8)
+    def test_powered_start_reconnect(self): self.case(9)
 
 
 if __name__ == '__main__':

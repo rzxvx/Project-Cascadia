@@ -202,6 +202,7 @@ struct apple_sgx_job {
 	struct dma_fence *hw_fence;	/* ours, while on the GPU (job_lock) */
 	u32 seq;
 	bool ta_done;
+	bool pm_held;
 	u32 ccb_at;			/* where in the render queue it went */
 	ktime_t kicked;			/* when TA was last sent for it */
 	unsigned int rekicks;
@@ -754,6 +755,7 @@ static enum hrtimer_restart sgx_poll(struct hrtimer *timer)
 	struct apple_sgx_drm *sdrm = container_of(timer, struct apple_sgx_drm, poll);
 	u32 *done = sdrm->sgx->buf[B_SCRATCH].cpu + SGX_SCRATCH_RENDER / 4;
 	struct dma_fence *fences[SGX_MAX_INFLIGHT];
+	bool pm_held[SGX_MAX_INFLIGHT];
 	unsigned int nfences = 0, i;
 	struct apple_sgx_job *job;
 	unsigned long flags;
@@ -765,8 +767,10 @@ static enum hrtimer_restart sgx_poll(struct hrtimer *timer)
 		if (!job->ta_done && (s32)(READ_ONCE(*done) - job->seq) >= 0)
 			job->ta_done = true;
 		if (job->ta_done && !READ_ONCE(job->details[0x24 / 4])) {
-			fences[nfences++] = job->hw_fence;
+			fences[nfences] = job->hw_fence;
+			pm_held[nfences++] = job->pm_held;
 			job->hw_fence = NULL;
+			job->pm_held = false;
 			for (i = 1; i < sdrm->nactive; i++)
 				sdrm->active[i - 1] = sdrm->active[i];
 			sdrm->active[--sdrm->nactive] = NULL;
@@ -791,6 +795,8 @@ static enum hrtimer_restart sgx_poll(struct hrtimer *timer)
 		atomic_inc(&sdrm->done);
 		dma_fence_signal(fences[i]);
 		dma_fence_put(fences[i]);
+		if (pm_held[i])
+			apple_sgx_pm_put(sdrm->sgx);
 	}
 	if (!more)
 		return HRTIMER_NORESTART;
@@ -879,6 +885,16 @@ static struct dma_fence *sgx_job_run(struct drm_sched_job *sched_job)
 	dma_fence_init(fence, &sgx_fence_ops, &sdrm->fence_lock, sdrm->fence_context,
 		       ++sdrm->fence_seqno);
 
+	/* Wake the GPU (and hold it awake until sgx_poll/timedout releases it). */
+	ret = apple_sgx_pm_get(sgx);
+	if (ret < 0) {
+		drm_err(&sdrm->drm, "runtime resume failed: %d\n", ret);
+		dma_fence_set_error(fence, ret);
+		dma_fence_signal(fence);
+		return fence;
+	}
+	job->pm_held = ret > 0;
+
 	/* another parameter buffer than the one the running microkernel last
 	 * used: start it again, or it goes on from the old one's state */
 	if (pb_restart && sdrm->pb_serial && sdrm->pb_serial != job->pb_serial &&
@@ -930,6 +946,10 @@ static struct dma_fence *sgx_job_run(struct drm_sched_job *sched_job)
 	mutex_unlock(&sgx->lock);
 
 	if (ret) {
+		if (job->pm_held) {
+			job->pm_held = false;
+			apple_sgx_pm_put(sgx);
+		}
 		drm_dbg(&sdrm->drm, "render not queued: %d\n", ret);
 		dma_fence_set_error(fence, ret);
 		dma_fence_signal(fence);
@@ -945,6 +965,7 @@ static enum drm_gpu_sched_stat sgx_job_timedout(struct drm_sched_job *sched_job)
 	struct apple_sgx_drm *sdrm = job->sdrm;
 	struct dma_fence *parent = job->base.s_fence->parent;
 	struct dma_fence *hw[SGX_MAX_INFLIGHT];
+	bool hw_pm[SGX_MAX_INFLIGHT];
 	unsigned int nhw = 0, i;
 	unsigned long flags;
 	int ret;
@@ -957,9 +978,12 @@ static enum drm_gpu_sched_stat sgx_job_timedout(struct drm_sched_job *sched_job)
 	/* (every render on the GPU: the start below drops them all) */
 	spin_lock_irqsave(&sdrm->job_lock, flags);
 	for (i = 0; i < sdrm->nactive; i++) {
-		if (sdrm->active[i]->hw_fence)
-			hw[nhw++] = sdrm->active[i]->hw_fence;
+		if (sdrm->active[i]->hw_fence) {
+			hw[nhw] = sdrm->active[i]->hw_fence;
+			hw_pm[nhw++] = sdrm->active[i]->pm_held;
+		}
 		sdrm->active[i]->hw_fence = NULL;
+		sdrm->active[i]->pm_held = false;
 		sdrm->active[i] = NULL;
 	}
 	sdrm->nactive = 0;
@@ -978,6 +1002,8 @@ static enum drm_gpu_sched_stat sgx_job_timedout(struct drm_sched_job *sched_job)
 		dma_fence_set_error(hw[i], -ETIMEDOUT);
 		dma_fence_signal(hw[i]);
 		dma_fence_put(hw[i]);
+		if (hw_pm[i])
+			apple_sgx_pm_put(sdrm->sgx);
 	}
 	drm_sched_start(&sdrm->sched);
 	return DRM_GPU_SCHED_STAT_NOMINAL;
