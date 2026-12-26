@@ -72,7 +72,9 @@ class Pairing:
         self.clear()
         self.done()
         # Don't cancel a separate operation if Pair reports InProgress.
-        if status == 2:
+        # User cancellation (2) and a local timeout waiting for Pair (3)
+        # can leave a pending request. A later trust error (4) cannot.
+        if status in (2, 3):
             try:
                 self.call(self.path, DEVICE, "CancelPairing")
             except GLib.Error:
@@ -85,11 +87,15 @@ class Pairing:
             return
         try:
             bus.call_finish(result)
-            self.call(self.path, "org.freedesktop.DBus.Properties", "Set",
-                      GLib.Variant("(ssv)", (DEVICE, "Trusted", GLib.Variant("b", True))))
         except GLib.Error as error:
             timed_out = error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT)
-            self.finish(2 if timed_out else 1)
+            self.finish(3 if timed_out else 1)
+            return
+        try:
+            self.call(self.path, "org.freedesktop.DBus.Properties", "Set",
+                      GLib.Variant("(ssv)", (DEVICE, "Trusted", GLib.Variant("b", True))))
+        except GLib.Error:
+            self.finish(4)
             return
         self.finish(0)
 

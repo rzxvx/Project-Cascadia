@@ -572,6 +572,8 @@ elif [ "$i" -eq "$np" ]; then
                 [ "$r" = 0 ] || say "Paired. Tap the device to reconnect."
             fi ;;
         2) exit 0 ;;
+        3) say "Pairing timed out. Check pairing mode." ;;
+        4) say "Paired, but could not confirm trust." ;;
         *) say "Pairing failed. Check pairing mode." ;;
     esac
 elif [ "$i" -eq "$((np + 1))" ]; then
