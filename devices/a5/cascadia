@@ -415,9 +415,20 @@ cmd_install() {
 
     if [ $from = prebuilt ]; then
         istep 2 "the prebuilt kernel and desktop root" "~400 MB the first time"
+        local channel previous version
+        channel=$(basename "$(dirname "$m")")
+        previous=$(readlink "$PREBUILT" 2>/dev/null || :)
         # A matching version can still have a damaged desktop archive. Before
         # formatting, let get verify the cache and fetch only missing or bad files.
         isub get
+        version=$(readlink "$PREBUILT")
+        note "selected prebuilt: $channel $version"
+        if [ -n "$previous" ] && [ "$previous" != "$version" ]; then
+            note "previous selection: $previous. Each install selects its own release."
+            if [ "$channel" = stable ] && [ -z "${CHANNEL:-}" ]; then
+                note "For experimental builds, use CHANNEL=experimental ./cascadia mini1 install on every run."
+            fi
+        fi
         istep 3 "the Alpine system the iPad boots into"
         inone "it is in the prebuilt kernel"
     else
@@ -479,7 +490,7 @@ cmd_install() {
             cp "$PREBUILT/cascadia-hfs" "$ROOT/build/nand-volume/cascadia-hfs"
             chmod 755 "$ROOT/build/nand-volume/cascadia-hfs"
             cp "$PREBUILT/ppn_lwvmw.ko" "$ROOT/build/nand-volume/mods/ppn_lwvmw.ko"
-            inone "they came with the prebuilt release"
+            note "copied cascadia-hfs and ppn_lwvmw.ko from $channel $version"
         elif [ -x "$ROOT/build/nand-volume/cascadia-hfs" ] && [ -f "$ROOT/build/nand-volume/mods/ppn_lwvmw.ko" ] &&
            [ "$ROOT/build/nand-volume/mods/ppn_lwvmw.ko" -nt "$ROOT/build/linux/vmlinux" ]; then
             iskip "build/nand-volume"
