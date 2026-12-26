@@ -18,17 +18,32 @@
 # panel's left) is Wayland's 90, its right 270.
 if pidof labwc >/dev/null && ! pidof Xorg >/dev/null; then
     export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/xdg-0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
-    OUT=$(wlr-randr | awk 'NR == 1 { print $1; exit }')
     case "${1:-}" in
-        "")       wlr-randr | awk '$1 == "Transform:" { t = $2 } END {
-                      print (t == "90" ? "left" : t == "180" ? "inverted" : t == "270" ? "right" : "normal") }'
-                  exit ;;
+        "")       T= ;;
         normal)   T=normal ;;
         left)     T=90 ;;
         inverted) T=180 ;;
         right)    T=270 ;;
         *)        sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
     esac
+    state=$(wlr-randr) || exit 1
+    if [ -z "$T" ]; then
+        # Query the same first output we turn. Let the caller retry if
+        # the display is unavailable.
+        transform=$(printf '%s\n' "$state" | awk '
+            NR > 1 && /^[^[:space:]]/ { exit }
+            $1 == "Transform:" && NF == 2 { print $2; exit }')
+        case "$transform" in
+            normal) echo normal ;;
+            90)     echo left ;;
+            180)    echo inverted ;;
+            270)    echo right ;;
+            *)      exit 1 ;;
+        esac
+        exit
+    fi
+    OUT=$(printf '%s\n' "$state" | awk 'NR == 1 { print $1; exit }')
+    [ -n "$OUT" ] || exit 1
     wlr-randr --output "$OUT" --transform "$T" || exit 1
     # for what draws over the screen by itself (task-killer): labwc turns
     # the picture, the plane says nothing of it
