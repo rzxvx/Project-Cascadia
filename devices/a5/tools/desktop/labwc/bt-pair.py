@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Touch pairing for one selected device. No default agent or passkey log."""
+"""Touch pairing for one device. --discover prints its address on success only."""
 import re
 import signal
 import subprocess
@@ -8,6 +8,8 @@ import sys
 from gi.repository import Gio, GLib
 
 PATH = "/org/cascadia/Pair"
+ADAPTER = "/org/bluez/hci0"
+ADDRESS = re.compile(r"([0-9A-F]{2}:){5}[0-9A-F]{2}")
 DEVICE = "org.bluez.Device1"
 MANAGER = "org.bluez.AgentManager1"
 AGENT = Gio.DBusNodeInfo.new_for_xml("""
@@ -26,14 +28,98 @@ AGENT = Gio.DBusNodeInfo.new_for_xml("""
 NONE = Gio.DBusCallFlags.NONE
 
 
+def bluez_owner(bus):
+    return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                         "org.freedesktop.DBus", "GetNameOwner",
+                         GLib.Variant("(s)", ("org.bluez",)), None,
+                         NONE, 3000, None).unpack()[0]
+
+
+def device_path(address):
+    return ADAPTER + "/dev_" + address.replace(":", "_")
+
+
+def candidates(bus, owner):
+    objects, = bus.call_sync(owner, "/", "org.freedesktop.DBus.ObjectManager",
+                             "GetManagedObjects", None, None, NONE, 5000, None).unpack()
+    if not objects.get(ADAPTER, {}).get("org.bluez.Adapter1", {}).get("Discovering"):
+        return None
+    devices = {}
+    for path, interfaces in objects.items():
+        props = interfaces.get(DEVICE, {})
+        address = props.get("Address", "")
+        if (props.get("Adapter") != ADAPTER or not ADDRESS.fullmatch(address)
+                or path != device_path(address) or props.get("Paired") is not False
+                or props.get("Blocked") or props.get("Bonded")):
+            continue
+        # One row per address, even if a nearby device advertises line breaks.
+        name = props.get("Alias") or props.get("Name", "")
+        name = "".join(c if c.isprintable() else " " for c in name).strip()
+        if name in (address, address.replace(":", "-")):
+            name = ""
+        # Put recognizable accessories above anonymous advertisements on the
+        # small display. Icon is a hint from BlueZ, never a pairing decision.
+        accessory = props.get("Icon", "").startswith(("input-", "audio-"))
+        rank = 0 if accessory else 1 if name else 2
+        devices[address] = (rank, name or "(no name)")
+    return devices
+
+
+def menu(prompt, rows, seconds):
+    return subprocess.run(["fuzzel", "--dmenu", "--only-match", "--minimal-lines", "--lines", "10",
+                           "--width", "36", "--prompt", prompt + "  "], input=rows,
+                          encoding="utf-8", stdout=subprocess.PIPE, timeout=seconds)
+
+
+def discover(bus):
+    owner = bluez_owner(bus)
+
+    def control(method):
+        bus.call_sync(owner, ADAPTER, "org.bluez.Adapter1", method, None, None, NONE, 5000, None)
+
+    control("StartDiscovery")
+    try:
+        # On P105, ~6 s of LE can precede a 5.12 s Classic inquiry (#161).
+        # Start timing after BlueZ accepts the request. A tap cancels early.
+        try:
+            menu("Looking for devices (14 s)…", "Cancel\n", 14)
+            return 2
+        except subprocess.TimeoutExpired:
+            pass
+        devices = candidates(bus, owner)
+        if devices is None:
+            return 6
+        if not devices:
+            return 5
+        addresses = sorted(devices, key=lambda a: (devices[a][0], devices[a][1].casefold(), a))
+        # Fuzzel can skip a row it can't decode. Match the exact returned
+        # line, never a display position, a typed prefix or an alias alone.
+        rows = {f"{a}  {devices[a][1]}\n": a for a in addresses}
+        try:
+            choice = menu("Bluetooth", "".join(rows), 30)
+        except subprocess.TimeoutExpired:
+            return 2
+        address = rows.get(choice.stdout)
+        if choice.returncode or not address:
+            return 2
+        # Keep this client's session across selection and confirmation. BlueZ
+        # suspends discovery for Classic bonding. Don't stop other clients.
+        status = pair(address, bus, owner, devices[address][1])
+        if status == 0:
+            print(address)
+        return status
+    finally:
+        try:
+            control("StopDiscovery")
+        except GLib.Error:
+            pass  # Disconnecting also releases this client's session.
+
+
 class Pairing:
-    def __init__(self, bus, address, show, done):
+    def __init__(self, bus, address, show, done, owner=None):
         self.bus, self.show, self.done = bus, show, done
-        self.path = "/org/bluez/hci0/dev_" + address.replace(":", "_")
-        self.owner, = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
-                                    "org.freedesktop.DBus", "GetNameOwner",
-                                    GLib.Variant("(s)", ("org.bluez",)), None,
-                                    NONE, 3000, None).unpack()
+        self.path = device_path(address)
+        self.owner = owner or bluez_owner(bus)
         self.pending = None
         self.finished = False
 
@@ -152,15 +238,22 @@ class Pairing:
         self.clear()
 
 
-def main(address):
+def pair(address, bus=None, owner=None, name=None):
     import gi
     gi.require_version("Gtk", "3.0")
-    from gi.repository import Gtk
+    from gi.repository import Gtk, Pango
 
     dialog = Gtk.Dialog(title="Bluetooth")
     dialog.set_border_width(16)
     body = dialog.get_content_area()
     body.set_spacing(12)
+    if name:
+        # Keep the selected name as plain text. Give the full address its
+        # own line so even a long name cannot hide it on the small panel.
+        label = Gtk.Label(label=name)
+        label.set_max_width_chars(28)
+        label.set_ellipsize(Pango.EllipsizeMode.END)
+        body.add(label)
     body.add(Gtk.Label(label=address))
     message, code, entry = Gtk.Label(), Gtk.Label(), Gtk.Entry()
     entry.set_visibility(False)
@@ -196,7 +289,16 @@ def main(address):
         else:
             cancel.grab_focus()
 
-    pairing = Pairing(Gio.bus_get_sync(Gio.BusType.SYSTEM, None), address, show, dialog.destroy)
+    if bus is None:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    else:
+        # Check the same address on the same daemon after the tap on Pair.
+        devices = candidates(bus, owner)
+        if devices is None:
+            return 6
+        if address not in devices:
+            return 7
+    pairing = Pairing(bus, address, show, dialog.destroy, owner)
 
     def response(dialog, result):
         if result == Gtk.ResponseType.ACCEPT:
@@ -207,13 +309,21 @@ def main(address):
     dialog.connect("response", response)
     for sig in (signal.SIGTERM, signal.SIGINT):
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, pairing.finish, 2)
-    return pairing.run()
+    try:
+        return pairing.run()
+    except GLib.Error:
+        return 1
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or not re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", sys.argv[1]):
+    if sys.argv[1:] == ["--discover"]:
+        try:
+            sys.exit(discover(Gio.bus_get_sync(Gio.BusType.SYSTEM, None)))
+        except (GLib.Error, OSError):
+            sys.exit(6)
+    if len(sys.argv) != 2 or not ADDRESS.fullmatch(sys.argv[1]):
         sys.exit(1)
     try:
-        sys.exit(main(sys.argv[1]))
+        sys.exit(pair(sys.argv[1]))
     except GLib.Error:
         sys.exit(1)

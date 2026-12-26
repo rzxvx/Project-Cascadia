@@ -467,11 +467,19 @@ busy() { fuzzel --dmenu --prompt-only "$1" </dev/null >/dev/null 2>&1 & BUSY=$!;
 unbusy() { kill "$BUSY" 2>/dev/null; wait "$BUSY" 2>/dev/null; }
 say() { printf 'OK\n' | fuzzel --dmenu --lines 1 --prompt "$1  " >/dev/null 2>&1; }
 pick() {
-    index=$(fuzzel --dmenu --index --minimal-lines --lines 10 --width 36 --prompt "${1:-Bluetooth}  ") || return 1
-    case "$index" in ''|*[!0-9]*|0?*|??????*) return 1 ;; esac
-    printf '%s\n' "$index"
+    # A row Fuzzel cannot decode must not shift a tap to another address.
+    rows=$(cat) || return 1
+    selected=$(printf '%s\n' "$rows" | fuzzel --dmenu --only-match --minimal-lines --lines 10 \
+        --width 36 --prompt "${1:-Bluetooth}  ") || return 1
+    printf '%s\n' "$rows" | SELECTED="$selected" awk '
+        $0 == ENVIRON["SELECTED"] { print NR - 1; found = 1; exit }
+        END { if (!found) exit 1 }'
 }
-ctl() { timeout 6 bluetoothctl "$@" 2>/dev/null; }
+ctl() {
+    # bluetoothctl can exit successfully on TERM. Discard partial replies.
+    reply=$(timeout -s KILL 6 bluetoothctl "$@" 2>/dev/null) || return 1
+    printf '%s\n' "$reply"
+}
 connected() { ctl info "$1" | grep -q '^[[:space:]]*Connected: yes$'; }
 
 # Only hand the helper a complete address. Its other argument form does
@@ -556,17 +564,20 @@ if [ "$i" -lt "$np" ]; then
     unbusy
     [ "$r" = 0 ] || say "Could not $action device"
 elif [ "$i" -eq "$np" ]; then
-    busy "Looking for devices (yours in its pairing mode)…"
-    found=$(bluetooth scan 8 2>/dev/null | awk '$1 ~ /^([0-9A-F][0-9A-F]:){5}[0-9A-F][0-9A-F]$/')
-    unbusy
-    [ -n "$found" ] || { say "Nothing found"; exit 0; }
-    j=$(printf '%s\n' "$found" | awk '{ a = $1; $1 = ""; sub(/^ +/, ""); print $0 "  · " a }' | pick) || exit 0
-    a=$(printf '%s\n' "$found" | sed -n "$((j + 1))p" | cut -d' ' -f1)
-    [ -n "$a" ] || exit 0
-    # Own the BlueZ agent only for this request. Keep codes off disk.
-    bt-pair "$a"
+    state=$(ctl show) || { say "Could not read Bluetooth status"; exit 0; }
+    if ! printf '%s\n' "$state" | grep -q '^[[:space:]]*Powered: yes$'; then
+        busy "Starting Bluetooth…"; bluetooth on >/dev/null 2>&1; r=$?; unbusy
+        [ "$r" = 0 ] || { say "Could not start Bluetooth"; exit 0; }
+    fi
+    # The agent keeps the search alive through the tap on Pair. Only a
+    # successfully paired and trusted address comes back on stdout.
+    a=$(bt-pair --discover)
     case $? in
         0)
+            if [ "${#a}" != 17 ] || ! printf '%s\n' "$a" | grep -Eq '^([0-9A-F]{2}:){5}[0-9A-F]{2}$'; then
+                say "Invalid Bluetooth address"
+                exit 0
+            fi
             if ! connected "$a"; then
                 busy "Connecting…"; bluetooth connect "$a" >/dev/null 2>&1; r=$?; unbusy
                 [ "$r" = 0 ] || say "Paired. Tap the device to reconnect."
@@ -574,6 +585,9 @@ elif [ "$i" -eq "$np" ]; then
         2) exit 0 ;;
         3) say "Pairing timed out. Check pairing mode." ;;
         4) say "Paired, but could not confirm trust." ;;
+        5) say "No new devices found" ;;
+        6) say "Bluetooth search failed" ;;
+        7) say "Device no longer available" ;;
         *) say "Pairing failed. Check pairing mode." ;;
     esac
 elif [ "$i" -eq "$((np + 1))" ]; then
