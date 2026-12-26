@@ -242,6 +242,7 @@ struct ts_slot {
 
 struct ts_swipe {
 	struct ts_slot slots[TS_NSLOTS];
+	int need_sync;
 	int cur_slot;
 	int track_slot;
 	int rot;
@@ -272,13 +273,44 @@ static int read_rotation(void)
 
 static void ts_reset(struct ts_swipe *sw)
 {
+	*sw = (struct ts_swipe){ .need_sync = 1, .track_slot = -1 };
+}
+
+/* On open, wake or SYN_DROPPED, evdev may omit the current slot and
+ * unchanged coordinates. Start from the kernel's state, counting any
+ * fingers already on the glass as down before the gesture began. */
+static void ts_sync(struct ts_swipe *sw, int fd)
+{
+	if (!sw->need_sync)
+		return;
+
+	struct input_absinfo slot;
+	struct pollfd p = { .fd = fd, .events = POLLIN };
+	struct { __u32 code; __s32 v[TS_NSLOTS]; }
+		id = { .code = ABS_MT_TRACKING_ID },
+		x = { .code = ABS_MT_POSITION_X },
+		y = { .code = ABS_MT_POSITION_Y };
+
+	for (int i = 0; i < TS_NSLOTS; i++)
+		id.v[i] = -1;
+	if (ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &slot) < 0 ||
+	    slot.value < 0 || slot.value >= TS_NSLOTS ||
+	    ioctl(fd, EVIOCGMTSLOTS(sizeof(id)), &id) < 0 ||
+	    ioctl(fd, EVIOCGMTSLOTS(sizeof(x)), &x) < 0 ||
+	    ioctl(fd, EVIOCGMTSLOTS(sizeof(y)), &y) < 0)
+		return;
+	/* If more frames arrived, let the read loop discard them and
+	 * try again before the next wait. Never replay them over a snapshot. */
+	if (poll(&p, 1, 0) != 0)
+		return;
+	sw->cur_slot = slot.value;
 	for (int i = 0; i < TS_NSLOTS; i++) {
-		sw->slots[i].id = -1;
-		sw->slots[i].down = 0;
+		sw->slots[i].id = id.v[i];
+		sw->slots[i].down = id.v[i] >= 0;
+		sw->slots[i].x = x.v[i];
+		sw->slots[i].y = y.v[i];
 	}
-	sw->cur_slot = 0;
-	sw->track_slot = -1;
-	sw->fired = 0;
+	sw->need_sync = 0;
 }
 
 static void ts_to_screen(const struct ts_slot *s, const struct input_absinfo *ax,
@@ -382,11 +414,8 @@ static void ts_feed(struct ts_swipe *sw, const struct input_event *e,
 		    const struct input_absinfo *ax, const struct input_absinfo *ay,
 		    int64_t now, int off)
 {
-	if (off) {
-		if (sw->track_slot >= 0)
-			ts_reset(sw);
+	if (off || sw->need_sync)
 		return;
-	}
 	if (e->type == EV_SYN) {
 		if (e->code == SYN_REPORT)
 			ts_frame(sw, ax, ay, now);
@@ -397,9 +426,14 @@ static void ts_feed(struct ts_swipe *sw, const struct input_event *e,
 
 		switch (e->code) {
 		case ABS_MT_SLOT:
-			sw->cur_slot = (e->value >= 0 && e->value < TS_NSLOTS) ? e->value : 0;
+			if (e->value < 0 || e->value >= TS_NSLOTS)
+				ts_reset(sw);
+			else
+				sw->cur_slot = e->value;
 			break;
 		case ABS_MT_TRACKING_ID:
+			if (s->id != e->value)
+				s->down = 0;
 			s->id = e->value;
 			break;
 		case ABS_MT_POSITION_X:
@@ -629,6 +663,8 @@ int main(void)
 		pfds[0].fd = keys;
 		pfds[0].events = POLLIN;
 		if (touch >= 0) {
+			if (!off)
+				ts_sync(&tswipe, touch);
 			pfds[1].fd = touch;
 			pfds[1].events = POLLIN;
 			nfds = 2;
