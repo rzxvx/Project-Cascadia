@@ -186,25 +186,45 @@ static int get_current_rotation(char *out, size_t sz)
 		pclose(fp);
 		return -1;
 	}
-	pclose(fp);
+	if (pclose(fp) != 0)
+		return -1;
 	size_t n = strlen(out);
 	while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == '\r'))
 		out[--n] = '\0';
-	return 0;
+	return n ? 0 : -1;
 }
 
-static void apply_rotation(const char *orient)
+static int screen_blanked(void)
 {
-	pid_t pid = fork();
+	int power;
+	return read_file_int(BL_POWER_PATH, &power) == 0 && power != 0;
+}
+
+static int apply_rotation(const char *orient)
+{
+	char cur[32];
+	int st;
+	pid_t pid;
+
+	if (get_current_rotation(cur, sizeof(cur)) != 0)
+		return -1;
+	if (strcmp(cur, orient) == 0)
+		return 0;
+	/* The lock or screen state may have changed during the query. */
+	if (g_stop || g_wake || access(LOCK_PATH, F_OK) == 0 || screen_blanked())
+		return -1;
+	pid = fork();
+	if (pid < 0)
+		return -1;
 	if (pid == 0) {
 		execl(ROTATE_BIN, "rotate", orient, (char *)NULL);
 		_exit(127);
 	}
-	if (pid > 0) {
-		int st;
-		while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
-			;
+	while (waitpid(pid, &st, 0) < 0) {
+		if (errno != EINTR)
+			return -1;
 	}
+	return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : -1;
 }
 
 int main(void)
@@ -258,30 +278,25 @@ int main(void)
 	snprintf(path_y, sizeof(path_y), "%s/in_accel_y_raw", dev);
 	snprintf(path_z, sizeof(path_z), "%s/in_accel_z_raw", dev);
 
-	int locked = -1;
 	const char *seen = "";
 	const char *last = "";
+	enum { RETRY_MIN = 3, RETRY_MAX = 16 * RETRY_MIN };
+	int retry = 0, delay = RETRY_MIN;
 
 	while (!g_stop && kill(xpid, 0) == 0) {
-		g_wake = 0;
-		int l = (access(LOCK_PATH, F_OK) == 0) ? 1 : 0;
-		if (l != locked) {
-			locked = l;
-			if (!l) {
-				seen = "";
-				last = "";
-			}
+		if (g_wake) {
+			g_wake = 0;
+			seen = last = "";
 		}
 
-		/* Screen blanked (bl_power != 0): stop polling the accelerometer */
-		int bl_power = 0;
-		if (read_file_int(BL_POWER_PATH, &bl_power) == 0 && bl_power != 0) {
+		/* Require two fresh samples after blanking or rotation lock. */
+		if (screen_blanked()) {
+			seen = last = "";
 			sleep_ms(2000);
 			continue;
 		}
-
-		/* Rotation locked: no need to wake the I2C accelerometer */
-		if (locked) {
+		if (access(LOCK_PATH, F_OK) == 0) {
+			seen = last = "";
 			sleep_ms(1000);
 			continue;
 		}
@@ -290,6 +305,7 @@ int main(void)
 		if (read_file_int(path_x, &rx) < 0 ||
 		    read_file_int(path_y, &ry) < 0 ||
 		    read_file_int(path_z, &rz) < 0) {
+			last = "";
 			sleep_ms(1000);
 			continue;
 		}
@@ -308,11 +324,22 @@ int main(void)
 				o = (X < 0) ? "left" : "right";
 		}
 
-		if (o[0] && strcmp(o, last) == 0 && strcmp(o, seen) != 0) {
-			seen = o;
-			char cur[32] = "";
-			if (get_current_rotation(cur, sizeof(cur)) != 0 || strcmp(cur, o) != 0)
-				apply_rotation(o);
+		if (strcmp(o, last) != 0) {
+			retry = 0;
+			delay = RETRY_MIN;
+		} else if (retry > 0) {
+			retry--;
+		} else if (o[0] && strcmp(o, seen) != 0) {
+			if (apply_rotation(o) == 0) {
+				seen = o;
+			} else {
+				/* At 3 Hz retry after 1, 2, 4, 8, then 16 seconds.
+				 * A different pose starts a fresh two-sample check. */
+				seen = "";
+				retry = delay - 1;
+				if (delay < RETRY_MAX)
+					delay *= 2;
+			}
 		}
 		last = o;
 		sleep_ms(333);
