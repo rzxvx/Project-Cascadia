@@ -335,26 +335,59 @@ hexof() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
 busy() { fuzzel --dmenu --prompt-only "$1" </dev/null >/dev/null 2>&1 & BUSY=$!; }
 unbusy() { kill "$BUSY" 2>/dev/null; wait "$BUSY" 2>/dev/null; }
 say() { printf 'OK\n' | fuzzel --dmenu --lines 1 --prompt "$1  " >/dev/null 2>&1; }
-cur=$(iw dev wlan0 link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p')
-pick() { fuzzel --dmenu --index --minimal-lines --lines 10 --width 30 --prompt "$1  "; }
-# Only use the first line of a remembered profile. Never display its PSK.
-saved() {
-    for file in "$NETS"/*.conf; do
-        [ -f "$file" ] || continue
-        name=$(sed -n '1s/^# ssid: //p;1q' "$file")
-        [ -n "$name" ] && [ "$file" = "$NETS/$(hexof "$name").conf" ] || continue
-        printf '%s\tsaved\t%s\n' - "$name"
-    done
+# iw escapes bytes in both scan and link. Decode these once. Saved
+# names are already literal. Keep just one safe menu row per SSID.
+iw_names() {
+    python3 -I -S -c '
+import os, re, sys
+
+seen = set()
+def emit(name, *fields):
+    if name in seen or not 1 <= len(name) <= 32:
+        return
+    try:
+        text = name.decode("utf-8")
+    except UnicodeDecodeError:
+        return
+    if re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", text):
+        return
+    seen.add(name)
+    sys.stdout.buffer.write(b"\t".join([*fields, name]) + b"\n")
+
+scan = sys.argv[1] == "scan"
+row = re.compile(rb" *(-?[0-9]+) dBm +[0-9]+ MHz +(\S+) +(\S.*)" if scan else rb"\s*SSID: (.+)")
+for line in sys.stdin.buffer:
+    match = row.fullmatch(line.rstrip(b"\n"))
+    if not match:
+        continue
+    *fields, name = match.groups()
+    if (scan and name == b"(hidden)") or re.search(rb"\\(?!x[0-9a-fA-F]{2})", name):
+        continue
+    name = re.sub(rb"\\x([0-9a-fA-F]{2})", lambda m: bytes([int(m[1], 16)]), name)
+    emit(name, *fields)
+
+# Only the SSID comment on the first line, never the password or key.
+prefix = b"# ssid: "
+for path in sys.argv[2:]:
+    if not os.path.isfile(path):
+        continue
+    try:
+        with open(path, "rb") as profile:
+            first = profile.readline(len(prefix) + 32 + 1)
+    except OSError:
+        continue
+    if first.startswith(prefix):
+        name = first[len(prefix):].rstrip(b"\n")
+        if os.path.basename(path) == name.hex() + ".conf":
+            emit(name, b"-", b"saved")
+' "$@"
 }
+current() { iw dev wlan0 link 2>/dev/null | iw_names link; }
+cur=$(current)
+pick() { fuzzel --dmenu --index --minimal-lines --lines 10 --width 30 --prompt "$1  "; }
 busy "Looking for networks…"
-# wifi scan: "-48 dBm  2437 MHz  WPA2  name", strongest first; one line a name
-list=$({ wifi scan 2>/dev/null | awk -v OFS='\t' '
-    $2 == "dBm" && $4 == "MHz" { sig = $1; sec = $5; ssid = $0
-      sub(/^ *-?[0-9]+ dBm +[0-9]+ MHz +[^ ]+ +/, "", ssid)
-      if (ssid == "(hidden)" || ssid == "") next
-      print sig, sec, ssid }'
-    saved
-} | awk -F '\t' 'NF == 3 && !seen[$3]++')
+# wifi scan: "-48 dBm  2437 MHz  WPA2  name", strongest first
+list=$(wifi scan 2>/dev/null | iw_names scan "$NETS"/*.conf)
 unbusy
 [ -n "$list" ] || { say "No networks in range"; exit 0; }
 menu=$(printf '%s\n' "$list" | while IFS="$TAB" read -r sig sec ssid; do
@@ -393,7 +426,7 @@ if [ -f "$NETS/$(hexof "$ssid").conf" ]; then
             confirm=$(printf 'Cancel\nForget Network\n' | pick "Forget $ssid?") || exit 0
             [ "$confirm" = 1 ] || exit 0
             if wifi forget "$ssid" >/dev/null 2>&1 && [ ! -e "$NETS/$(hexof "$ssid").conf" ]; then
-                now=$(iw dev wlan0 link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p')
+                now=$(current)
                 [ "$ssid" != "$now" ] || wifi down >/dev/null 2>&1
             else
                 say "Could not forget network"
