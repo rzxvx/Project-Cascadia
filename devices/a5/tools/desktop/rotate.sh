@@ -18,6 +18,7 @@
 # panel's left) is Wayland's 90, its right 270.
 if pidof labwc >/dev/null && ! pidof Xorg >/dev/null; then
     export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/xdg-0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+    marker=/run/cascadia-rotation
     case "${1:-}" in
         "")       T= ;;
         normal)   T=normal ;;
@@ -34,12 +35,20 @@ if pidof labwc >/dev/null && ! pidof Xorg >/dev/null; then
             NR > 1 && /^[^[:space:]]/ { exit }
             $1 == "Transform:" && NF == 2 { print $2; exit }')
         case "$transform" in
-            normal) echo normal ;;
-            90)     echo left ;;
-            180)    echo inverted ;;
-            270)    echo right ;;
+            normal) turn=normal ;;
+            90)     turn=left ;;
+            180)    turn=inverted ;;
+            270)    turn=right ;;
             *)      exit 1 ;;
         esac
+        # A labwc restart can leave task-killer and screenpad with the
+        # previous turn. If the sensor agrees with labwc, autorotate only
+        # queries. Repair a stale record without turning the display again.
+        if [ -f "$marker" ] && [ -w "$marker" ]; then
+            IFS= read -r saved < "$marker" || saved=
+            [ "$saved" = "$turn" ] || echo "$turn" > "$marker"
+        fi
+        echo "$turn"
         exit
     fi
     OUT=$(printf '%s\n' "$state" | awk 'NR == 1 { print $1; exit }')
@@ -47,7 +56,7 @@ if pidof labwc >/dev/null && ! pidof Xorg >/dev/null; then
     wlr-randr --output "$OUT" --transform "$T" || exit 1
     # for what draws over the screen by itself (task-killer): labwc turns
     # the picture, the plane says nothing of it
-    echo "$1" > /run/cascadia-rotation
+    echo "$1" > "$marker"
     exit 0
 fi
 export DISPLAY="${DISPLAY:-:0}"
