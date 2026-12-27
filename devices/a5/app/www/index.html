@@ -96,7 +96,7 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
   var NORMAL = 'iOS stops when Linux starts. Save your work first.';
   var raf = window.requestAnimationFrame || window.webkitRequestAnimationFrame;
   var RELEASES = 'https://api.github.com/repos/rzxvx/Project-Cascadia/releases?per_page=30';
-  var lines = [], busy = false, held = false, start = 0, low = -1;
+  var lines = [], busy = false, held = null, low = -1;
   var checked = false, installed = '', latest = '', newer = '', updateNote = '', last = null, lastLevel = -1;
   var kept = [], keeping = false;   /* an update's lines, shown again under the next status */
 
@@ -108,7 +108,7 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
     updateNote = '';
     refresh();
   };
-  function refresh() { if (last && !busy && !held) window.cascadiaStatus(last, lastLevel); }
+  function refresh() { if (last && !busy) window.cascadiaStatus(last, lastLevel); }
 
   function call(cmd) {
     var f = document.createElement('iframe');
@@ -140,6 +140,7 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
            '</span><span class="val">' + esc(val) + '</span></li>';
   }
   function setBlocked(text) {
+    if (text) release();
     $('boot').disabled = !!text;
     $('small').textContent = text ? 'Not ready' : 'Hold to start';
     $('reason').textContent = text || NORMAL;
@@ -164,6 +165,7 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
     call('status');
   };
   function run(cmd, title) {
+    release();
     busy = true;
     kept = [];
     keeping = true;
@@ -174,7 +176,8 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
 
   window.cascadiaStatus = function (s, level) {
     var h = '', i, bad = 0, first = '', block = null, pct, f;
-    if (busy || held) return;
+    /* A new warning or a failed check matters even during a hold. */
+    if (busy) return;
     last = s; lastLevel = level;
     $('log').innerHTML = ''; lines = [];
     if (!s) {
@@ -256,12 +259,13 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
     $('small').textContent = 'Do not close';
     call('boot');
   }
-  function tick() {
-    if (!held) return;
-    var p = Math.min((Date.now() - start) / HOLD, 1);
+  function tick(gesture) {
+    if (held !== gesture) return;
+    if (busy || b.disabled) { release(); return; }
+    var p = Math.min((Date.now() - gesture.start) / HOLD, 1);
     ring(p);
     if (p >= 1) {
-      held = false;
+      held = null;
       var warned = low >= 0 || !!newer, notice = !noticeOff();
       if (warned || notice) {
         busy = true;
@@ -276,17 +280,36 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
       } else launch();
       return;
     }
-    raf(tick);
+    raf(function () { tick(gesture); });
+  }
+  /* iOS keeps sending moves to the original target outside the button. */
+  function inside(touch) {
+    var r = b.getBoundingClientRect();
+    var radius = Math.min(r.right - r.left, r.bottom - r.top) / 2;
+    var x = touch.clientX - (r.left + r.right) / 2;
+    var y = touch.clientY - (r.top + r.bottom) / 2;
+    return radius > 0 && x * x + y * y <= radius * radius;
   }
   function press(e) {
     e.preventDefault();
-    if (busy || held || $('boot').disabled) return;
-    held = true; start = Date.now(); tick();
+    if (busy || held || b.disabled || e.touches.length !== 1 || !inside(e.touches[0])) return;
+    held = { id: e.touches[0].identifier, start: Date.now() };
+    tick(held);
   }
-  function release() { if (held) { held = false; ring(0); } }
+  function checkHold(e) {
+    var t = e.touches[0];
+    if (held && (e.touches.length !== 1 || t.identifier !== held.id || !inside(t))) release();
+  }
+  function release() { if (held) { held = null; ring(0); } }
 
   var b = $('boot');
+  window.cascadiaCancelHold = release;
+  window.addEventListener('pagehide', release, false);
+  window.addEventListener('resize', release, false);
+  /* A second finger can land anywhere on the page. */
+  document.addEventListener('touchstart', checkHold, true);
   b.addEventListener('touchstart', press, false);
+  b.addEventListener('touchmove', checkHold, false);
   b.addEventListener('touchend', release, false);
   b.addEventListener('touchcancel', release, false);
   $('ask-yes').addEventListener('click', function () {
