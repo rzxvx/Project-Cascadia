@@ -23,12 +23,12 @@ default() {
 case "${1:-}" in
     auto)
         case "${2:-}" in
-            on)  rm -f "$OFF"; echo "The desktop starts at boot." ;;
+            on)  rm -f "$OFF" && echo "The desktop starts at boot." ;;
             off) mkdir -p "${OFF%/*}" && : > "$OFF" && echo "No desktop at boot: the text console." ;;
             "")  if [ -e "$OFF" ]; then echo off; else echo on; fi ;;
             *)   echo "usage: desktop auto on|off" >&2; exit 2 ;;
         esac
-        exit 0 ;;
+        exit $? ;;
     --boot)
         [ -e "$OFF" ] && exit 0
         set -- ;;
