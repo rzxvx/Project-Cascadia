@@ -12,10 +12,13 @@ DESKTOP = Path(__file__).resolve().parents[1] / "tools/desktop"
 
 
 class Wayland(unittest.TestCase):
-    def rotate(self, state, *args, query=0, change=0):
+    def rotate(self, state, *args, query=0, change=0, previous=None):
         # Use the real script with a private rotation file and fake clients.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            saved = root / "rotation"
+            if previous is not None:
+                saved.write_bytes((previous + "\n").encode())
             (root / "state").write_bytes(state.encode())
             client = root / "wlr-randr"
             client.write_text("""#!/bin/sh
@@ -34,7 +37,6 @@ exit "$CHANGE"
                                cwd=root, text=True, capture_output=True, timeout=5,
                                env=dict(PATH=".:/usr/bin:/bin", QUERY=str(query), CHANGE=str(change)))
             self.calls = (root / "calls").read_text().splitlines()
-            saved = root / "rotation"
             self.rotation = saved.read_text().strip() if saved.exists() else None
             return p.returncode, p.stdout.strip()
 
@@ -44,6 +46,27 @@ exit "$CHANGE"
             state = f'LCD "panel"\n  Transform: {transform}\nEXT "other"\n  Transform: 180\n'
             self.assertEqual(self.rotate(state), (0, name))
             self.assertEqual(self.calls, ["query"])
+            self.assertIsNone(self.rotation)
+
+    def test_stale_overlay_after_labwc_restart(self):
+        # If the display already matches the sensor, autorotate only queries.
+        for transform, name in [("normal", "normal"), ("90", "left"),
+                                ("180", "inverted"), ("270", "right")]:
+            with self.subTest(transform=transform):
+                state = f'LCD "panel"\n  Transform: {transform}\n'
+                old = "left" if name == "normal" else "normal"
+                self.assertEqual(self.rotate(state, previous=old), (0, name))
+                self.assertEqual(self.calls, ["query"])
+                self.assertEqual(self.rotation, name)
+
+    def test_failed_query_keeps_overlay_orientation(self):
+        state = 'LCD "panel"\n  Transform: normal\n'
+        self.assertEqual(self.rotate(state, previous="left", query=1), (1, ""))
+        self.assertEqual(self.rotation, "left")
+        self.assertEqual(self.rotate("LCD\n  Transform: unknown\n", previous="left"), (1, ""))
+        self.assertEqual(self.rotation, "left")
+        self.assertEqual(self.rotate(state, "right", previous="left", change=1), (1, ""))
+        self.assertEqual(self.rotation, "left")
 
     def test_no_false_upright(self):
         for state, status in [("", 0), ("LCD\n  Enabled: no\nEXT\n  Transform: normal\n", 0),
