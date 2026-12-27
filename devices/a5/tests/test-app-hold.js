@@ -201,3 +201,77 @@ test('the screen notice still waits for explicit confirmation', () => {
   s.get('ask-yes').emit('click');
   assert.deepEqual(s.commands, ['cascadia:latest:stable', 'cascadia:boot']);
 });
+
+function openNotice() {
+  const s = screen(false);
+  s.touch('touchstart', [finger()]);
+  s.advance(1200);
+  assert.equal(s.get('ask').hidden, false);
+  return s;
+}
+
+for (const failure of [null, {...status, manifest: 0}]) {
+  test((failure ? 'failed check' : 'missing helper') + ' invalidates a pending Start', () => {
+    const s = openNotice();
+    s.window.cascadiaStatus(failure, 0.8);
+    s.get('ask-yes').emit('click'); // A tap queued before the change.
+    s.cancelled();
+    assert.equal(s.get('boot').disabled, true);
+    s.window.cascadiaStatus(status, 0.8);
+    s.cancelled();
+    assert.equal(s.get('boot').disabled, false);
+  });
+}
+
+test('new warnings after the hold require a fresh confirmation', () => {
+  const s = openNotice();
+  s.window.cascadiaLatest({ok: true, latest: 'v2'});
+  s.get('ask-yes').emit('click');
+  s.cancelled();
+  s.touch('touchstart', [finger()]);
+  s.advance(1200);
+  assert.match(s.get('ask-text').textContent, /v2/);
+  s.window.cascadiaStatus(status, 0.05);
+  s.get('ask-yes').emit('click');
+  s.cancelled();
+  s.touch('touchstart', [finger()]);
+  s.advance(1200);
+  assert.match(s.get('ask-text').textContent, /5%.*v2/);
+  s.get('ask-yes').emit('click');
+  assert.deepEqual(s.commands, ['cascadia:latest:stable', 'cascadia:boot']);
+});
+
+test('a routine refresh keeps the prompt and a double tap starts only once', () => {
+  const s = openNotice();
+  s.window.cascadiaLatest({ok: true, latest: 'v1'});
+  s.window.cascadiaStatus(status, 0.75);
+  assert.equal(s.get('ask').hidden, false);
+  s.get('ask-yes').emit('click');
+  s.get('ask-yes').emit('click');
+  assert.deepEqual(s.commands, ['cascadia:latest:stable', 'cascadia:boot']);
+});
+
+test('confirmation blocks other actions until canceled', () => {
+  const s = screen();
+  s.window.cascadiaStatus({...status, rollback: 1}, 0.8);
+  s.window.cascadiaLatest({ok: true, latest: 'v2'});
+  s.touch('touchstart', [finger()]);
+  s.advance(1200);
+  s.get('update').emit('click');
+  s.get('rollback').emit('click');
+  s.touch('touchstart', [finger(1)]);
+  assert.equal(s.frames.length, 0);
+  assert.deepEqual(s.commands, ['cascadia:latest:stable']);
+  s.get('ask-no').emit('click');
+  s.get('rollback').emit('click');
+  assert.deepEqual(s.commands, ['cascadia:latest:stable', 'cascadia:rollback']);
+});
+
+test('cancel discards an unsaved notice preference', () => {
+  const s = openNotice();
+  s.get('ask-check').checked = true;
+  s.get('ask-no').emit('click');
+  s.touch('touchstart', [finger()]);
+  s.advance(1200);
+  assert.equal(s.get('ask-check').checked, false);
+});
