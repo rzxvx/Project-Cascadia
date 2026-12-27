@@ -17,6 +17,7 @@
  * release's manifest (prebuilt/<channel>/a5.json in the repository).
  */
 #include <CommonCrypto/CommonDigest.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -42,6 +43,7 @@
 #define KC		"/kernelcache"
 #define KC_NEW		"/kernelcache.new"
 #define KC_PREV		"/kernelcache.prev"
+#define KC_HOLD		KC_PREV ".hold"
 #define FETCH		"/usr/libexec/cascadia-fetch"
 #define MANIFEST_URL	"https://raw.githubusercontent.com/rzxvx/Project-Cascadia/main/prebuilt/%s/a5.json"
 #define MOBILE		501
@@ -226,16 +228,18 @@ static int save_manifest(void)
 	if (!f)
 		return -1;
 	for (i = 0; i < nfiles; i++)
-		fprintf(f, "%s %s\n", files[i].want, files[i].path);
-	fflush(f);
+		if (fprintf(f, "%s %s\n", files[i].want, files[i].path) < 0)
+			goto fail;
 	fd = fileno(f);
-	if (fchown(fd, 0, 0) || fchmod(fd, 0644) || fsync(fd)) {
-		fclose(f);
+	if (fflush(f) || fchown(fd, 0, 0) || fchmod(fd, 0644) || fsync(fd))
+		goto fail;
+	if (fclose(f))
 		return -1;
-	}
-	fclose(f);
 
 	return rename(MANIFEST ".new", MANIFEST);
+fail:
+	fclose(f);
+	return -1;
 }
 
 static void set_want(const char *path, const char *sha1)
@@ -252,6 +256,76 @@ static void set_want(const char *path, const char *sha1)
 		snprintf(files[nfiles].want, sizeof(files[nfiles].want), "%s", sha1);
 		nfiles++;
 	}
+}
+
+static void discard_hold(void)
+{
+	if (unlink(KC_HOLD))
+		say("wa", "could not remove " KC_HOLD ". Check it before the next update");
+}
+
+/*
+ * Keep both kernels until the new manifest is in place. On rollback
+ * (newsha == NULL) the saved .prev is the candidate.
+ * Undo only completed moves, in reverse order. If an undo fails, another
+ * rename could overwrite the only copy of a kernel. Stop there.
+ */
+static int switch_kernel(const char *newsha)
+{
+	const char *source = newsha ? KC_NEW : KC_HOLD;
+	const char *error = "could not switch kernels. The original files are unchanged";
+	char next[41];
+	int fd, saved = 0, recorded = has_file(KC_PREV);
+
+	if (!recorded && nfiles == MAX_FILES) {
+		say("no", "no room for the previous kernel in the manifest");
+		return -1;
+	}
+	snprintf(next, sizeof(next), "%s", newsha ? newsha : want_of(KC_PREV));
+
+	/* All kernel renames stay on the System volume. Don't overwrite a
+	 * backup left by an earlier failed recovery. */
+	fd = open(KC_HOLD, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	if (fd < 0) {
+		say("no", "could not reserve " KC_HOLD ". Check it from the computer");
+		return -1;
+	}
+	if (close(fd))
+		goto failed;
+	if (!rename(KC_PREV, KC_HOLD))
+		saved = 1;
+	else if (errno != ENOENT || recorded)
+		goto failed;
+	if (rename(KC, KC_PREV))
+		goto restore_previous;
+	if (rename(source, KC))
+		goto restore_current;
+
+	set_want(KC_PREV, want_of(KC));
+	set_want(KC, next);
+	if (!save_manifest()) {
+		if (newsha)
+			discard_hold();
+		return 0;
+	}
+
+	error = "could not save the manifest. The original files are in place";
+	if (rename(KC, source))
+		goto broken;
+restore_current:
+	if (rename(KC_PREV, KC))
+		goto broken;
+restore_previous:
+	if (saved && rename(KC_HOLD, KC_PREV))
+		goto broken;
+failed:
+	if (!saved)
+		discard_hold();
+	say("no", error);
+	return -1;
+broken:
+	error = "could not restore the kernel files. Check the backups from the computer";
+	goto failed;
 }
 
 static int write_tag(const char *path, const char *tag)
@@ -507,25 +581,8 @@ static int update(const char *installed)
 		say("no", "could not write /kernelcache.new");
 		goto out;
 	}
-	/* the switch: the old one becomes .prev, then the manifest says so */
-	if (rename(KC, KC_PREV)) {
-		/* .prev may still be an older backup. Leave both files alone. */
-		say("no", "could not save /kernelcache as /kernelcache.prev");
+	if (switch_kernel(newsha))
 		goto out;
-	}
-	if (rename(KC_NEW, KC)) {
-		if (rename(KC_PREV, KC))
-			say("no", "could not restore /kernelcache from /kernelcache.prev");
-		else
-			say("no", "could not put the new /kernelcache in place");
-		goto out;
-	}
-	set_want(KC_PREV, want_of(KC));
-	set_want(KC, newsha);
-	if (save_manifest()) {
-		say("no", "could not write the manifest: roll back, or install from the computer");
-		goto out;
-	}
 	write_tag(RELEASE_PREV, installed);
 	write_tag(RELEASE, version);
 	sync();
@@ -551,7 +608,7 @@ out:
 
 static int rollback(void)
 {
-	char cur[64], prev[64], a[41], b[41];
+	char cur[64], prev[64];
 
 	if (!has_file(KC_PREV) || !file_ok(KC_PREV)) {
 		say("no", "there is no earlier /kernelcache to go back to");
@@ -559,18 +616,8 @@ static int rollback(void)
 	}
 	read_tag(RELEASE, cur, sizeof(cur));
 	read_tag(RELEASE_PREV, prev, sizeof(prev));
-	snprintf(a, sizeof(a), "%s", want_of(KC));
-	snprintf(b, sizeof(b), "%s", want_of(KC_PREV));
-	if (rename(KC, KC_NEW) || rename(KC_PREV, KC) || rename(KC_NEW, KC_PREV)) {
-		say("no", "could not swap the files: install from the computer");
+	if (switch_kernel(NULL))
 		return 1;
-	}
-	set_want(KC, b);
-	set_want(KC_PREV, a);
-	if (save_manifest()) {
-		say("no", "could not write the manifest: install from the computer");
-		return 1;
-	}
 	write_tag(RELEASE, prev);
 	write_tag(RELEASE_PREV, cur);
 	sync();
