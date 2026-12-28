@@ -87,6 +87,24 @@ int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages)
 }
 
 /*
+ * The 080100P and reference packages share geometry, but their smallest
+ * writer checkpoints may differ. Keep the reference writer's padding.
+ * The controller independently gates writes using the full package geometry.
+ */
+int sftl_geo_select_package(u32 blocks, u32 mlc_pages, u32 slc_pages,
+			    const char firmware[16])
+{
+	int ret = sftl_geo_select(blocks, mlc_pages, slc_pages);
+
+	if (ret)
+		return ret;
+	if (blocks == 1064 && mlc_pages == 256 && slc_pages == 128 &&
+	    firmware && !memcmp(firmware, "080100P\0\0\0\0\0\0\0\0\0", 16))
+		sftl_geo.tree_pad = 16;
+	return 0;
+}
+
+/*
  * The superblock count, and the context layout that follows from it.  The
  * profile's count is what one unit's VFL header said; other units of the
  * same package carry other counts, and the header is what iOS sized its
