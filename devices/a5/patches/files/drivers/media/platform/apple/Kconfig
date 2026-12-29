@@ -16,3 +16,19 @@ config VIDEO_APPLE_H4ISP
 	  cameras of the iPad 2 and the iPad mini 1 and writes YUYV frames.  Two V4L2 capture
 	  devices, one a camera.  Needs apple/h4isp-firmware.bin and the
 	  sensors' set-files from iOS.
+
+config VIDEO_APPLE_VXD
+	tristate "Apple A5 VXD390 H.264 decoder"
+	depends on V4L_MEM2MEM_DRIVERS
+	depends on VIDEO_DEV
+	depends on ARCH_APPLE_S5L || COMPILE_TEST
+	depends on HAS_DMA && OF && COMMON_CLK
+	select V4L2_MEM2MEM_DEV
+	select VIDEOBUF2_DMA_SG
+	select GENERIC_ALLOCATOR
+	help
+	  The video decoder of the Apple A5 (S5L8940X), an Imagination
+	  PowerVR VXD390, as a V4L2 stateful H.264 decoder (memory to
+	  memory; NV12 out).  Progressive streams up to 1920x1088.  Needs
+	  apple/vxd390.fw, made from iOS's kernelcache by
+	  scripts/extract-vxd-firmware.py.
