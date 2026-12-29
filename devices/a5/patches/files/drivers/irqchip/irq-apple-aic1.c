@@ -36,6 +36,7 @@
 #include <linux/processor.h>
 #include <linux/slab.h>
 #include <linux/smp.h>
+#include <linux/syscore_ops.h>
 
 #include <asm/exception.h>
 #include <asm/mach/map.h>
@@ -1068,8 +1069,64 @@ int __init apple_aic1_timer_start(void)
 	return 0;
 }
 
+#ifdef CONFIG_PM_SLEEP
+/*
+ * After a suspend that took the SoC's power (arch/arm/mach-apple/pm.c) the
+ * AIC is back at its reset values: CONFIG.ENABLE clear, every line masked
+ * and routed nowhere, the timer window unconfigured.  Put back what Linux
+ * had: routing, IPIs, the enable, CPU0's timer, and every line a driver
+ * has unmasked.  A suspend that did not get that far leaves ENABLE set, and
+ * the AIC is left alone -- its pending events with it.  (After a real
+ * sleep LLB has set ENABLE again: pm.c says so through
+ * apple_aic1_power_lost.)
+ */
+bool apple_aic1_power_lost;	/* set by arch/arm/mach-apple/pm.c */
+
+static void aic1_resume(void)
+{
+	struct apple_aic1 *aic = apple_aic1;
+	bool lost = apple_aic1_power_lost;
+	unsigned int hw, n = 0;
+
+	/* LLB's wake path leaves CONFIG.ENABLE set (0x10773, as at boot) with
+	 * every line masked, so ENABLE alone cannot tell; pm.c knows when the
+	 * SoC really slept */
+	apple_aic1_power_lost = false;
+	if (!aic || (!lost && (aic1_read(aic, AIC1_CONFIG) & AIC1_CONFIG_ENABLE)))
+		return;
+	if (aic1_tmr_registered) {
+		aic1_tmr_write(aic, AIC1_TMR_CFG, AIC1_TMR_CFG_IBOOT);
+		aic1_tmr_disarm(aic);
+	}
+	apple_aic1_rearm();
+	for (hw = 0; hw < aic->nr_irq; hw++) {
+		unsigned int virq = irq_find_mapping(aic->domain, hw);
+		struct irq_data *d = virq ? irq_get_irq_data(virq) : NULL;
+
+		/* not irqd_irq_disabled(): at syscore time every device line
+		 * is still disabled by suspend_device_irqs(), lazily -- it
+		 * was never masked -- and resume_device_irqs() then only
+		 * clears the flag, without an unmask.  The software mask
+		 * state is what the hardware must match. */
+		if (d && !irqd_irq_masked(d)) {
+			aic1_irq_unmask(d);
+			n++;
+		}
+	}
+	pr_info("AIC1: restored after sleep, %u line(s) unmasked again\n", n);
+}
+
+static struct syscore_ops aic1_syscore_ops = {
+	.resume = aic1_resume,
+};
+#endif
+
 static int __init aic1_timer_init(void)
 {
+#ifdef CONFIG_PM_SLEEP
+	if (apple_aic1)
+		register_syscore_ops(&aic1_syscore_ops);
+#endif
 	return apple_aic1_timer_start();
 }
 early_initcall(aic1_timer_init);
