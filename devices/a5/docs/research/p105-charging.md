@@ -74,6 +74,43 @@ over to the next source.
 
 After `poweroff` iOS came up charging normally on his mini: nothing sticks.
 
+## Started with no cable in: the input stays suspended
+
+All of the above was measured with the cable in as Linux started. Started
+without one, iBEC leaves the USB input suspended (`0x1b` bit 2), and nothing in
+Linux clears it: the driver writes only `0x3d`. Plug a source in later and
+`online` is 1, the limit ramps to 1000 mA with no sag, and the battery drains as
+if nothing were there.
+
+On a mini 1 (iPad2,5, 8.4.1, `a5-2026.12.06.1241-8a0544fe`), on a PC's USB
+port, 4 h after an unplugged start, `0x1b` bit 2 cleared by hand and nothing
+else touched:
+
+| | `0x0a` | `0x1b` | `0x1c` | `0x3d` | `0x3f` | Battery |
+|---|---|---|---|---|---|---|
+| before | `6b` | `04` | `10` | `48` | `bf` | -577..-603 mA |
+| 4 s after `0x1b` = `00` | `6b` | `00` | | `48` | | +458 mA |
+| 36 s after | `6b` | `00` | | `48` | | +484 mA |
+| bit 2 set again, within 8 s | | `04` | | | | -585 mA |
+| 4 min after clearing it again | `6b` | `00` | `10` | `48` | `bf` | +529 mA |
+
+- `0x1b` bit 2 is enough by itself, both ways. The gauge follows a few seconds
+  late.  The backlight was not held fixed over the 4 minutes.
+- `0x3f` bit 7 is set after an unplugged start (`bf`, against `3f` above) but
+  does not stop charging: +529 mA with it still set. What it does is not known.
+- `0x1c` bit 7, the other half of the pair, was already clear.
+
+Until the driver does it, on a kernel without the fix, as root with the cable in
+(only this bit, and only while `0x3d` is above `02`: at `02` the driver may be
+holding the input down for a hot battery):
+
+```sh
+v=$(i2cget -f -y 0 0x3c 0x1b) && i2cset -f -y 0 0x3c 0x1b $((v & ~4))
+```
+
+It lasts until the next start of Linux. Whether anything sets the bit again
+within a session (a cable out and in) was not tried here.
+
 ## When a plugged-in mini keeps losing charge
 
 Copy [charge-report.sh](../../tools/charge-report.sh) to the running Linux
