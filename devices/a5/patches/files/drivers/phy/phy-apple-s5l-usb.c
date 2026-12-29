@@ -327,6 +327,47 @@ static ssize_t otg_role_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RW(otg_role);
 
+/* For the resume work (arch/arm/mach-apple/pm.c): this block's registers,
+ * usb-complex's and EHCI's (capability, operational, the three ports and
+ * Synopsys's INSNREG00-05), read only, one 32-bit read each, to compare a
+ * fresh boot with a resume. */
+#define EHCI_PHYS	0x36400000
+static ssize_t regs_show(struct device *dev, struct device_attribute *attr,
+			 char *buf)
+{
+	struct s5l_usbphy *p = dev_get_drvdata(dev);
+	void __iomem *ehci = ioremap(EHCI_PHYS, 0x100);
+	int n = 0;
+	unsigned int o;
+
+	n += sysfs_emit_at(buf, n, "otgphyctrl:");
+	for (o = 0; o < 0x80; o += 4)
+		n += sysfs_emit_at(buf, n, "%s%08x", o % 0x20 ? " " : "\n ", readl(p->base + o));
+	if (p->usbcplx) {
+		n += sysfs_emit_at(buf, n, "\nusb-complex:");
+		for (o = 0; o < 0x20; o += 4)
+			n += sysfs_emit_at(buf, n, " %08x", readl(p->usbcplx + o));
+	}
+	n += sysfs_emit_at(buf, n, "\nPMGR USB 1080-1098:");
+	for (o = PMGR_USB_AUX0; o <= PMGR_USB_AUX1; o += 4)
+		n += sysfs_emit_at(buf, n, " %08x", readl(p->pmgr + o));
+	if (ehci && (readl(p->pmgr + PMGR_USB_EHCI) & 0xf0) == 0xf0) {
+		n += sysfs_emit_at(buf, n, "\nEHCI 00-5c:");
+		for (o = 0; o < 0x60; o += 4)
+			n += sysfs_emit_at(buf, n, "%s%08x", o % 0x20 ? " " : "\n ", readl(ehci + o));
+		n += sysfs_emit_at(buf, n, "\nEHCI 90-a4:");
+		for (o = 0x90; o < 0xa8; o += 4)
+			n += sysfs_emit_at(buf, n, " %08x", readl(ehci + o));
+	} else {
+		n += sysfs_emit_at(buf, n, "\nEHCI: off");
+	}
+	if (ehci)
+		iounmap(ehci);
+	n += sysfs_emit_at(buf, n, "\n");
+	return n;
+}
+static DEVICE_ATTR_RO(regs);
+
 static const struct phy_ops s5l_usbphy_ops = {
 	.init  = s5l_usbphy_init,
 	.exit  = s5l_usbphy_exit,
@@ -644,6 +685,9 @@ static int s5l_usbphy_probe(struct platform_device *pdev)
 
 	if (p->usbcplx) {
 		int ret = device_create_file(&pdev->dev, &dev_attr_otg_role);
+
+		if (!ret)
+			ret = device_create_file(&pdev->dev, &dev_attr_regs);
 
 		if (ret)
 			dev_warn(&pdev->dev, "no otg_role (%d)\n", ret);
