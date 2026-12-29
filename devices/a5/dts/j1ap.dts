@@ -313,6 +313,52 @@
 		};
 
 		/*
+		 * The video decoder's power states. Values are from the
+		 * iPad3,1 9.3.5 (13G36) ADT: HPERF-NRT is device-clocks entry
+		 * 0x30 (power-state index 0x0b), VDEC is 0x60 (index 0x0c) and
+		 * names HPERF-NRT as its parent. The registers are the A5's,
+		 * though the gate ids are not. Each node name matches its
+		 * clock-output-names, for the reason given at audio_ps.
+		 * Disabled with the decoder below.
+		 */
+		hperf_nrt_ps: hperf-nrt-ps@f10102c {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf10102c 0x4>;
+			clocks = <&uart_clk>;
+			clock-output-names = "hperf-nrt-ps";
+			status = "disabled";
+		};
+
+		vdec_ps: vdec-ps@f101030 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf101030 0x4>;
+			clocks = <&hperf_nrt_ps>;
+			clock-output-names = "vdec-ps";
+			status = "disabled";
+		};
+
+		/*
+		 * PowerVR VXD390 (MSVDX) H.264 decoder: ADT /arm-io/vxd,
+		 * "vxd,s5l8945x", vxd-version 2, h264-playback-level 0x29
+		 * (4.1), IRQ 0x32, no iommu-parent. iOS 9.3.5 on this iPad
+		 * carries the same MTX firmware as the A5 and A6. Verified on
+		 * a J1: core ID 0x03039bc7, revision 3.0.8; the unmodified
+		 * driver decodes H.264 High profile at 720p and 1080p.
+		 * Disabled by default; j1ap-vxd.dts enables it.
+		 */
+		vxd: video-decoder@8100000 {
+			compatible = "apple,s5l8945x-vxd", "apple,s5l8940x-vxd";
+			reg = <0x8100000 0x100000>;
+			interrupts = <50>;
+			clocks = <&hperf_nrt_ps>, <&vdec_ps>;
+			clock-names = "hperf_nrt", "vdec";
+			firmware-name = "apple/vxd390-fsa.bin";
+			status = "disabled";
+		};
+
+		/*
 		 * The audio port (sound/soc/apple/s5l-audio.c; docs/research/
 		 * j1-a5x.md): I2S0 sends the samples as clock master, 2 x 16
 		 * bits; CDMA channel 0x1f, request 1 (the ADT's i2s0
