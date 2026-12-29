@@ -930,6 +930,21 @@ cmd_build() {
     in_docker "arm-linux-gnueabihf-gcc -static -Os -Wall -o build/initramfs-root/sbin/p105-keys tools/p105-keys.c"
     [ -s "$ROOT/build/initramfs-root/sbin/p105-keys" ] || fail "p105-keys did not build"
     note "ok: /sbin/p105-keys (static ARM)"
+    # /etc/cascadia/sleep.conf: suspend to RAM's settings, computed from this
+    # iPad's own device tree (the one build/firmware decrypted from its IPSW)
+    # -- the power states iOS turns off for a sleep, the PMU's GPIO quiesce --
+    # and never committed.  p105-keys applies it at boot; with it, Hold
+    # suspends to RAM.  logs/power/sleep-path.md.
+    rm -f "$ROOT/build/initramfs-root/etc/cascadia/sleep.conf"
+    if [ "$BOARD" = p105 ] && [ -f "$BOARD_FW/DeviceTree.dec" ]; then
+        mkdir -p "$ROOT/build/initramfs-root/etc/cascadia"
+        python3 -I "$ROOT/scripts/sleep-conf.py" "$BOARD_FW/DeviceTree.dec" \
+            > "$ROOT/build/initramfs-root/etc/cascadia/sleep.conf" ||
+            fail "sleep-conf.py: no suspend settings from $BOARD_FW/DeviceTree.dec"
+        note "ok: /etc/cascadia/sleep.conf (suspend to RAM, from this iPad's device tree)"
+    else
+        note "note: no suspend to RAM settings (no $BOARD_FW/DeviceTree.dec): Hold only puts the screen out"
+    fi
     # The NAND, read-only: nandctl pokes the PPN chips, iosnand serves iOS's
     # partitions as block devices (`ios mount`).  docs/research/p105-nand.md.
     in_docker "arm-linux-gnueabihf-gcc -static -Os -D_FILE_OFFSET_BITS=64 -o build/initramfs-root/sbin/nandctl tools/nand/nandctl.c tools/nand/ppn.c && arm-linux-gnueabihf-gcc -static -O2 -D_FILE_OFFSET_BITS=64 -o build/initramfs-root/sbin/iosnand tools/nand/iosnand.c tools/nand/ppn.c"
