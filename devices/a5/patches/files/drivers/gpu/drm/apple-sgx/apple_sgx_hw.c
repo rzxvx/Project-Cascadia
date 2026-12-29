@@ -871,7 +871,7 @@ static int sgx_boot_ukernel(struct apple_sgx *sgx)
 			goto out;
 		}
 	}
-	dev_info(sgx->dev, "starting the microkernel: code at GPU 0x%08x, page directory %pad\n",
+	dev_dbg(sgx->dev, "starting the microkernel: code at GPU 0x%08x, page directory %pad\n",
 		 sgx->buf[B_CODE].va, &sgx->pd_dma);
 
 	/* The handshake: host-control word 0 cleared, the kick count bumped,
@@ -897,7 +897,7 @@ static int sgx_boot_ukernel(struct apple_sgx *sgx)
 			sgx_read(sgx, SGX_MASTER_BIF_FAULT));
 		ret = -ETIMEDOUT;
 	} else {
-		dev_info(sgx->dev, "microkernel is up: host[0] 0x%08x\n",
+		dev_dbg(sgx->dev, "microkernel is up: host[0] 0x%08x\n",
 			 READ_ONCE(host[0]));
 		/* The code base the render node's programs are relative to:
 		 * the two iOS's GL driver uses (its are 0, code at 0x1000).
@@ -908,7 +908,7 @@ static int sgx_boot_ukernel(struct apple_sgx *sgx)
 			sgx->irq_run = 0;
 			sgx->irq_on = true;
 			enable_irq(sgx->irq);
-			dev_info(sgx->dev, "interrupt %d on\n", sgx->irq);
+			dev_dbg(sgx->dev, "interrupt %d on\n", sgx->irq);
 		}
 	}
 out:
@@ -1033,14 +1033,20 @@ static int sgx_send_cmd(struct apple_sgx *sgx, enum sgx_cmd_type type,
 	ret = read_poll_timeout_atomic(READ_ONCE, val, val == wo, 1, 500000, false,
 				       ctl[1]);
 	spin_unlock_irqrestore(&sgx->ccb_lock, flags);
-	if (!sgx->quiet || ret)
-	dev_info(sgx->dev,
-		 "command %s (cc 0x%x, data 0x%x 0x%x): %s after %lld us, CCB write %u read %u, "
-		 "core0 EVENT_STATUS 0x%08x\n",
-		 uk_handlers[type].name, cache_control, data0, data1,
-		 ret ? "NOT TAKEN" : "taken",
-		 ktime_us_delta(ktime_get(), start), wo, READ_ONCE(ctl[1]),
-		 sgx_read(sgx, SGX_CORE(0) + SGX_EVENT_STATUS));
+	/* one taken is routine (every idle power-off): debug only */
+#define SGX_CMD_LOG(pr)								\
+	pr(sgx->dev,								\
+	   "command %s (cc 0x%x, data 0x%x 0x%x): %s after %lld us, CCB write %u read %u, " \
+	   "core0 EVENT_STATUS 0x%08x\n",					\
+	   uk_handlers[type].name, cache_control, data0, data1,			\
+	   ret ? "NOT TAKEN" : "taken",					\
+	   ktime_us_delta(ktime_get(), start), wo, READ_ONCE(ctl[1]),		\
+	   sgx_read(sgx, SGX_CORE(0) + SGX_EVENT_STATUS))
+	if (ret)
+		SGX_CMD_LOG(dev_warn);
+	else if (!sgx->quiet)
+		SGX_CMD_LOG(dev_dbg);
+#undef SGX_CMD_LOG
 	return ret;
 }
 
@@ -1064,9 +1070,11 @@ static int sgx_power_cmd(struct apple_sgx *sgx, u32 powercmd)
 		return ret;
 	ret = read_poll_timeout(READ_ONCE, val, val & done, 10, 500000, false,
 				host[HOST_POWER_STATUS]);
-	dev_info(sgx->dev, "power status 0x%08x: %s\n", val,
-		 ret ? "no answer" : powercmd == SGX_POWERCMD_POWEROFF ?
-		 "powered off" : "idle");
+	if (ret)
+		dev_warn(sgx->dev, "power status 0x%08x: no answer\n", val);
+	else
+		dev_dbg(sgx->dev, "power status 0x%08x: %s\n", val,
+			powercmd == SGX_POWERCMD_POWEROFF ? "powered off" : "idle");
 	if (ret)
 		return ret;
 	/* iOS keeps NO_WORK and clears the status for the next request. */
