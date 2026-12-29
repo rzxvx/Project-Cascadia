@@ -67,6 +67,12 @@ void apple_s5l_wdt_bite_in(unsigned int secs);
  * core was powered off and back, or nothing happened (undone) */
 static unsigned int soc_sleeps, core_resets, aborted;
 module_param(soc_sleeps, uint, 0444);
+
+/* for arch/arm/mach-apple/display_pm.c: a real sleep happened if it moved */
+unsigned int apple_s5l_soc_sleeps(void)
+{
+	return READ_ONCE(soc_sleeps);
+}
 module_param(core_resets, uint, 0444);
 module_param(aborted, uint, 0444);
 /* ms to spin after the stop request, as ml_arm_sleep does, before the WFI */
@@ -76,7 +82,7 @@ module_param(spin_ms, uint, 0644);
  * sleep_bite_s armed just before the stop request -- the iPad restarts
  * after that long only if the SoC never powered down; resume_bite_s armed
  * first thing on the way back -- a restart then means it woke into Linux. */
-static unsigned int sleep_bite_s = 30, resume_bite_s = 15;
+static unsigned int sleep_bite_s = 30, resume_bite_s;	/* resume: a test's, off */
 module_param(sleep_bite_s, uint, 0644);
 module_param(resume_bite_s, uint, 0644);
 /* write anything: call off a resume bite that is counting down (the

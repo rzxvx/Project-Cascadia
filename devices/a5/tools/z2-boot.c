@@ -893,12 +893,31 @@ static void poll_frames(int secs)
     printf("  ATTN pin low in %u of %u samples, now %c\n", nlow, nsamp, attn_level());
 }
 
+/* how many times the SoC really slept (Cascadia's suspend to RAM,
+ * arch/arm/mach-apple/pm.c); -1 without it */
+static int soc_sleeps(void)
+{
+    FILE *f = fopen("/sys/module/apple_pm/parameters/soc_sleeps", "r");
+    int n = -1;
+
+    if(f) {
+        if(fscanf(f, "%d", &n) != 1)
+            n = -1;
+        fclose(f);
+    }
+    return n;
+}
+
+static char **z2_argv;		/* run again after a sleep */
+
 int main(int argc, char **argv)
 {
     const char *mtprops = "/lib/firmware/P105.mtprops", *calpath = NULL, *proxpath = NULL;
     char *modes = NULL;
     int opt, noscan = 0, nocal = 0, opmode = 0, nodef = 0, pmugpio = -1, listrep = 0, hold = -1, noready = 0, poll = 0, wake = 0;
     int calfirst = 0, dl = 0, z2seq = 0, quiet = 0, drain = 0, settle_ms = 0;
+
+    z2_argv = argv;
     uint32_t exeaddr = 0x10003400;
     uint32_t caladdr = 0x10009000;
     uint8_t bf[4] = { 0x9b, 0x0b, 0x0b, 0x02 };
@@ -1239,9 +1258,30 @@ ready:
     printf("== READY -- touch the glass; reports go to the kernel\n");
     if(ioctl(fd, HXT_IOC_READY) < 0)
         perror("READY");
-    if(hold < 0)
-        for(;;)
-            sleep(60);
+    if(hold < 0) {
+        /* Suspend to RAM cuts the digitizer's power: it comes back at its
+         * bootloader, without the firmware, and touch is dead.  When the
+         * SoC's sleep count moves, the device is let go (powered off) and
+         * the whole boot is done again, this program run afresh. */
+        int sleeps = soc_sleeps();
+
+        for(;;) {
+            int n;
+
+            sleep(1);
+            n = soc_sleeps();
+            if(n > sleeps && sleeps >= 0) {
+                printf("== the iPad slept (%d): the digitizer again\n", n);
+                fflush(stdout);
+                close(fd);
+                execv("/proc/self/exe", z2_argv);
+                perror("execv");
+                return 1;
+            }
+            if(n >= 0)
+                sleeps = n;
+        }
+    }
     sleep(hold);
     return 0;
 }
