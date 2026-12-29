@@ -76,10 +76,17 @@ The kernel, the desktop root and the iOS app come prebuilt (the release in
 [Releases](https://github.com/rzxvx/Project-Cascadia/releases)) instead of
 being built -- minutes instead of hours --, and what is yours is added on this computer: the firmware and the
 GPU's pack from your IPSW, your ssh key, the iPad's host key.
-`INSTALL_FROM=source ./cascadia mini1 install` builds everything instead (the
-newer release, when there is one: `CHANNEL=experimental`). With a kernel tree
-already here (`build/linux`, from building before) it asks which -- download
-(Enter) or build; `INSTALL_FROM=prebuilt` downloads without asking.
+
+Each install selects its release again, including when resuming. To try the
+experimental release, run `CHANNEL=experimental ./cascadia mini1 install`
+each time. Setting `CHANNEL` only on `get` leaves a later plain `install`
+on stable when available. Check the channel and version at step 2 and, for
+NAND, the source of `ppn_lwvmw.ko` at step 7.
+
+`INSTALL_FROM=source ./cascadia mini1 install` builds everything instead.
+With a kernel tree already here (`build/linux`, from building before) it asks
+whether to download (Enter) or build. `INSTALL_FROM=prebuilt` downloads
+without asking.
 It asks first where Linux should live: on the iPad's own flash (NAND, see
 [below](#linux-on-the-ipad-itself-nand); recommended) or on this computer
 (NFS). For NFS

@@ -67,15 +67,69 @@ release.fetch = fetch
 sys.exit(release.main(sys.argv[1:]))
 """)
 
-    def install(self, *steps, success=True):
+    def install(self, *steps, success=True, **env):
         result = subprocess.run(["bash", "installer", "install"], cwd=self.root,
-                                env={"PATH": os.environ["PATH"]}, stdin=subprocess.DEVNULL,
+                                env={"PATH": os.environ["PATH"], **env}, stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode == 0, success, result.stderr)
         self.assertEqual((self.root / "steps").read_text().splitlines(), ["setup", *steps])
+        return result.stdout
+
+    def experimental(self):
+        other = self.release.parent / "experimental"
+        shutil.copytree(self.release, other)
+        cache = self.cache.parent / "v2"
+        shutil.copytree(self.cache, cache)
+        manifest = json.loads((other / "a5.json").read_text())
+        manifest["version"] = "v2"
+        for f in manifest["files"]:
+            f["url"] = str(other / f["name"])
+            if f["name"] == "ppn_lwvmw.ko":
+                data = b"experimental module"
+                (other / f["name"]).write_bytes(data)
+                (cache / f["name"]).write_bytes(data)
+                f.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        (other / "a5.json").write_text(json.dumps(manifest))
 
     def test_verified_cache_needs_no_download(self):
-        self.install("firmware", "build", "device")
+        out = self.install("firmware", "build", "device")
+        self.assertIn("selected prebuilt: stable v1", out)
+        self.assertNotIn("previous selection:", out)
+
+    def test_first_install_without_current(self):
+        (self.cache.parent / "current").unlink()
+        out = self.install("firmware", "build", "device")
+        self.assertIn("selected prebuilt: stable v1", out)
+        self.assertNotIn("previous selection:", out)
+
+    def test_plain_install_after_experimental_get(self):
+        self.experimental()
+        current = self.cache.parent / "current"
+        current.unlink()
+        current.symlink_to("v2")
+        out = self.install("firmware", "build", "device")
+        self.assertIn("previous selection: v2", out)
+        self.assertIn("CHANNEL=experimental ./cascadia mini1 install", out)
+        self.assertIn("ppn_lwvmw.ko from stable v1", out)
+        self.assertEqual(os.readlink(current), "v1")
+        module = self.root / "build/nand-volume/mods/ppn_lwvmw.ko"
+        self.assertEqual(module.read_bytes(), b"ppn_lwvmw.ko")
+
+    def test_explicit_experimental_install(self):
+        self.experimental()
+        out = self.install("firmware", "build", "device", CHANNEL="experimental")
+        self.assertIn("selected prebuilt: experimental v2", out)
+        self.assertIn("ppn_lwvmw.ko from experimental v2", out)
+        module = self.root / "build/nand-volume/mods/ppn_lwvmw.ko"
+        self.assertEqual(module.read_bytes(), b"experimental module")
+        self.assertNotIn("For experimental builds", out)
+
+    def test_no_stable_manifest(self):
+        self.experimental()
+        (self.release / "a5.json").unlink()
+        out = self.install("firmware", "build", "device")
+        self.assertIn("selected prebuilt: experimental v2", out)
+        self.assertNotIn("For experimental builds", out)
 
     def test_missing_and_truncated_files_only(self):
         (self.cache / TAR).unlink()
