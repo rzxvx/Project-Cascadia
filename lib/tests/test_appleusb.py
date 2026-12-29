@@ -10,6 +10,7 @@ shortcut shows up here and not as a device that ignores its iBEC.
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import appleusb  # noqa: E402
@@ -139,6 +140,51 @@ class Recovery(unittest.TestCase):
         d = device(0x1281)
         d.command('go')
         self.assertEqual(d.dev.log, [('ctrl', 0x40, 0, 0, 0, b'go\0')])
+
+
+class Usbipd(unittest.TestCase):
+    """CASCADIA_USBIPD_BUSID: WSL2, the device behind usbipd-win."""
+    def setUp(self):
+        p = mock.patch.object(appleusb, 'USBIPD_BUSID', '6-6')
+        p.start()
+        self.addCleanup(p.stop)
+
+    def bulk(self, data):
+        d = device(0x1281)
+        d.send(data, progress=False)
+        return [e[2] for e in d.dev.log if e[0] == 'bulk']
+
+    def test_padded_instead_of_zlp(self):
+        data = b'a' * 0x8000
+        sent = self.bulk(data)
+        self.assertEqual(b''.join(sent), data + bytes(16))
+        self.assertTrue(all(sent))
+        self.assertTrue(len(sent[-1]) % 512)
+
+    def test_short_upload_is_not_padded(self):
+        self.assertEqual(self.bulk(b'a' * 1000), [b'a' * 1000])
+
+    def reset(self, **run):
+        d = device(appleusb.DFU)
+        with mock.patch.object(d, 'close') as close, \
+                mock.patch.object(appleusb.shutil, 'which', return_value='usbipd.exe'), \
+                mock.patch.object(appleusb.subprocess, 'run', **run) as r:
+            try:
+                d.reset()
+            finally:
+                self.assertEqual(d.dev.log, [('reset',)])
+                close.assert_called_once_with()
+                self.assertEqual(r.call_args[0][0], ['usbipd.exe', 'detach', '--busid', '6-6'])
+
+    def test_reset_detaches(self):
+        self.reset(return_value=mock.Mock(returncode=0))
+
+    def test_failed_detach_is_reported(self):
+        with mock.patch.object(appleusb, 'say') as say:
+            self.reset(return_value=mock.Mock(returncode=1, stderr=b'no such device'))
+            self.assertIn('no such device', say.call_args[0][0])
+            self.reset(side_effect=FileNotFoundError('not found'))
+            self.assertIn('not found', say.call_args[0][0])
 
 
 class Pwned(unittest.TestCase):

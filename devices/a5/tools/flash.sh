@@ -215,7 +215,8 @@ echo "==> waiting for the iBSS (DFU)"
 # working bench over.
 echo "==> waiting for the iBEC to come up in Recovery"
 back=0
-"${USB[@]}" wait Recovery 10 2>/dev/null && back=1
+# (through usbipd it is detached and attached again on the way: longer)
+"${USB[@]}" wait Recovery "$([ -n "${CASCADIA_USBIPD_BUSID:-}" ] && echo 40 || echo 10)" 2>/dev/null && back=1
 if [ "$back" = 0 ]; then
     echo "    it did not.  The device is: $("${USB[@]}" mode | sed 's/^none$/not on the bus at all/')" >&2
     if [ "$PWN_MODE" != pico ]; then

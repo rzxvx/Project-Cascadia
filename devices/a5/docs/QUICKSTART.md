@@ -5,8 +5,9 @@ From a clean machine to a shell on the iPad, and on to its desktop.
 and on Arch Linux (x86_64) -- from the prebuilt release and from source:
 the boot through kDFU, the NFS root, ssh, the desktop on the GPU, SuperTux.
 The NAND install's steps have each been run on one iPad from macOS (the
-volume, the app, the app's kernel update and roll back); a whole run of it
-from a clean machine, and any run of it from Linux, not yet.
+volume, the app, the app's kernel update and roll back), and a whole run of it
+once from Linux (Ubuntu 24.04 [on WSL2](#from-windows-wsl2)); from a clean
+machine, not yet.
 `setup` is checked on Debian, Ubuntu, Arch and Fedora. If something here
 does not match what you see, that is a bug.
 
@@ -103,6 +104,28 @@ and the iPad comes up to its desktop (labwc, on Wayland) by itself. Every later 
 Cascadia app on the iPad; with NFS, `./cascadia mini1 flash` (`--kdfu` from
 iOS). The rest of this page is the same road one
 step at a time, and what to do on the iPad once it is there.
+
+### From Windows (WSL2)
+
+The NAND install has been run once from Ubuntu 24.04 on WSL2, on an iPad
+mini 1 with iOS 8.4.1, through kDFU, with
+[usbipd-win](https://github.com/dorssel/usbipd-win) 5.3 passing the iPad
+through. usbipd carries neither a USB reset nor the zero-length packet that
+ends an upload to the iPad, so tell `cascadia` which port it is on and it works
+around both. Keep the iPad on that one port.
+
+1. In Windows, `usbipd list` shows the iPad's BUSID, `6-6` below. The iPad
+   changes its USB identity with every mode (iOS, DFU, Recovery, Linux) and
+   Windows takes each for a new device, so allow the port once rather than
+   binding them one by one, in a terminal run as administrator:
+   `usbipd policy add --effect Allow --operation AutoBind --busid 6-6`
+2. In a Windows terminal that stays open through the whole install:
+   `usbipd attach --wsl --busid 6-6 --auto-attach`
+3. In WSL2: `CASCADIA_USBIPD_BUSID=6-6 ./cascadia mini1 install`
+
+Without `CASCADIA_USBIPD_BUSID`, the iBEC is sent and Recovery never comes up.
+The variable has to be set on every `cascadia` command that flashes. The Pico
+way into DFU has not been tried here.
 
 ### Linux on the iPad itself (NAND)
 

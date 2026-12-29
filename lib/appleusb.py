@@ -24,6 +24,8 @@ the image-boot request ipwndfu's checkm8 payload answers; the code is ours.
 """
 import os
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -64,6 +66,13 @@ DFU, WTF = 0x1227, 0x1222
 RECOVERY = (0x1280, 0x1281, 0x1282, 0x1283)
 MODES = {DFU: 'DFU', WTF: 'WTF'}
 MODES.update({p: 'Recovery' for p in RECOVERY})
+
+# WSL2: the iPad reaches Linux through usbipd-win, which loses two things the
+# boot chain needs: a USB reset never gets to the device, and neither does the
+# zero-length packet that ends a bulk upload.  CASCADIA_USBIPD_BUSID, the
+# device's BUSID in `usbipd list`, turns on the way around both.
+USBIPD_BUSID = os.environ.get('CASCADIA_USBIPD_BUSID')
+USBIPD = '/mnt/c/Program Files/usbipd-win/usbipd.exe'
 
 TIMEOUT = 10000          # ms, as libirecovery's USB_TIMEOUT
 DFU_PACKET = 0x800
@@ -189,6 +198,26 @@ class Device:
             self.dev.reset()
         except usb.core.USBError:
             pass                    # it re-enumerates: gone is the point
+        if USBIPD_BUSID:
+            self.usbipd_detach()
+
+    def usbipd_detach(self):
+        """Give the device back to Windows, which resets it for real; a running
+        `usbipd attach --auto-attach` brings it back in its new mode.
+        Only a warning if that fails: it may have left by itself, and the
+        caller waits for the new mode anyway."""
+        exe = shutil.which('usbipd.exe') or USBIPD
+        self.close()
+        try:
+            r = subprocess.run([exe, 'detach', '--busid', USBIPD_BUSID], timeout=20,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            say("warning: usbipd detach: %s" % e)
+            return
+        if r.returncode:
+            say("warning: usbipd detach --busid %s: %s"
+                % (USBIPD_BUSID, r.stderr.decode(errors='replace').strip()))
 
     # -- uploads -------------------------------------------------------------
     def send(self, data, progress=True):
@@ -242,6 +271,8 @@ class Device:
 
     def _send_recovery(self, data, progress):
         self.ctrl(0x41, 0, 0, 0, None)
+        if USBIPD_BUSID and len(data) % 512 == 0:
+            data = data + bytes(16)     # end in a short packet, not a zero-length one
         n = len(data)
         for off in range(0, n, RECOVERY_PACKET):
             chunk = data[off:off + RECOVERY_PACKET]
