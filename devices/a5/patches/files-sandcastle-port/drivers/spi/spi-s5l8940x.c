@@ -155,7 +155,14 @@ static void hx_spi_set_cs(struct spi_device *spid, int enable)
     if(!spi->csgpio || cs >= spi->csgpio->ndescs)
         return;
 
-    gpiod_direction_output(spi->csgpio->desc[cs], !enable);
+    /*
+     * Raw: low while selected, whatever the flags say.  gpiolib marks a
+     * controller's cs-gpios active-low unless the child has spi-cs-high
+     * (of_gpio_flags_quirks), and the logical value here then came out
+     * inverted -- the codec on SPI2 was selected while idle and never
+     * during a transfer, and read as all zeros.
+     */
+    gpiod_direction_output_raw(spi->csgpio->desc[cs], !enable);
 }
 
 /*

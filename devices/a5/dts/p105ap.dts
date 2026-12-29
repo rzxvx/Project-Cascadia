@@ -541,6 +541,35 @@
 		};
 
 		/*
+		 * SPI2 and the headphone/microphone codec, a CS42L81 (the ADT's
+		 * spi2/audio-codec, 'audio-control,cs42l81';
+		 * docs/research/p105-cs42l81.md).  The ADT's function-spi_cs0
+		 * is GPIO 0x0d03 = pin 107.  The divider is the one the codec
+		 * was brought up with from userspace (tools/audio/cs42l81-spi.sh,
+		 * CLKDIV 0x96).  Its MCLK is I2S0's, from the headphone audio
+		 * node below.
+		 */
+		spi2: spi@2200000 {
+			compatible = "apple,s5l8940x-spi";
+			reg = <0x2200000 0x1000>;
+			interrupts = <30>;
+			clocks = <&spi2_ps>;
+			cs-gpios = <&gpio 107 0>;
+			apple,clkdiv = <150>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			hp_codec: codec@0 {
+				compatible = "cirrus,cs42l81";
+				reg = <0>;
+				spi-max-frequency = <1000000>;
+				clocks = <&audio_hp>;
+				clock-names = "mclk";
+			};
+		};
+
+		/*
 		 * Watchdog block -- used here as the system TICK, not as a watchdog.
 		 *
 		 * ADT /arm-io/wdt: reg = 0x0F103020 size 0x10, interrupts = <4>,
@@ -858,6 +887,24 @@
             clock-output-names = "mca_ps";
         };
 
+        /* the headphones' port, I2S0 (device-clocks index 0x28), and SPI2,
+         * the codec's bus (clock-gates id 69, beside SPI1's 68) */
+        i2s0_ps: i2s0-ps@f1010a0 {
+            compatible = "apple,s5l8940x-pmgr-clk-gate";
+            #clock-cells = <0>;
+            reg = <0xf1010a0 0x4>;
+            clocks = <&refclk24mhz>;
+            clock-output-names = "i2s0_ps";
+        };
+
+        spi2_ps: spi2-ps@f1010ec {
+            compatible = "apple,s5l8940x-pmgr-clk-gate";
+            #clock-cells = <0>;
+            reg = <0xf1010ec 0x4>;
+            clocks = <&refclk24mhz>;
+            clock-output-names = "spi2_ps";
+        };
+
         i2s1_ps: i2s1-ps@f1010a4 {
             compatible = "apple,s5l8940x-pmgr-clk-gate";
             #clock-cells = <0>;
@@ -888,6 +935,28 @@
             apple,dma-channel = <0x17 0xb>;
             apple,nco-reference-hz = <342000000>;
             apple,speaker-amps = <&spk_left>, <&spk_right>;
+        };
+
+        /* The headphones and the built-in microphone (docs/research/
+         * p105-cs42l81.md): I2S0 as a clock slave of the CS42L81 in both
+         * directions, its MCLK (12 MHz) offered as this node's clock;
+         * CDMA channels 0x1b (TX, request 1) and 0x1c (RX, request 0), the
+         * ADT's i2s0 dma-channels.  The same AE2, switch, NCO and CDMA
+         * windows as the speakers' node. */
+        audio_hp: audio-controller@4190000 {
+            compatible = "apple,s5l8942x-i2s0-audio";
+            reg = <0x4190000 0x1000>, <0x41e0000 0x1000>,
+                  <0x41a0000 0x1000>, <0xfa01000 0x1000>,
+                  <0xf100110 0x70>, <0x7000000 0x2d000>;
+            reg-names = "i2s", "mcs", "acs", "switch", "nco", "cdma";
+            clocks = <&i2s0_ps>;
+            clock-names = "i2s";
+            #clock-cells = <0>;
+            #sound-dai-cells = <0>;
+            apple,dma-channel = <0x1b 1>;
+            apple,capture-dma-channel = <0x1c 0>;
+            apple,nco-reference-hz = <342000000>;
+            apple,audio-codec = <&hp_codec>;
         };
 
         /* PowerVR SGX543MP2 (ADT /arm-io/sgx, "gpu,s5l8940x", IRQ 49; the
