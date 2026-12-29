@@ -38,7 +38,9 @@ working foundation from the full feature.
 - [x] Accelerometer exposed through IIO and basic readings obtained.
 - [ ] Automatic display and touch rotation with a rotation lock.
 - [x] Battery gauge and backlight paths identified.
-- [ ] Verify charging current, battery reporting and low-battery behavior.
+- [x] Charging from a wall charger and a USB host through the D2018's input
+      limit.
+- [ ] Verify battery reporting and low-battery behavior.
 - [x] BCM4334 Wi-Fi enumerates on HSIC. Centennial firmware with
       `heineken-m-ms.txt` NVRAM starts `wlan0` on this unit; scans find 2.4 and
       5 GHz networks from the RAM system.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * The iPad mini 1's USB input current limit: D1946 PMU register 0x3d.
+ * The USB input current limit of the A5/A6X iPads' PMU: register 0x3d on the
+ * iPad mini 1's D1946, 0x42 on the iPad 4's D2018 (at the end of this comment).
  *
  * iBEC hands over with 0x3d at 0x02, about 100 mA, and nothing in Linux used
  * to raise it, so the iPad drained on any cable -- measured -386 mA on a
@@ -32,14 +33,22 @@
  * input_current_limit.
  *
  * The rules this file keeps:
- *  - 0x3d is the only register it writes.  pmu_chg_write() refuses any
- *    other.  It never reads 0x01..0x09: those clear on read.
+ *  - The limit (0x3d or 0x42) is the only register it writes.
+ *    pmu_chg_write() refuses any other.  It never reads 0x01..0x09: those clear on read.
  *  - It writes nothing until armed (module parameter, default off); until
  *    then it logs what it would do.  Disarming puts back the value it found
  *    at probe.
  *  - Above 45 C on the battery gauge it drops to 100 mA, and stays there
  *    until below 40 C. Missing/failed temperature also selects this fallback.
  *    iBEC's charge table ends at 45 C. This is derating, not charge inhibition.
+ *
+ * The D2018 (iPad 4, P103AP) is the same scheme with the registers moved: the
+ * limit is 0x42, VBUS is 0x0b bit 6.  From the 12H321 P103 iBEC: the apply step
+ * is 0xbff0cf60 and the sag check 0xbff0d270 ("limiting USB input current to
+ * %d mA").  The code before correction, the ramp and the 0x02 sag value are the
+ * D1946's; the correction depends on the chip revision in register 0x00.  The
+ * same apply step also writes 0x1f and the charge current 0x44; Linux finds
+ * those at 0x00 and 0x3f (its maximum), and they are left alone.
  */
 #include <linux/delay.h>
 #include <linux/devm-helpers.h>
@@ -54,9 +63,8 @@
 #include <linux/workqueue.h>
 #include <linux/apple-pmu-i2c.h>
 
-#define PMU_STATUS0		0x0a	/* bit 6: VBUS there */
-#define PMU_STATUS0_VBUS	BIT(6)
-#define PMU_ILIM		0x3d	/* the only register written */
+#define PMU_REVISION		0x00	/* D2018: selects the code correction */
+#define PMU_STATUS_VBUS		BIT(6)	/* in the variant's status register */
 
 #define ILIM_MIN_CODE		0x02	/* < 100 mA; also the PMU's own sag value */
 #define ILIM_STEP		8	/* codes per ramp step, 100 mA */
@@ -70,20 +78,28 @@
 
 static bool armed;
 module_param(armed, bool, 0644);
-MODULE_PARM_DESC(armed, "write 0x3d (default off: log only)");
+MODULE_PARM_DESC(armed, "write the input limit (default off: log only)");
 
 static int max_input_ma = ILIM_DEFAULT_MA;
 module_param(max_input_ma, int, 0644);
 MODULE_PARM_DESC(max_input_ma, "ceiling for input_current_limit, 100..2100 mA (default 1000)");
 
+struct pmu_chg_variant {
+	u8 status;			/* PMU_STATUS_VBUS is here */
+	u8 ilim;			/* the only register written */
+	bool d2018;			/* the D2018's code correction */
+};
+
 struct pmu_chg {
+	const struct pmu_chg_variant *v;
+	u8 rev;				/* PMU_REVISION, D2018 only */
 	struct device *dev;
 	struct regmap *map;
 	struct power_supply *psy;
 	struct delayed_work work;
 	struct mutex lock;		/* everything below */
 	unsigned int req_ma;		/* asked for: default or input_current_limit */
-	u8 probe_code;			/* 0x3d as iBEC left it */
+	u8 probe_code;			/* the limit as iBEC left it */
 	u8 last_written;		/* 0 = nothing written while online */
 	u8 ceiling;			/* after a sag, until unplugged; 0xff = none */
 	bool online;
@@ -92,8 +108,33 @@ struct pmu_chg {
 	u8 logged_code;			/* last "would set" logged, to say it once */
 };
 
-/* iBEC's encoding, 0x9ff0c618..0x9ff0c662 */
-static u8 pmu_chg_ma_to_code(unsigned int ma)
+/* The P103 iBEC's correction by chip revision, 0xbff0d00c..0xbff0d07a */
+static u8 pmu_chg_d2018_correct(u8 rev, unsigned int code)
+{
+	unsigned int lo = rev & 0x0f, hi = rev & 0xf0;
+
+	if (lo == 8 || (lo == 9 && hi <= 0x30)) {
+		if (code >= 0xaa)
+			return code - 8;
+		if (code >= 0x72)
+			return code - 6;
+		if (code >= 0x4a)
+			return code - 2;
+	} else if (lo >= 9 && rev >= 0x40) {
+		if (code >= 0x72)
+			return code + 3;
+		if (code >= 0x36)
+			return code + 2;
+		if (code >= 0x16)
+			return code + 1;
+		/* iBEC goes to 0x01 here; 0x02 stays the least this driver sets */
+		return max_t(unsigned int, code - 1, ILIM_MIN_CODE);
+	}
+	return code;
+}
+
+/* iBEC's encoding, 0x9ff0c618..0x9ff0c662 (D1946) */
+static u8 pmu_chg_ma_to_code(struct pmu_chg *c, unsigned int ma)
 {
 	unsigned int code;
 
@@ -101,6 +142,8 @@ static u8 pmu_chg_ma_to_code(unsigned int ma)
 	if (ma < 100)
 		return ILIM_MIN_CODE;
 	code = (8 * ma - 600) / 100;
+	if (c->v->d2018)
+		return pmu_chg_d2018_correct(c->rev, code);
 	if (code >= 0x73)
 		return code - 4;
 	if (code > 0x6e)
@@ -122,9 +165,9 @@ static int pmu_chg_write(struct pmu_chg *c, unsigned int reg, u8 val)
 {
 	int ret;
 
-	if (reg != PMU_ILIM) {
+	if (reg != c->v->ilim) {
 		dev_err(c->dev, "refusing PMU write 0x%02x = 0x%02x: only 0x%02x is ours\n",
-			reg, val, PMU_ILIM);
+			reg, val, c->v->ilim);
 		return -EPERM;
 	}
 	ret = regmap_write(c->map, reg, val);
@@ -150,26 +193,26 @@ static void pmu_chg_sagged(struct pmu_chg *c, u8 at)
 		 at, pmu_chg_code_to_ma(c->ceiling));
 }
 
-/* Ramp 0x3d from cur up to target, 8 codes every 10 ms, watching for a sag. */
+/* Ramp the limit from cur up to target, 8 codes every 10 ms, watching for a sag. */
 static void pmu_chg_ramp(struct pmu_chg *c, u8 cur, u8 target)
 {
 	while (cur < target) {
 		u8 next = min_t(int, cur + ILIM_STEP, target), rb;
 
-		if (pmu_chg_write(c, PMU_ILIM, next))
+		if (pmu_chg_write(c, c->v->ilim, next))
 			return;
 		msleep(ILIM_STEP_MS);
-		if (pmu_chg_read(c, PMU_ILIM, &rb))
+		if (pmu_chg_read(c, c->v->ilim, &rb))
 			return;
 		if (rb == ILIM_MIN_CODE && next > ILIM_MIN_CODE) {
 			pmu_chg_sagged(c, next);
 			if (c->ceiling < next)
-				pmu_chg_write(c, PMU_ILIM, c->ceiling);
+				pmu_chg_write(c, c->v->ilim, c->ceiling);
 			return;
 		}
 		if (rb != next) {
-			dev_warn(c->dev, "0x3d reads 0x%02x after writing 0x%02x; stopping the ramp\n",
-				 rb, next);
+			dev_warn(c->dev, "0x%02x reads 0x%02x after writing 0x%02x; stopping the ramp\n",
+				 c->v->ilim, rb, next);
 			return;
 		}
 		cur = rb;
@@ -209,7 +252,7 @@ static u8 pmu_chg_target(struct pmu_chg *c)
 {
 	unsigned int ma = min_t(unsigned int, c->req_ma,
 				clamp(READ_ONCE(max_input_ma), 100, ILIM_HARD_MAX_MA));
-	u8 code = pmu_chg_ma_to_code(ma);
+	u8 code = pmu_chg_ma_to_code(c, ma);
 
 	if (c->ceiling != 0xff)
 		code = min(code, c->ceiling);
@@ -226,24 +269,24 @@ static void pmu_chg_work(struct work_struct *w)
 
 	mutex_lock(&c->lock);
 	if (c->was_armed && !is_armed) {
-		if (pmu_chg_write(c, PMU_ILIM, c->probe_code))
+		if (pmu_chg_write(c, c->v->ilim, c->probe_code))
 			goto out; /* Leave restoration pending for the next poll. */
-		dev_info(c->dev, "disarmed: 0x3d back to 0x%02x\n", c->probe_code);
+		dev_info(c->dev, "disarmed: 0x%02x back to 0x%02x\n", c->v->ilim, c->probe_code);
 		c->last_written = 0;
 		c->logged_code = 0;
 		c->was_armed = false;
 		goto out;
 	}
-	if (pmu_chg_read(c, PMU_STATUS0, &st) || pmu_chg_read(c, PMU_ILIM, &cur))
+	if (pmu_chg_read(c, c->v->status, &st) || pmu_chg_read(c, c->v->ilim, &cur))
 		goto out;
-	online = st & PMU_STATUS0_VBUS;
+	online = st & PMU_STATUS_VBUS;
 	changed = online != c->online;
 	c->online = online;
 	if (changed) {
 		/* a source's sag is that source's: a new cable starts afresh */
 		c->ceiling = 0xff;
 		if (online)
-			c->last_written = 0;	/* a new session: a low 0x3d now is not a sag */
+			c->last_written = 0;	/* a new session: a low limit now is not a sag */
 	}
 
 	if (!online)
@@ -252,8 +295,8 @@ static void pmu_chg_work(struct work_struct *w)
 	target = pmu_chg_target(c);
 	if (!is_armed) {
 		if (cur != target && target != c->logged_code) {
-			dev_info(c->dev, "disarmed: would set 0x3d 0x%02x -> 0x%02x (%u mA)\n",
-				 cur, target, pmu_chg_code_to_ma(target));
+			dev_info(c->dev, "disarmed: would set 0x%02x 0x%02x -> 0x%02x (%u mA)\n",
+				 c->v->ilim, cur, target, pmu_chg_code_to_ma(target));
 			c->logged_code = target;
 		}
 		goto out;
@@ -268,7 +311,7 @@ static void pmu_chg_work(struct work_struct *w)
 	if (cur < target)
 		pmu_chg_ramp(c, cur, target);
 	else if (cur > target)
-		pmu_chg_write(c, PMU_ILIM, target);
+		pmu_chg_write(c, c->v->ilim, target);
 out:
 	mutex_unlock(&c->lock);
 	if (changed)
@@ -346,13 +389,18 @@ static int pmu_chg_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	c->dev = &pdev->dev;
 	c->map = pmu->regmap;
+	c->v = of_device_get_match_data(&pdev->dev);
+	if (!c->v)
+		return -ENODEV;
 	c->req_ma = ILIM_DEFAULT_MA;
 	c->ceiling = 0xff;
 	mutex_init(&c->lock);
 
-	if (pmu_chg_read(c, PMU_ILIM, &c->probe_code) || pmu_chg_read(c, PMU_STATUS0, &st))
+	if (c->v->d2018 && pmu_chg_read(c, PMU_REVISION, &c->rev))
 		return -EIO;
-	c->online = st & PMU_STATUS0_VBUS;
+	if (pmu_chg_read(c, c->v->ilim, &c->probe_code) || pmu_chg_read(c, c->v->status, &st))
+		return -EIO;
+	c->online = st & PMU_STATUS_VBUS;
 
 	cfg.drv_data = c;
 	cfg.of_node = pdev->dev.of_node;
@@ -367,14 +415,18 @@ static int pmu_chg_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 	schedule_delayed_work(&c->work, msecs_to_jiffies(POLL_MS));
-	dev_info(&pdev->dev, "0x3d = 0x%02x (%u mA) at probe, VBUS %s, %s\n",
-		 c->probe_code, pmu_chg_code_to_ma(c->probe_code),
+	dev_info(&pdev->dev, "0x%02x = 0x%02x (%u mA) at probe, VBUS %s, %s\n",
+		 c->v->ilim, c->probe_code, pmu_chg_code_to_ma(c->probe_code),
 		 c->online ? "on" : "off", armed ? "armed" : "disarmed (log only)");
 	return 0;
 }
 
+static const struct pmu_chg_variant pmu_chg_d1946 = { .status = 0x0a, .ilim = 0x3d };
+static const struct pmu_chg_variant pmu_chg_d2018 = { .status = 0x0b, .ilim = 0x42, .d2018 = true };
+
 static const struct of_device_id pmu_chg_of_match[] = {
-	{ .compatible = "apple,pmu-d1946-charger" },
+	{ .compatible = "apple,pmu-d1946-charger", .data = &pmu_chg_d1946 },
+	{ .compatible = "apple,pmu-d2018-charger", .data = &pmu_chg_d2018 },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, pmu_chg_of_match);
@@ -388,5 +440,5 @@ static struct platform_driver pmu_chg_driver = {
 };
 module_platform_driver(pmu_chg_driver);
 
-MODULE_DESCRIPTION("D1946 PMU USB input current limit (iPad mini 1)");
+MODULE_DESCRIPTION("Apple D1946/D2018 PMU USB input current limit");
 MODULE_LICENSE("GPL");

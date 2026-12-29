@@ -32,7 +32,7 @@
 	chosen {
 		/* As p102ap; gadget MACs pinned (...:01 host, ...:02 device), locally administered,
 		 * a 03 board byte so a P102 and a P103 on one host do not collide. */
-		bootargs = "fbcon=rotate:1 earlycon=s3c6400,0x32500000 keep_bootcon root=/dev/ram0 rw rootwait panic=10 loglevel=8 ignore_loglevel brcmfmac.feature_disable=0x2000 g_cdc.host_addr=02:10:5a:03:00:01 g_cdc.dev_addr=02:10:5a:03:00:02";
+		bootargs = "fbcon=rotate:1 earlycon=s3c6400,0x32500000 keep_bootcon root=/dev/ram0 rw rootwait panic=10 loglevel=8 ignore_loglevel brcmfmac.feature_disable=0x2000 apple_pmu_charger.armed=1 g_cdc.host_addr=02:10:5a:03:00:01 g_cdc.dev_addr=02:10:5a:03:00:02";
 		linux,initrd-start = <0x88000000>;
 		linux,initrd-end   = <0x88000000>;
 	};
@@ -311,6 +311,14 @@
 					reg = <0xd8>;
 					apple,enable-reg = <0xdc>;
 					apple,wled-enables = <0x3f>;
+				};
+
+				/* The USB input current limit.  The PMU sets it to 0x02, about 100 mA, at every
+				 * plug-in, so without this the battery drains on a charger.  The D1946's 0x3d
+				 * moved up by 5: docs/research/p103-charging.md. */
+				charger@42 {
+					compatible = "apple,pmu-d2018-charger";
+					reg = <0x42>;
 				};
 			};
 
