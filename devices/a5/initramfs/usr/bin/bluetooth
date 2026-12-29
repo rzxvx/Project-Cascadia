@@ -39,12 +39,15 @@ running() { pidof bluetoothd >/dev/null 2>&1; }
 # Always with a timeout: without bluetoothd, bluetoothctl waits for it forever.
 # Do not let sed hide a failed command or accept a partial list on timeout.
 ctl() {
-    # A scan can print a long stream of events. Both callers discard it.
+    # BlueZ 5.86 keeps bluetoothctl alive for the full --timeout even
+    # after a command replies. Only discovery needs that listening time.
     if [ "$1" = scan ]; then
         bluetoothctl --timeout "${T:-5}" "$@" 2>/dev/null
         return
     fi
-    reply=$(bluetoothctl --timeout "${T:-5}" "$@" 2>/dev/null) || return 1
+    # bluetoothctl handles TERM as a normal quit. A timed-out query must
+    # fail even on BusyBox, so we never use its partial output.
+    reply=$(timeout -s KILL "${T:-5}" bluetoothctl "$@" 2>/dev/null) || return 1
     printf '%s\n' "$reply" | sed 's/\x1b\[[0-9;]*m//g'
 }
 powered() { ctl show | grep -q 'Powered: yes'; }
@@ -64,6 +67,8 @@ start() {
     until T=2 ctl show | grep -q '^Controller'; do
         running || die "bluetoothd exited: $(tail -1 $RUN/bluetoothd.log)"
         [ $i -ge 10 ] && die "bluetoothd did not come up (log: $RUN/bluetoothd.log)"
+        # 'show' can return immediately while the controller registers.
+        sleep 2
         i=$((i + 1))
     done
     powered || ctl power on >/dev/null

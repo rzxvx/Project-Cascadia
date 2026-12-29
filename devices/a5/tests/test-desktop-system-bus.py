@@ -66,12 +66,17 @@ class SystemBusTest(unittest.TestCase):
                      "/sys/class/bluetooth/hci0"):
             text = text.replace(path, str(self.root))
         text = text.replace("/usr/lib/bluetooth/bluetoothd", self.helper.name)
+        # timeout executes a program, so a shell function cannot stand in
+        # for bluetoothctl. Use an absolute path to avoid the host radio.
+        ctl = self.root / "bluetoothctl"
+        ctl.write_text("#!/bin/sh\necho 'Controller 02:00:00:00:00:01'\necho 'Powered: yes'\n")
+        ctl.chmod(0o700)
+        text = text.replace("bluetoothctl", str(ctl))
         return """
 set -- on
 apk() { exit 1; }
 pidof() { [ "$1" = bluetoothd ]; }
 setsid() { exit 1; }
-bluetoothctl() { echo 'Controller 02:00:00:00:00:01'; echo 'Powered: yes'; }
 """ + self.isolate(text)
 
     def cleanup_daemons(self):
