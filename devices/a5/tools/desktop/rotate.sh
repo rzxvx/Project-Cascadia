@@ -18,21 +18,45 @@
 # panel's left) is Wayland's 90, its right 270.
 if pidof labwc >/dev/null && ! pidof Xorg >/dev/null; then
     export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/xdg-0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
-    OUT=$(wlr-randr | awk 'NR == 1 { print $1; exit }')
+    marker=/run/cascadia-rotation
     case "${1:-}" in
-        "")       wlr-randr | awk '$1 == "Transform:" { t = $2 } END {
-                      print (t == "90" ? "left" : t == "180" ? "inverted" : t == "270" ? "right" : "normal") }'
-                  exit ;;
+        "")       T= ;;
         normal)   T=normal ;;
         left)     T=90 ;;
         inverted) T=180 ;;
         right)    T=270 ;;
         *)        sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
     esac
+    state=$(wlr-randr) || exit 1
+    if [ -z "$T" ]; then
+        # Query the same first output we turn. Let the caller retry if
+        # the display is unavailable.
+        transform=$(printf '%s\n' "$state" | awk '
+            NR > 1 && /^[^[:space:]]/ { exit }
+            $1 == "Transform:" && NF == 2 { print $2; exit }')
+        case "$transform" in
+            normal) turn=normal ;;
+            90)     turn=left ;;
+            180)    turn=inverted ;;
+            270)    turn=right ;;
+            *)      exit 1 ;;
+        esac
+        # A labwc restart can leave task-killer and screenpad with the
+        # previous turn. If the sensor agrees with labwc, autorotate only
+        # queries. Repair a stale record without turning the display again.
+        if [ -f "$marker" ] && [ -w "$marker" ]; then
+            IFS= read -r saved < "$marker" || saved=
+            [ "$saved" = "$turn" ] || echo "$turn" > "$marker"
+        fi
+        echo "$turn"
+        exit
+    fi
+    OUT=$(printf '%s\n' "$state" | awk 'NR == 1 { print $1; exit }')
+    [ -n "$OUT" ] || exit 1
     wlr-randr --output "$OUT" --transform "$T" || exit 1
     # for what draws over the screen by itself (task-killer): labwc turns
     # the picture, the plane says nothing of it
-    echo "$1" > /run/cascadia-rotation
+    echo "$1" > "$marker"
     exit 0
 fi
 export DISPLAY="${DISPLAY:-:0}"
