@@ -114,6 +114,27 @@ ACM_ON=1
 p105_acm_console_wanted || ACM_ON=0
 acm_off_msg() {
     msg "P105: ACM console off on this $ROOTTYPE root (p105.acm_console=on, or /etc/cascadia/acm-console, turns it on)"
+    acm_sink
+}
+# With the console off, something must still read /dev/ttyGS0.  The gadget's
+# endpoints share one receive FIFO (dwc2 without DMA), and an OUT packet for
+# an endpoint no one has a request on stays at its head: everything behind
+# it, usb0 included, waits.  A computer's ModemManager sends AT and QCDM
+# probes to the ACM port each time the iPad enumerates, and with nothing
+# reading them usb0 received nothing from then on, while still sending (the
+# host: NETDEV WATCHDOG tx timeouts) -- every flash boot (2026-12-27).
+# A reader, not a shell: what arrives is dropped, and nothing is echoed back.
+acm_sink() {
+    (
+        while :; do
+            if [ -e /dev/ttyGS0 ]; then
+                stty -F /dev/ttyGS0 raw -echo 2>/dev/null
+                cat /dev/ttyGS0 >/dev/null 2>&1
+            fi
+            sleep 1
+        done
+    ) </dev/null >/dev/null 2>&1 &
+    msg "P105: ttyGS0 read and dropped (a probe left unread there stops usb0)"
 }
 RESCUE=/run/rescue
 if [ -x /bin/busybox.static ] && mkdir -p "$RESCUE" \
