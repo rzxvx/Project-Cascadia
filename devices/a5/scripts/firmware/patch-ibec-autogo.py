@@ -56,6 +56,10 @@ def _link_bytes(ld: str, asm: str) -> bytes:
                 "arm-linux-gnueabihf-gcc",
                 "-nostdlib",
                 "-mthumb",
+                # No build-id note, as in ../patch-ibec-autogo.py: Ubuntu's gcc
+                # adds a 36-byte .note.gnu.build-id ahead of .text, which puts
+                # the hook 0x24 short of the trampoline.
+                "-Wl,--build-id=none",
                 "-T",
                 str(root / "patch.ld"),
                 "-o",
