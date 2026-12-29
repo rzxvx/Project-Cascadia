@@ -27,6 +27,12 @@
  *   apple_display.regs       the registers: live, and what was saved
  *   apple_display.resumes    how many times it was done after a sleep
  *   apple_display.gamma      the gamma tables saved at boot
+ *
+ * And in the device's gamma/ directory, the curves as 257 points (0..1023)
+ * each: red, green, blue -- the ones in use, writable, applied at once
+ * and after every sleep; boot_red, boot_green, boot_blue -- iBoot's, this
+ * panel's calibration; reset -- write anything: iBoot's again.
+ * tools/display-tune.sh makes curves from those.
  */
 
 #include <linux/delay.h>
@@ -37,6 +43,8 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/suspend.h>
 
 #undef MODULE_PARAM_PREFIX
@@ -123,7 +131,8 @@ struct dpm {
 	struct gpio_desc *ldo, *reset;
 	u32 clcd_s[CLCD_NREGS], dith_s[2], dsim_s[DSIM_NREGS];
 	u32 adfe_s[ARRAY_SIZE(adfe_regs)], layer_s[ADFE_NLAYERS][ARRAY_SIZE(layer_regs)], blend_s;
-	u32 gamma_s[3][GAMMA_N];
+	u32 gamma_s[3][GAMMA_N];	/* iBoot's, as read at boot */
+	u32 gamma_cur[3][GAMMA_N];	/* in use: iBoot's, or set from gamma/ */
 	unsigned int sleeps;
 	bool valid;		/* the display was running at boot */
 	bool gamma;		/* iBoot left gamma correction on, and its tables were read */
@@ -194,23 +203,29 @@ static void dpm_save_gamma(struct dpm *d)
 	writel(idx, d->clcd + CLCD_GAMMA_INDEX);
 	writel(en, d->clcd + CLCD_GAMMA_EN);
 	d->gamma = nz != 0;
+	memcpy(d->gamma_cur, d->gamma_s, sizeof(d->gamma_cur));
+}
+
+static void dpm_write_gamma(struct dpm *d)
+{
+	unsigned int t, i;
+
+	for (t = 0; t < 3; t++) {
+		writel(CLCD_GAMMA_WRITE | CLCD_GAMMA_TABLE(t), d->clcd + CLCD_GAMMA_INDEX);
+		for (i = 0; i < GAMMA_N; i++)
+			writel(d->gamma_cur[t][i] | CLCD_GAMMA_WVALID, d->clcd + CLCD_GAMMA_WDATA);
+	}
+	writel(0, d->clcd + CLCD_GAMMA_INDEX);
 }
 
 /* as iBoot's clcd_install_gamma_table */
 static void dpm_load_gamma(struct dpm *d)
 {
-	unsigned int t, i;
-
 	if (!d->gamma) {
 		writel(0, d->clcd + CLCD_GAMMA_EN);
 		return;
 	}
-	for (t = 0; t < 3; t++) {
-		writel(CLCD_GAMMA_WRITE | CLCD_GAMMA_TABLE(t), d->clcd + CLCD_GAMMA_INDEX);
-		for (i = 0; i < GAMMA_N; i++)
-			writel(d->gamma_s[t][i] | CLCD_GAMMA_WVALID, d->clcd + CLCD_GAMMA_WDATA);
-	}
-	writel(0, d->clcd + CLCD_GAMMA_INDEX);
+	dpm_write_gamma(d);
 	writel(S_CLCD(CLCD_GAMMA_EN), d->clcd + CLCD_GAMMA_EN);
 }
 
@@ -452,6 +467,125 @@ static int gamma_get(char *buf, const struct kernel_param *kp)
 static const struct kernel_param_ops gamma_ops = { .get = gamma_get };
 module_param_cb(gamma, &gamma_ops, NULL, 0444);
 
+/* --- gamma/: the curves, live ------------------------------------------- */
+
+/* a table's words are pairs of 10-bit points, t[i] << 10 | t[i + 1] */
+static unsigned int curve_point(const u32 *w, unsigned int i)
+{
+	return i < GAMMA_N ? (w[i] >> 10) & 0x3ff : w[GAMMA_N - 1] & 0x3ff;
+}
+
+static ssize_t curve_show(const u32 *w, char *buf)
+{
+	int n = 0, i;
+
+	for (i = 0; i <= GAMMA_N; i++)
+		n += sysfs_emit_at(buf, n, "%u%c", curve_point(w, i), i == GAMMA_N ? '\n' : ' ');
+	return n;
+}
+
+/* on a running display: the correction off while the tables are written */
+static void dpm_gamma_live(struct dpm *d)
+{
+	u32 en;
+
+	if (!(readl(d->clcd + CLCD_ENABLE) & CLCD_ENABLE_ON))
+		return;		/* written with the rest after the sleep */
+	en = readl(d->clcd + CLCD_GAMMA_EN);
+	writel(en & ~CLCD_GAMMA_OFF_MASK, d->clcd + CLCD_GAMMA_EN);
+	dpm_write_gamma(d);
+	writel(S_CLCD(CLCD_GAMMA_EN), d->clcd + CLCD_GAMMA_EN);
+}
+
+static ssize_t curve_store(struct dpm *d, unsigned int t, const char *buf, size_t count)
+{
+	unsigned int *p, i = 0;
+	const char *s = buf;
+	ssize_t ret = -EINVAL;
+
+	p = kmalloc_array(GAMMA_N + 1, sizeof(*p), GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+	while (i <= GAMMA_N) {
+		char tok[8];
+		int len;
+
+		s = skip_spaces(s);
+		len = strcspn(s, " \t\n,");
+		if (!len || len >= sizeof(tok))
+			break;
+		memcpy(tok, s, len);
+		tok[len] = 0;
+		if (kstrtouint(tok, 10, &p[i]) || p[i] > 1023)
+			goto out;
+		i++;
+		s += len;
+		if (*s == ',')
+			s++;
+	}
+	if (i != GAMMA_N + 1 || *skip_spaces(s))
+		goto out;	/* 257 points, 0..1023 */
+	mutex_lock(&d->lock);
+	for (i = 0; i < GAMMA_N; i++)
+		d->gamma_cur[t][i] = p[i] << 10 | p[i + 1];
+	dpm_gamma_live(d);
+	mutex_unlock(&d->lock);
+	ret = count;
+out:
+	kfree(p);
+	return ret;
+}
+
+#define GAMMA_ATTRS(name, t)							\
+static ssize_t name##_show(struct device *dev, struct device_attribute *a, char *buf) \
+{										\
+	return curve_show(((struct dpm *)dev_get_drvdata(dev))->gamma_cur[t], buf); \
+}										\
+static ssize_t name##_store(struct device *dev, struct device_attribute *a,	\
+			    const char *buf, size_t count)			\
+{										\
+	struct dpm *d = dev_get_drvdata(dev);					\
+										\
+	return d->gamma ? curve_store(d, t, buf, count) : -ENODEV;		\
+}										\
+static DEVICE_ATTR_RW(name);							\
+static ssize_t boot_##name##_show(struct device *dev, struct device_attribute *a, char *buf) \
+{										\
+	return curve_show(((struct dpm *)dev_get_drvdata(dev))->gamma_s[t], buf); \
+}										\
+static DEVICE_ATTR_RO(boot_##name)
+
+GAMMA_ATTRS(red, 0);
+GAMMA_ATTRS(green, 1);
+GAMMA_ATTRS(blue, 2);
+
+static ssize_t reset_store(struct device *dev, struct device_attribute *a,
+			   const char *buf, size_t count)
+{
+	struct dpm *d = dev_get_drvdata(dev);
+
+	if (!d->gamma)
+		return -ENODEV;
+	mutex_lock(&d->lock);
+	memcpy(d->gamma_cur, d->gamma_s, sizeof(d->gamma_cur));
+	dpm_gamma_live(d);
+	mutex_unlock(&d->lock);
+	return count;
+}
+static DEVICE_ATTR_WO(reset);
+
+static struct attribute *dpm_gamma_attrs[] = {
+	&dev_attr_red.attr, &dev_attr_green.attr, &dev_attr_blue.attr,
+	&dev_attr_boot_red.attr, &dev_attr_boot_green.attr, &dev_attr_boot_blue.attr,
+	&dev_attr_reset.attr,
+	NULL
+};
+static const struct attribute_group dpm_gamma_group = {
+	.name = "gamma",
+	.attrs = dpm_gamma_attrs,
+};
+static const struct attribute_group *dpm_groups[] = { &dpm_gamma_group, NULL };
+
 static int dpm_probe(struct platform_device *pdev)
 {
 	struct dpm *d;
@@ -484,6 +618,7 @@ static int dpm_probe(struct platform_device *pdev)
 	d->sleeps = apple_s5l_soc_sleeps();
 	d->pm_nb.notifier_call = dpm_pm_notify;
 	register_pm_notifier(&d->pm_nb);
+	platform_set_drvdata(pdev, d);
 	the_dpm = d;
 	dev_info(&pdev->dev, "saved iBoot's display set-up (DSIM clock %08x, CLCD timing %08x %08x; gamma %s)\n",
 		 S_DSIM(DSIM_CLKCTRL), S_CLCD(0x58), S_CLCD(0x5c),
@@ -502,6 +637,7 @@ static struct platform_driver dpm_driver = {
 		.name = "apple-display-pm",
 		.of_match_table = dpm_of_match,
 		.suppress_bind_attrs = true,
+		.dev_groups = dpm_groups,
 	},
 };
 builtin_platform_driver(dpm_driver);

@@ -930,6 +930,9 @@ cmd_build() {
     in_docker "arm-linux-gnueabihf-gcc -static -Os -Wall -o build/initramfs-root/sbin/p105-keys tools/p105-keys.c"
     [ -s "$ROOT/build/initramfs-root/sbin/p105-keys" ] || fail "p105-keys did not build"
     note "ok: /sbin/p105-keys (static ARM)"
+    # /sbin/display-tune: the display's colour from the panel's calibration
+    # (display_pm.c's gamma/), kept with --save; p105-stage2 --loads it.
+    install -m 755 "$ROOT/tools/display-tune.sh" "$ROOT/build/initramfs-root/sbin/display-tune"
     # /etc/cascadia/sleep.conf: suspend to RAM's settings, computed from this
     # iPad's own device tree (the one build/firmware decrypted from its IPSW)
     # -- the power states iOS turns off for a sleep, the PMU's GPIO quiesce --
