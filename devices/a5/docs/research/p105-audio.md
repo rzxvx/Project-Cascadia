@@ -353,9 +353,50 @@ a RAM-root boot with nothing installed by hand: `aplay` of a continuous
 tone through `default` (dmix) heard clean; `speaker-test`'s clicks every
 ~3 s are its own channel switches, cutting the sine mid-wave.
 
+## Built-in microphone (P105AP)
+
+The internal digital microphone is wired to DMIC1A on the CS42L81. SPI2
+controls the codec. I2S0 supplies its 12 MHz master clock, and the codec
+supplies bit and frame clocks for capture. ALSA exposes this input as
+`iPadMiniMic`, with two channels of S16_LE at 48 kHz. Use
+`plughw:iPadMiniMic,0` for applications that need mono or a different
+sample rate. The existing `iPadMini` card handles the speakers. The
+image's ALSA `default` selects the microphone for recording and the
+speakers for playback, regardless of which card registers first.
+
+On an iPad mini 1 Wi-Fi (iPad2,5), the loadable prototype read codec ID
+`42 a8 10` and captured 96,000 stereo frames in two seconds. In a separate
+level check, two taps near the microphone raised the peak from roughly 300
+to 1,473 and 1,013 (16-bit sample units). A two-second 16 kHz mono capture
+through ALSA's conversion returned 32,000 frames. These measurements used
+the prototype's runtime board setup. After a clean restart, the loadable
+drivers again captured at both rates. During five seconds of stereo
+capture, the built-in mic picked up 800 Hz and 1200 Hz tones played
+through the speakers in sequence. Capture then closed and the mic clock
+returned to idle. First-boot card discovery using the built-in driver
+and compiled device tree still needs a hardware check.
+
+To check a new build on P105AP, first use `aplay -l` and `arecord -l` to
+identify the speaker and microphone cards. These two checks discard the
+samples and can be repeated to exercise closing and reopening the stream:
+
+```sh
+arecord -q -D hw:iPadMiniMic,0 -t raw -f S16_LE -c 2 -r 48000 -d 2 | wc -c
+arecord -q -D plughw:iPadMiniMic,0 -t raw -f S16_LE -c 1 -r 16000 -d 2 | wc -c
+```
+
+Expect `384000` and `64000` bytes respectively. To check the signal as
+well as its length, run the following and tap near the microphone. The
+level meter should rise with the tap. Repeat while playing a familiar
+sound at low volume through the speakers to check both cards together.
+
+```sh
+arecord -D hw:iPadMiniMic,0 -V mono -t raw -f S16_LE -c 2 -r 48000 -d 5 /dev/null
+```
+
 ## Still open
 
-1. The headphone codec (CS42L81 on SPI2, I2S0 → pin0) and the microphones.
+1. Headphone playback and the headset microphone on the CS42L81.
 2. The amps' V/I sense back on MCA0's RX (the `0x2d..0x35` slots), and the
    speaker protection iOS builds on it.
 3. A CDMA dmaengine driver for everything else (SPI, NAND).

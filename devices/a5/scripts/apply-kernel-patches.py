@@ -64,6 +64,8 @@ NEW_FILES = [
     "sound/soc/codecs/cs35l19.c",
     "sound/soc/codecs/cs42l63.c",
     "sound/soc/codecs/cs42l63-seq.h",
+    "sound/soc/codecs/cs42l81.c",
+    "sound/soc/codecs/cs42l81-power.h",
     "drivers/media/platform/apple/Kconfig",
     "drivers/media/platform/apple/Makefile",
     "drivers/media/platform/apple/apple-h4isp.c",
