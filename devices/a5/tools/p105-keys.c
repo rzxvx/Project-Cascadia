@@ -125,6 +125,27 @@ static int is_touch(int fd)
 #define DEFAULT_BLANK_SEC 300
 #define IDLE_CFG "/etc/cascadia/idle-timeout"
 #define DIM_STATE "/run/p105-dim-saved"
+#define DT_COMPATIBLE "/proc/device-tree/compatible"
+
+/*
+ * Match cascadia-board: only the iPad mini 1 (apple,p105ap) enables default
+ * idle dimming, auto-blank, and standby/s2idle actions.  Other boards (such
+ * as K93 / iPad 2) share this binary and keep plain screen-off Hold behavior.
+ */
+static int board_is_p105(void)
+{
+	char buf[32] = "";
+	int fd = open(DT_COMPATIBLE, O_RDONLY | O_CLOEXEC);
+	ssize_t n;
+
+	if (fd < 0)
+		return 0;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n < (ssize_t)sizeof("apple,p105ap") - 1)
+		return 0;
+	return !strcmp(buf, "apple,p105ap");
+}
 
 static volatile sig_atomic_t g_wake_req = 0;
 
@@ -680,6 +701,7 @@ int main(void)
 	struct ts_swipe tswipe;
 	unsigned long sw[BITS(SW_CNT)] = { 0 };
 	int keys, touch = -1, uhome = -1, max, level, saved_level = -1, off = 0, dimmed = 0, backlight_mode;
+	int p105 = board_is_p105();
 	int64_t home = 0;	/* when Home went down, while it is held and has not acted */
 	int64_t last_tap = 0;	/* when Home last went down */
 	int taps = 0;		/* presses of it in a row, each within HOME_TAP_GAP_MS */
@@ -687,7 +709,8 @@ int main(void)
 
 	ts_reset(&tswipe);
 	setvbuf(stderr, NULL, _IOLBF, 0);
-	signal(SIGUSR2, on_wake_sig);
+	if (p105)
+		signal(SIGUSR2, on_wake_sig);
 	uhome = open_uinput_home();
 	if (uhome < 0)
 		fprintf(stderr, "p105-keys: uinput unavailable (short Home tap will not notify compositor): %m\n");
@@ -710,23 +733,27 @@ int main(void)
 	level = rd_int(BL "brightness");
 	if (max <= 0 || level < 0)
 		fprintf(stderr, "p105-keys: no backlight at " BL "\n");
-	load_idle_cfg(&dim_ms, &blank_ms);
-	fprintf(stderr, "idle timeout: dim %lld s, blank %lld s (%s)\n",
-		(long long)(dim_ms / 1000LL), (long long)(blank_ms / 1000LL), IDLE_CFG);
+	if (p105) {
+		load_idle_cfg(&dim_ms, &blank_ms);
+		fprintf(stderr, "idle timeout: dim %lld s, blank %lld s (%s)\n",
+			(long long)(dim_ms / 1000LL), (long long)(blank_ms / 1000LL), IDLE_CFG);
 
-	/* Recover pre-dim brightness if a prior instance was restarted while dimmed */
-	if (access(DIM_STATE, F_OK) == 0) {
-		saved_level = rd_int(DIM_STATE);
-		if (saved_level > 0)
-			dimmed = 1;
+		/* Recover pre-dim brightness if a prior instance was restarted while dimmed */
+		if (access(DIM_STATE, F_OK) == 0) {
+			saved_level = rd_int(DIM_STATE);
+			if (saved_level > 0)
+				dimmed = 1;
+		}
 	}
 
 	touch = open_touch_nonblock(&tsx, &tsy);
-	off = (rd_int(BL "bl_power") > 0) ? 1 : 0;
-	if (off && touch >= 0)
-		ioctl(touch, EVIOCGRAB, 1);
-	if (off && dimmed)
-		restore_dim_brightness(&dimmed, &saved_level);
+	if (p105) {
+		off = (rd_int(BL "bl_power") > 0) ? 1 : 0;
+		if (off && touch >= 0)
+			ioctl(touch, EVIOCGRAB, 1);
+		if (off && dimmed)
+			restore_dim_brightness(&dimmed, &saved_level);
+	}
 	last_act = now_ms();
 
 	for (;;) {
@@ -750,7 +777,7 @@ int main(void)
 			if (left < 0) left = 0;
 			if (timeout < 0 || left < timeout) timeout = (int)left;
 		}
-		if (!off && max > 0) {
+		if (p105 && !off && max > 0) {
 			if (dim_ms > 0 && !dimmed) {
 				int64_t left = last_act + dim_ms - now;
 				if (left < 0)
@@ -779,7 +806,7 @@ int main(void)
 		now = now_ms();
 
 		/* Fallback wake signal from p105-standby after s2idle exit */
-		if (g_wake_req) {
+		if (p105 && g_wake_req) {
 			g_wake_req = 0;
 			if (off) {
 				off = 0;
@@ -827,7 +854,7 @@ int main(void)
 				close(touch);
 				touch = -1;
 				ts_reset(&tswipe);
-			} else if (got && !off) {
+			} else if (p105 && got && !off) {
 				last_act = now;
 				if (dimmed) {
 					restore_dim_brightness(&dimmed, &saved_level);
@@ -837,7 +864,7 @@ int main(void)
 		}
 
 		/* Idle auto-dim / auto-blank check */
-		if (!off && max > 0) {
+		if (p105 && !off && max > 0) {
 			if (blank_ms > 0 && now - last_act >= blank_ms) {
 				off = 1;
 				wr_int(BL "bl_power", 4);
@@ -877,7 +904,7 @@ int main(void)
 			break;
 
 		/* Any real button press refreshes activity when awake */
-		if (!off && ev.type == EV_KEY && ev.value) {
+		if (p105 && !off && ev.type == EV_KEY && ev.value) {
 			last_act = now;
 			if (dimmed)
 				restore_dim_brightness(&dimmed, &saved_level);
@@ -897,32 +924,50 @@ int main(void)
 			fprintf(stderr, "backlight %s: %d\n",
 				ev.code == KEY_VOLUMEUP ? "up" : "down", level);
 		} else if (ev.type == EV_KEY && ev.value == 1 && ev.code == KEY_POWER) {
-			int cur_bl = rd_int(BL "bl_power");
-			if (cur_bl >= 0)
-				off = (cur_bl > 0) ? 1 : 0;
-			off = !off;
-			if (off) {
-				wr_int(BL "bl_power", 4);	/* FB_BLANK_POWERDOWN */
-				if (dimmed)
-					restore_dim_brightness(&dimmed, &saved_level);
-				if (touch < 0)
-					touch = open_touch_nonblock(&tsx, &tsy);
-				if (touch >= 0) {
-					ts_reset(&tswipe);
-					ioctl(touch, EVIOCGRAB, 1);
+			if (p105) {
+				int cur_bl = rd_int(BL "bl_power");
+				if (cur_bl >= 0)
+					off = (cur_bl > 0) ? 1 : 0;
+				off = !off;
+				if (off) {
+					wr_int(BL "bl_power", 4);	/* FB_BLANK_POWERDOWN */
+					if (dimmed)
+						restore_dim_brightness(&dimmed, &saved_level);
+					if (touch < 0)
+						touch = open_touch_nonblock(&tsx, &tsy);
+					if (touch >= 0) {
+						ts_reset(&tswipe);
+						ioctl(touch, EVIOCGRAB, 1);
+					}
+					run_standby("enter-auto");
+					fprintf(stderr, "hold: screen off -> standby\n");
+				} else {
+					run_standby("exit");
+					wr_int(BL "bl_power", 0);	/* UNBLANK */
+					if (dimmed || access(DIM_STATE, F_OK) == 0)
+						restore_dim_brightness(&dimmed, &saved_level);
+					if (touch >= 0)
+						ioctl(touch, EVIOCGRAB, 0);
+					last_act = now;
+					signal_comm("autorotate", SIGUSR1);
+					fprintf(stderr, "hold: screen on -> awake\n");
 				}
-				run_standby("enter-auto");
-				fprintf(stderr, "hold: screen off -> standby\n");
 			} else {
-				run_standby("exit");
-				wr_int(BL "bl_power", 0);	/* UNBLANK */
-				if (dimmed || access(DIM_STATE, F_OK) == 0)
-					restore_dim_brightness(&dimmed, &saved_level);
-				if (touch >= 0)
-					ioctl(touch, EVIOCGRAB, 0);
-				last_act = now;
-				signal_comm("autorotate", SIGUSR1);
-				fprintf(stderr, "hold: screen on -> awake\n");
+				off = !off;
+				wr_int(BL "bl_power", off ? 4 : 0);	/* FB_BLANK_POWERDOWN / UNBLANK */
+				if (off) {
+					if (touch < 0)
+						touch = open_touch_nonblock(&tsx, &tsy);
+					if (touch >= 0) {
+						ts_reset(&tswipe);
+						ioctl(touch, EVIOCGRAB, 1);
+					}
+				} else {
+					if (touch >= 0)
+						ioctl(touch, EVIOCGRAB, 0);
+					signal_comm("autorotate", SIGUSR1);
+				}
+				fprintf(stderr, "screen %s\n", off ? "off" : "on");
 			}
 		} else if (ev.type == EV_SW && ev.code == SW_MUTE_DEVICE) {
 			backlight_mode = ev.value == SWITCH_BACKLIGHT;
@@ -941,8 +986,8 @@ int main(void)
 				continue;
 			}
 			home = 0;
-			/* Pressing Home while screen is off wakes it cleanly */
-			if (off) {
+			/* Pressing Home while screen is off wakes it cleanly on P105 */
+			if (p105 && off) {
 				off = 0;
 				taps = 0;
 				run_standby("exit");
@@ -961,7 +1006,8 @@ int main(void)
 			if (taps == HOME_TAPS) {
 				/* (and this press is not a hold: no rotation lock) */
 				taps = 0;
-				task_killer();
+				if (!off)
+					task_killer();
 				continue;
 			}
 			home = t;

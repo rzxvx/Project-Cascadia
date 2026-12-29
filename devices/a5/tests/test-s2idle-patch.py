@@ -4,16 +4,21 @@
 
 Verifies 0014-cpuidle-apple-s5l-s2idle.patch applies cleanly, reverses cleanly
 with byte-identical round-trip against Linux v6.12 drivers/cpuidle/{Kconfig.arm,
-Makefile}, and checks config/p105ap.config has no self-contradicting symbols.
+Makefile}, and checks the shared p105ap.config and P105-only p105-suspend.config
+fragments have no self-contradictions and stay scoped to P105.
 """
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PATCH = ROOT / "patches/tree/0014-cpuidle-apple-s5l-s2idle.patch"
-CONFIG = ROOT / "config/p105ap.config"
+COMMON_CONFIG = ROOT / "config/p105ap.config"
+SUSPEND_CONFIG = ROOT / "config/p105-suspend.config"
+K93_CONFIG = ROOT / "config/k93ap.config"
+CASCADIA = ROOT / "cascadia"
 CHECK_AWK = ROOT / "scripts/check-config-fragment.awk"
 
 # Exact tail of Linux v6.12 drivers/cpuidle/Kconfig.arm (lines 125-132) and
@@ -88,15 +93,38 @@ def main() -> None:
         assert "config ARM_APPLE_S5L_CPUIDLE" in (td / "drivers/cpuidle/Kconfig.arm").read_text()
         assert "cpuidle-apple-s5l.o" in (td / "drivers/cpuidle/Makefile").read_text()
 
-    # Check config fragment has no self-contradictions (e.g. stale CONFIG_SUSPEND=n)
+    # Check config fragments have no self-contradictions and stay scoped to P105.
     if shutil.which("awk") and CHECK_AWK.exists():
-        subprocess.run(["awk", "-f", str(CHECK_AWK), str(CONFIG)], check=True)
-    cfg = CONFIG.read_text().splitlines()
-    assert "CONFIG_SUSPEND=y" in cfg
-    assert "# CONFIG_SUSPEND is not set" not in cfg
-    assert "CONFIG_ARM_APPLE_S5L_CPUIDLE=y" in cfg
+        for cfg_path in (COMMON_CONFIG, SUSPEND_CONFIG, K93_CONFIG):
+            subprocess.run(["awk", "-f", str(CHECK_AWK), str(cfg_path)], check=True)
 
-    print(f"s2idle 0014 patch ({source_desc}) and p105ap.config checks passed")
+    common = COMMON_CONFIG.read_text().splitlines()
+    assert "# CONFIG_SUSPEND is not set" in common
+    for sym in ("CONFIG_SUSPEND=y", "CONFIG_PM_DEBUG=y", "CONFIG_CPU_IDLE=y",
+                "CONFIG_ARM_APPLE_S5L_CPUIDLE=y"):
+        assert sym not in common, f"{sym} should not be in shared p105ap.config"
+
+    suspend = SUSPEND_CONFIG.read_text().splitlines()
+    for sym in ("CONFIG_SUSPEND=y", "CONFIG_PM_DEBUG=y", "CONFIG_CPU_IDLE=y",
+                "CONFIG_ARM_APPLE_S5L_CPUIDLE=y"):
+        assert sym in suspend, f"{sym} missing from p105-suspend.config"
+    assert "# CONFIG_SUSPEND is not set" not in suspend
+
+    k93 = K93_CONFIG.read_text().splitlines()
+    for sym in ("CONFIG_SUSPEND=y", "CONFIG_ARM_APPLE_S5L_CPUIDLE=y"):
+        assert sym not in k93, f"{sym} should not be in k93ap.config"
+
+    # Verify board config selection wires p105-suspend.config only to p105.
+    cascadia_text = CASCADIA.read_text()
+    p105_match = re.search(r'^\s*p105\).*?;;', cascadia_text, re.MULTILINE | re.DOTALL)
+    k93_match = re.search(r'^\s*k93\).*?;;', cascadia_text, re.MULTILINE | re.DOTALL)
+    assert p105_match and "config/p105-suspend.config" in p105_match.group(0)
+    assert p105_match and "config/p105-scheduling.config" in p105_match.group(0)
+    assert k93_match and "config/p105-suspend.config" not in k93_match.group(0)
+
+    print(
+        f"s2idle 0014 patch ({source_desc}), p105ap.config, and p105-suspend.config checks passed"
+    )
 
 
 if __name__ == "__main__":

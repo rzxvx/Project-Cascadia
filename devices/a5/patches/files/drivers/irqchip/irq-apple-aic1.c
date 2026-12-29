@@ -875,6 +875,7 @@ static u64 aic1_time(struct apple_aic1 *aic)
 	return ((u64)hi << 32) | lo;
 }
 
+#if defined(CONFIG_SUSPEND) && defined(CONFIG_ARM_APPLE_S5L_CPUIDLE)
 static u64 aic1_cs_read(struct clocksource *cs)
 {
 	return aic1_time(apple_aic1);
@@ -887,6 +888,7 @@ static struct clocksource aic1_cs = {
 	.mask	= CLOCKSOURCE_MASK(64),
 	.flags	= CLOCK_SOURCE_IS_CONTINUOUS | CLOCK_SOURCE_SUSPEND_NONSTOP,
 };
+#endif
 
 static void aic1_tmr_disarm(struct apple_aic1 *aic)
 {
@@ -1089,6 +1091,7 @@ static int __init aic1_timer_init(void)
 }
 early_initcall(aic1_timer_init);
 
+#if defined(CONFIG_SUSPEND) && defined(CONFIG_ARM_APPLE_S5L_CPUIDLE)
 static int __init aic1_clocksource_init(void)
 {
 	if (!apple_aic1 || !aic1_tmr_registered)
@@ -1097,6 +1100,7 @@ static int __init aic1_clocksource_init(void)
 	return clocksource_register_hz(&aic1_cs, AIC1_TIMER_HZ);
 }
 device_initcall(aic1_clocksource_init);
+#endif
 
 IRQCHIP_DECLARE(apple_aic1, "aic,1", aic1_of_init);
 IRQCHIP_DECLARE(apple_aic1_vendor, "apple,aic1", aic1_of_init);
