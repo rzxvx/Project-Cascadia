@@ -24,6 +24,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regmap.h>
 #include <linux/workqueue.h>
@@ -75,6 +76,8 @@ struct cs35l19 {
 	unsigned int rev;
 	unsigned int rate_code;
 	unsigned int slot;		/* TDM slot index (slots are 32 bits) */
+	unsigned int sleep_vol;		/* DIG_VOL across suspend to RAM */
+	struct mutex vol_lock;		/* DIG_VOL: held while power-up mutes it */
 };
 
 static void cs35l19_alive(struct work_struct *work)
@@ -212,14 +215,18 @@ static int cs35l19_amp_event(struct snd_soc_dapm_widget *w,
 		if (ret)
 			return ret;
 		cs35l19_alive_start(cs);
+		mutex_lock(&cs->vol_lock);
 		ret = cs35l19_power_on(cs);
+		mutex_unlock(&cs->vol_lock);
 		if (ret) {
 			cs35l19_alive_stop(cs);
 			clk_disable_unprepare(cs->mclk);
 		}
 		return ret;
 	case SND_SOC_DAPM_POST_PMD:
+		mutex_lock(&cs->vol_lock);
 		cs35l19_power_off(cs);
+		mutex_unlock(&cs->vol_lock);
 		cs35l19_alive_stop(cs);
 		clk_disable_unprepare(cs->mclk);
 		return 0;
@@ -230,9 +237,47 @@ static int cs35l19_amp_event(struct snd_soc_dapm_widget *w,
 /* 0.5 dB steps around 0 dB: 0x34 is -102 dB, 0x00 0 dB, 0x18 +12 dB */
 static const DECLARE_TLV_DB_SCALE(cs35l19_vol_tlv, -10200, 50, 0);
 
+/*
+ * Power-up and power-down mute DIG_VOL for a while and then write back what
+ * they read: a level set in between (p105-keys restoring the saved volume as
+ * the first stream starts) would be lost, and one read in between would be
+ * the mute.  So the control waits for them.
+ */
+static int cs35l19_vol_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
+{
+	struct cs35l19 *cs = snd_soc_component_get_drvdata(snd_soc_kcontrol_component(kc));
+	int ret;
+
+	mutex_lock(&cs->vol_lock);
+	ret = snd_soc_get_volsw_sx(kc, uc);
+	mutex_unlock(&cs->vol_lock);
+	return ret;
+}
+
+static int cs35l19_vol_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
+{
+	struct cs35l19 *cs = snd_soc_component_get_drvdata(snd_soc_kcontrol_component(kc));
+	int ret;
+
+	mutex_lock(&cs->vol_lock);
+	ret = snd_soc_put_volsw_sx(kc, uc);
+	mutex_unlock(&cs->vol_lock);
+	return ret;
+}
+
 static const struct snd_kcontrol_new cs35l19_controls[] = {
-	SOC_SINGLE_SX_TLV("Speaker Volume", CS35L19_DIG_VOL, 0, 0x34, 0xe4,
-			  cs35l19_vol_tlv),
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Speaker Volume",
+		.access = SNDRV_CTL_ELEM_ACCESS_TLV_READ | SNDRV_CTL_ELEM_ACCESS_READWRITE,
+		.tlv.p = cs35l19_vol_tlv,
+		.info = snd_soc_info_volsw_sx,
+		.get = cs35l19_vol_get,
+		.put = cs35l19_vol_put,
+		.private_value = (unsigned long)&(struct soc_mixer_control) {
+			.reg = CS35L19_DIG_VOL, .rreg = CS35L19_DIG_VOL,
+			.max = 0xe4, .min = 0x34 },
+	},
 };
 
 static const struct snd_soc_dapm_widget cs35l19_widgets[] = {
@@ -300,7 +345,29 @@ static struct snd_soc_dai_driver cs35l19_dai = {
 	.ops = &cs35l19_dai_ops,
 };
 
+/*
+ * The volume lives in the amp alone (no register cache), and suspend to RAM
+ * resets it: the amps come back at 0 dB.  DAPM has powered them down by now
+ * and powers them up again at the next stream, so the level is all there is
+ * to keep.
+ */
+static int cs35l19_suspend(struct snd_soc_component *component)
+{
+	struct cs35l19 *cs = snd_soc_component_get_drvdata(component);
+
+	return regmap_read(cs->regmap, CS35L19_DIG_VOL, &cs->sleep_vol);
+}
+
+static int cs35l19_resume(struct snd_soc_component *component)
+{
+	struct cs35l19 *cs = snd_soc_component_get_drvdata(component);
+
+	return regmap_write(cs->regmap, CS35L19_DIG_VOL, cs->sleep_vol);
+}
+
 static const struct snd_soc_component_driver cs35l19_component = {
+	.suspend = cs35l19_suspend,
+	.resume = cs35l19_resume,
 	.controls = cs35l19_controls,
 	.num_controls = ARRAY_SIZE(cs35l19_controls),
 	.dapm_widgets = cs35l19_widgets,
@@ -334,6 +401,7 @@ static int cs35l19_i2c_probe(struct i2c_client *client)
 	cs->dev = dev;
 	cs->rate_code = 0x49;
 	cs->slot = client->addr & 1;
+	mutex_init(&cs->vol_lock);
 	INIT_DELAYED_WORK(&cs->alive_work, cs35l19_alive);
 	i2c_set_clientdata(client, cs);
 

@@ -458,12 +458,29 @@ static void hx_spi_remove(struct platform_device *pdev)
     clk_disable_unprepare(spi->clk);
 }
 
+/*
+ * Suspend to RAM powers the SoC off and the block comes back at its reset
+ * values (CLKDIV and PIN are written only at the first transfer): the next
+ * transfer sets it up again.  The controller resumes before its devices.
+ */
+static int hx_spi_resume(struct device *dev)
+{
+    struct spi_controller *master = dev_get_drvdata(dev);
+    struct hx_spi *spi = spi_controller_get_devdata(master);
+
+    spi->hw_ready = false;
+    return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(hx_spi_pm_ops, NULL, hx_spi_resume);
+
 MODULE_ALIAS("platform:spi-s5l8940x");
 
 static struct platform_driver hx_spi_driver = {
     .driver = {
         .name = "spi-s5l8940x",
         .of_match_table = hx_spi_match,
+        .pm = pm_sleep_ptr(&hx_spi_pm_ops),
     },
     .probe = hx_spi_probe,
     .remove = hx_spi_remove,
