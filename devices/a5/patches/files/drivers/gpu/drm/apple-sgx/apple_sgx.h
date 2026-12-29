@@ -179,6 +179,15 @@ struct apple_sgx {
 	int boot_result;	/* 0 never tried, 1 acknowledged, -errno */
 	unsigned int boots;
 
+	/* the GPU powered off when idle (idle_off_ms): the microkernel told
+	 * POWEROFF, then GFX and GFX_SYS gated; the next render, copy onto the
+	 * screen or boot powers it on again and starts the microkernel */
+	bool gpu_off;			/* powered off: no register may be touched */
+	bool off_pending;		/* going off: no new 2D job (blt_lock) */
+	unsigned long last_use;		/* jiffies */
+	struct delayed_work idle_work;
+	unsigned int idle_offs;
+
 	/* the interrupt */
 	int irq;
 	bool irq_on;
@@ -210,6 +219,9 @@ int apple_sgx_mmu_map(struct apple_sgx *sgx, u32 va, dma_addr_t pa, size_t size,
 		      u32 flags);
 void apple_sgx_mmu_unmap(struct apple_sgx *sgx, u32 va, size_t size);
 bool apple_sgx_up(struct apple_sgx *sgx);
+/* about to use the GPU (sleeps): powered on and started if it was off,
+ * and the idle power-off timer started again */
+void apple_sgx_wake(struct apple_sgx *sgx);
 int apple_sgx_restart(struct apple_sgx *sgx);
 int apple_sgx_render_queue(struct apple_sgx *sgx, const u32 *cmd, u32 len, u32 pb,
 			   u32 *details, u32 done_va, u32 seq, u32 cache_control, u32 *at);
@@ -233,6 +245,7 @@ int apple_sgx_blt_sync(struct apple_sgx *sgx);
 int apple_sgx_drm_init(struct apple_sgx *sgx);
 void apple_sgx_drm_fini(struct apple_sgx *sgx);
 bool apple_sgx_drm_busy(struct apple_sgx *sgx);
+bool apple_sgx_drm_rendering(struct apple_sgx *sgx);
 void apple_sgx_drm_irq(struct apple_sgx *sgx);
 int apple_sgx_drm_reserve(struct apple_sgx *sgx, int slot, u32 va, u32 size);
 void apple_sgx_drm_unreserve(struct apple_sgx *sgx, int slot);

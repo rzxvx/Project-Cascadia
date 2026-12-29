@@ -551,7 +551,8 @@ static int sgx_ioctl_get_param(struct drm_device *drm, void *data, struct drm_fi
 		args->value = SGX_CLOCK_KHZ;
 		break;
 	case APPLE_SGX_PARAM_UKERNEL_UP:
-		args->value = apple_sgx_up(sgx);
+		/* powered off when idle is as good as up: a render starts it */
+		args->value = apple_sgx_up(sgx) || READ_ONCE(sgx->gpu_off);
 		break;
 	case APPLE_SGX_PARAM_VA_START:
 		args->value = SGX_USER_VA_START;
@@ -872,6 +873,7 @@ static struct dma_fence *sgx_job_run(struct drm_sched_job *sched_job)
 	/* a dependency failed, or the job was cancelled */
 	if (unlikely(job->base.s_fence->finished.error))
 		return NULL;
+	apple_sgx_wake(sgx);
 
 	fence = kzalloc(sizeof(*fence), GFP_KERNEL);
 	if (!fence)
@@ -1076,6 +1078,8 @@ static int sgx_ioctl_submit(struct drm_device *drm, void *data, struct drm_file 
 	    (args->details_offset & 3) || !args->bo_handle_count ||
 	    args->bo_handle_count > SGX_MAX_BOS || args->in_sync_count > SGX_MAX_IN_SYNCS)
 		return -EINVAL;
+	/* (powered off when idle: on again, and started, now) */
+	apple_sgx_wake(sdrm->sgx);
 	if (!apple_sgx_up(sdrm->sgx))
 		return -ENODEV;
 
@@ -1274,6 +1278,12 @@ void apple_sgx_drm_irq(struct apple_sgx *sgx)
 bool apple_sgx_drm_busy(struct apple_sgx *sgx)
 {
 	return sgx->drm && atomic_read(&sgx->drm->clients) > 0;
+}
+
+/* a render on the GPU now (the idle power-off waits for it) */
+bool apple_sgx_drm_rendering(struct apple_sgx *sgx)
+{
+	return sgx->drm && READ_ONCE(sgx->drm->nactive);
 }
 
 /* debugfs "map": memory mapped at a chosen address, which no buffer of the
