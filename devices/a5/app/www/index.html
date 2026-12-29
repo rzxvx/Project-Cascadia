@@ -96,7 +96,7 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
   var NORMAL = 'iOS stops when Linux starts. Save your work first.';
   var raf = window.requestAnimationFrame || window.webkitRequestAnimationFrame;
   var RELEASES = 'https://api.github.com/repos/rzxvx/Project-Cascadia/releases?per_page=30';
-  var lines = [], busy = false, held = false, start = 0, low = -1;
+  var lines = [], busy = false, held = null, low = -1;
   var checked = false, installed = '', latest = '', newer = '', updateNote = '', last = null, lastLevel = -1;
   var kept = [], keeping = false;   /* an update's lines, shown again under the next status */
 
@@ -108,7 +108,7 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
     updateNote = '';
     refresh();
   };
-  function refresh() { if (last && !busy && !held) window.cascadiaStatus(last, lastLevel); }
+  function refresh() { if (last && !busy) window.cascadiaStatus(last, lastLevel); }
 
   function call(cmd) {
     var f = document.createElement('iframe');
@@ -140,6 +140,7 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
            '</span><span class="val">' + esc(val) + '</span></li>';
   }
   function setBlocked(text) {
+    if (text) { release(); cancelAsk(); }
     $('boot').disabled = !!text;
     $('small').textContent = text ? 'Not ready' : 'Hold to start';
     $('reason').textContent = text || NORMAL;
@@ -164,6 +165,7 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
     call('status');
   };
   function run(cmd, title) {
+    release();
     busy = true;
     kept = [];
     keeping = true;
@@ -174,7 +176,9 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
 
   window.cascadiaStatus = function (s, level) {
     var h = '', i, bad = 0, first = '', block = null, pct, f;
-    if (busy || held) return;
+    var oldLow = low, oldNewer = newer;
+    /* Keep checking until the user actually confirms. */
+    if (busy) return;
     last = s; lastLevel = level;
     $('log').innerHTML = ''; lines = [];
     if (!s) {
@@ -220,6 +224,8 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
 
     installed = s.release || '';
     newer = installed && latest > installed ? latest : '';
+    /* Don't change what a tap means under the user's finger. */
+    if (low !== oldLow || newer !== oldNewer) cancelAsk();
     h += row(newer ? 'warn' : '', 'Images', newer ? 'update available' : installed || 'not from a release');
     if (newer) line('wa', 'new images out: ' + newer + ', installed ' + installed);
     else if (updateNote) line('wa', updateNote);
@@ -250,21 +256,28 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
   function noticeOff() { try { return localStorage.getItem('cascadia.darkNotice') === 'off'; } catch (e) { return false; } }
   function setNoticeOff() { try { localStorage.setItem('cascadia.darkNotice', 'off'); } catch (e) {} }
 
+  function canAct() { return !busy && $('ask').hidden; }
+  function cancelAsk() {
+    if ($('ask').hidden) return;
+    $('ask').hidden = true;
+    $('ask-check').checked = false;
+    ring(0);
+  }
   function launch() {
     busy = true;
     $('big').textContent = 'Starting';
     $('small').textContent = 'Do not close';
     call('boot');
   }
-  function tick() {
-    if (!held) return;
-    var p = Math.min((Date.now() - start) / HOLD, 1);
+  function tick(gesture) {
+    if (held !== gesture) return;
+    if (busy || b.disabled) { release(); return; }
+    var p = Math.min((Date.now() - gesture.start) / HOLD, 1);
     ring(p);
     if (p >= 1) {
-      held = false;
+      held = null;
       var warned = low >= 0 || !!newer, notice = !noticeOff();
       if (warned || notice) {
-        busy = true;
         $('ask-text').textContent = (low >= 0 ? 'Battery is at ' + low + '%. ' : '') +
           (newer ? 'New images are out (' + newer + '), and these are not updated. ' : '') +
           'Start Linux anyway?';
@@ -276,33 +289,53 @@ h1 { margin: 0; font-size: 30px; font-weight: 500; }
       } else launch();
       return;
     }
-    raf(tick);
+    raf(function () { tick(gesture); });
+  }
+  /* iOS keeps sending moves to the original target outside the button. */
+  function inside(touch) {
+    var r = b.getBoundingClientRect();
+    var radius = Math.min(r.right - r.left, r.bottom - r.top) / 2;
+    var x = touch.clientX - (r.left + r.right) / 2;
+    var y = touch.clientY - (r.top + r.bottom) / 2;
+    return radius > 0 && x * x + y * y <= radius * radius;
   }
   function press(e) {
     e.preventDefault();
-    if (busy || held || $('boot').disabled) return;
-    held = true; start = Date.now(); tick();
+    if (!canAct() || held || b.disabled || e.touches.length !== 1 || !inside(e.touches[0])) return;
+    held = { id: e.touches[0].identifier, start: Date.now() };
+    tick(held);
   }
-  function release() { if (held) { held = false; ring(0); } }
+  function checkHold(e) {
+    var t = e.touches[0];
+    if (held && (e.touches.length !== 1 || t.identifier !== held.id || !inside(t))) release();
+  }
+  function release() { if (held) { held = null; ring(0); } }
 
   var b = $('boot');
+  window.cascadiaCancelHold = release;
+  window.addEventListener('pagehide', release, false);
+  window.addEventListener('resize', release, false);
+  /* A second finger can land anywhere on the page. */
+  document.addEventListener('touchstart', checkHold, true);
   b.addEventListener('touchstart', press, false);
+  b.addEventListener('touchmove', checkHold, false);
   b.addEventListener('touchend', release, false);
   b.addEventListener('touchcancel', release, false);
   $('ask-yes').addEventListener('click', function () {
+    if ($('ask').hidden || b.disabled) return;
     if ($('ask-check').checked) setNoticeOff();
     $('ask').hidden = true;
     launch();
   }, false);
-  $('ask-no').addEventListener('click', function () { $('ask').hidden = true; busy = false; ring(0); }, false);
+  $('ask-no').addEventListener('click', cancelAsk, false);
   $('update').addEventListener('click', function () {
-    if (busy) return;
+    if (!canAct()) return;
     if (!confirm('Download the kernel of ' + latest + ' (about 28 MB) and make it the one Linux starts with? ' +
                  'This iPad\'s own files stay, and the current kernel is kept so you can roll back.')) return;
     run('update', 'updating the kernel');
   }, false);
   $('rollback').addEventListener('click', function () {
-    if (busy) return;
+    if (!canAct()) return;
     if (!confirm('Go back to the kernel you had before?')) return;
     run('rollback', 'rolling back');
   }, false);

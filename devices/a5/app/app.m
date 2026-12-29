@@ -231,6 +231,12 @@ static id C(const char *n) { return (id)objc_getClass(n); }
 	[self runStatus];
 }
 
+- (void)applicationWillResignActive:(id)a
+{
+	/* Cancel synchronously before iOS can pause the hold timer. */
+	[web stringByEvaluatingJavaScriptFromString:S("window.cascadiaCancelHold && window.cascadiaCancelHold()")];
+}
+
 - (void)applicationDidBecomeActive:(id)a
 {
 	if (!booting)
