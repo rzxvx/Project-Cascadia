@@ -721,11 +721,25 @@ int main(int argc, char **argv)
     REQUIRE(quick || argc == 2);
     for (unsigned i = 1; i < 6; i++)
         for (unsigned j = 0; j < COUNT; j++) pattern(samples[i][j], BASE+j, i);
-    for (unsigned layout = 0; layout < 2; layout++) {
-        REQUIRE(!(layout ? sftl_geo_select(2088, 128, 64) : sftl_geo_select(1064, 256, 128)));
-        /* Exercise the VFL override on the first profile. */
-        media_sb = layout ? SFTL_NUM_SB : 1056;
+    const char fw080100p[16] = "080100P";
+    const char reference[16] = "040472P_HYNIX_B_";
+    REQUIRE(!sftl_geo_select_package(1064, 256, 128, reference));
+    REQUIRE(SFTL_TREE_PAD == 32);
+    REQUIRE(sftl_ctx_tree_lbas(16) == 32 && sftl_ctx_tree_lbas(33) == 48);
+    for (unsigned layout = 0; layout < 3; layout++) {
+        int ret = layout == 2 ? sftl_geo_select_package(1064, 256, 128, fw080100p) :
+                  layout == 1 ? sftl_geo_select(2088, 128, 64) :
+                                sftl_geo_select(1064, 256, 128);
+        REQUIRE(!ret);
+        if (layout == 2) {
+            REQUIRE(SFTL_TREE_PAD == 16);
+            REQUIRE(sftl_ctx_tree_lbas(16) == 16 && sftl_ctx_tree_lbas(17) == 32 &&
+                    sftl_ctx_tree_lbas(32) == 32 && sftl_ctx_tree_lbas(33) == 48);
+        }
+        /* Exercise VFL overrides on the 1064-block profiles. */
+        media_sb = layout == 2 ? 1054 : layout == 1 ? SFTL_NUM_SB : 1056;
         profile = SFTL_CTX_TREE_VBA + SFTL_TREE_PAD;
+        if (layout == 2) REQUIRE(profile == 40);
         fprintf(stderr, "layout=%s superblocks=%u\n", sftl_geo.name, media_sb);
         if (pressure) {
             run_pressure(quick, negative_test);
@@ -744,12 +758,12 @@ int main(int argc, char **argv)
     }
     if (pressure) return 0;
     if (retry) {
-        REQUIRE(checked == (3 * trials + 2) * (COUNT + NG + 16));
+        REQUIRE(checked == (3 * trials + 3) * (COUNT + NG + 16));
         fprintf(stderr, "PASS follow-up write, checkpoint and remount after %lu second cuts, "
                 "%lu sector checks\n", trials, checked);
         return 0;
     }
-    REQUIRE(mounts == 2 * trials && continued == 40 &&
+    REQUIRE(mounts == 2 * trials && continued == 57 &&
             checked == (mounts + continued + 2 * rescued) * (COUNT + NG + 16));
     fprintf(stderr, "successful follow-up write, checkpoint and remount cases=%lu\n", continued);
     fprintf(stderr, "PASS %s cuts=%lu cut-mounts=%lu checked-4KiB-sectors=%lu reads=%lu\n",

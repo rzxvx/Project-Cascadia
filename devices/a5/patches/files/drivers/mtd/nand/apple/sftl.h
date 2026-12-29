@@ -67,6 +67,8 @@ struct sftl_geo {
 
 extern struct sftl_geo sftl_geo;
 int sftl_geo_select(u32 blocks, u32 mlc_pages, u32 slc_pages);
+int sftl_geo_select_package(u32 blocks, u32 mlc_pages, u32 slc_pages,
+			    const char firmware[16]);
 int sftl_geo_set_num_sb(u32 num_sb);
 
 /* Upper bounds over the known packages, for arrays sized at build time. */
