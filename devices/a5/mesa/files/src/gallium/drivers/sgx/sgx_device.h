@@ -43,6 +43,8 @@ struct sgx_device {
    simple_mtx_t cache_lock;
    struct list_head cache;
    uint64_t cache_size;
+   /* Protected by cache_lock. NULL unless a reclaim walk is active. */
+   struct list_head *reclaim_next;
 };
 
 struct sgx_bo {
@@ -100,6 +102,8 @@ bool sgx_bo_idle(struct sgx_bo *bo);
 /* A mapped buffer object of at least size bytes for a buffer resource: the
  * cache's oldest of its size that no render reads any more, or a new one */
 struct sgx_bo *sgx_bo_cache_get(struct sgx_device *dev, uint32_t size);
+/* Like cache_get, but leave eviction to the exact-size fallback. */
+struct sgx_bo *sgx_bo_cache_try_texture(struct sgx_device *dev, uint32_t size);
 void *sgx_bo_map(struct sgx_bo *bo);
 /* until no render that listed it is running (timeout_ns < 0: however long
  * it takes); false on timeout */
