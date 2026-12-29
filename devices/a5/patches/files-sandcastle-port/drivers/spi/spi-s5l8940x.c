@@ -77,7 +77,7 @@ struct hx_spi {
  * byte-for-byte as our own TX buffer, while a hand-driven transfer on the same
  * wires returned zeros -- so the echo is ours, not the chip's.  Log the first
  * few transfers to see exactly what RXDATA hands back. */
-static unsigned hx_spi_dbg_left = 8;
+static unsigned hx_spi_dbg_left;	/* transfers to log (bring-up): none */
 
 static inline struct hx_spi *spidev_to_hx_spi(struct spi_device *spi)
 {

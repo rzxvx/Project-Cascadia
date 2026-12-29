@@ -50,14 +50,17 @@
 		 * keep whatever divisor iBoot already programmed, which avoids
 		 * needing a clock rate we do not know.
 		 *
-		 * keep_bootcon matters here.  The full ttySAC0 port needs a clock
-		 * provider; without keep_bootcon the kernel would drop earlycon
-		 * if UART probe/baud fails.
+		 * earlycon covers printk until the real console is up and is
+		 * then dropped.  keep_bootcon (earlycon for good) and
+		 * ignore_loglevel/loglevel=8 (every message, debug ones too, to
+		 * it, synchronously) are bring-up settings: add them back to
+		 * debug over the UART.  loglevel=4: warnings and worse on the
+		 * consoles; dmesg keeps everything.
 		 *
 		 * console=tty0 only.  Do NOT set stdout-path to serial0 — OF
 		 * would still prefer ttySAC0 on probe (legacy console enabled)
 		 * and /dev/console open fails for init.  UART still probes for
-		 * /dev/ttySAC0; earlycon+keep_bootcon covers pre-fbcon printk.
+		 * /dev/ttySAC0.
 		 */
 		/*
 		 * g_cdc.dev_addr / g_cdc.host_addr pin the two ends of the CDC
@@ -77,7 +80,7 @@
 		 * from boot (apple-pmu-charger.c, 1000 mA, less after a sag until
 		 * unplugged); the driver alone only logs what it would set.
 		 */
-		bootargs = "earlycon=s3c6400,0x32500000 keep_bootcon lpj=5000000 root=/dev/ram0 rw rootwait panic=10 loglevel=8 ignore_loglevel g_cdc.host_addr=02:10:5a:05:00:01 g_cdc.dev_addr=02:10:5a:05:00:02 apple_pmu_charger.armed=1 iomem=relaxed";
+		bootargs = "earlycon=s3c6400,0x32500000 lpj=5000000 root=/dev/ram0 rw rootwait panic=10 loglevel=4 g_cdc.host_addr=02:10:5a:05:00:01 g_cdc.dev_addr=02:10:5a:05:00:02 apple_pmu_charger.armed=1 iomem=relaxed";
 
 		/*
 		 * Placeholders.  The loader MUST overwrite both before jumping;
