@@ -395,6 +395,13 @@ static int apple_s5l8940x_gpio_gpio_irq_set_type(struct irq_data *data, unsigned
     return 0;
 }
 
+static int apple_s5l8940x_gpio_gpio_irq_set_wake(struct irq_data *data, unsigned int on)
+{
+    struct apple_s5l8940x_gpio_pinctrl *pctl = gpiochip_get_data(irq_data_get_irq_chip_data(data));
+
+    return irq_set_irq_wake(pctl->irqs[0], on);
+}
+
 static void apple_s5l8940x_gpio_gpio_irq_handler(struct irq_desc *desc)
 {
     struct gpio_chip *gc = irq_desc_get_handler_data(desc);
@@ -462,6 +469,7 @@ static int apple_s5l8940x_gpio_gpio_register(struct apple_s5l8940x_gpio_pinctrl 
     pctl->irq_chip.irq_mask = apple_s5l8940x_gpio_gpio_irq_mask;
     pctl->irq_chip.irq_unmask = apple_s5l8940x_gpio_gpio_irq_unmask;
     pctl->irq_chip.irq_set_type = apple_s5l8940x_gpio_gpio_irq_set_type;
+    pctl->irq_chip.irq_set_wake = apple_s5l8940x_gpio_gpio_irq_set_wake;
 
     {
         struct gpio_irq_chip *girq = &pctl->gpio_chip.irq;
