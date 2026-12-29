@@ -16,3 +16,16 @@ config VIDEO_APPLE_H4ISP
 	  cameras of the iPad 2 and the iPad mini 1 and writes YUYV frames.  Two V4L2 capture
 	  devices, one a camera.  Needs apple/h4isp-firmware.bin and the
 	  sensors' set-files from iOS.
+
+config VIDEO_APPLE_M2SCALER
+	tristate "Apple A5 M2Scaler hardware CSC and polyphase scaler"
+	depends on V4L_PLATFORM_DRIVERS
+	depends on VIDEO_DEV
+	depends on ARCH_APPLE_S5L || COMPILE_TEST
+	depends on HAS_DMA && OF && COMMON_CLK
+	select V4L2_MEM2MEM_DEV
+	select VIDEOBUF2_DMA_CONTIG
+	help
+	  V4L2 memory-to-memory driver for the Apple S5L8940X/S5L8942X (A5)
+	  M2Scaler block providing hardware NV12/YUYV <-> BGRx/RGB565 color
+	  space conversion and polyphase scaling.
