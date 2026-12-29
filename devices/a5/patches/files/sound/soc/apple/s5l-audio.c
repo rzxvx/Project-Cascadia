@@ -831,9 +831,11 @@ static int s5l_card_probe(struct platform_device *pdev)
 	return s5l_card_setup(a, &pdev->dev);
 }
 
+/* ASoC's own: open streams suspended, DAPM down for the sleep and up after */
 static struct platform_driver s5l_card_driver = {
 	.driver = {
 		.name = "s5l-audio-card",
+		.pm = &snd_soc_pm_ops,
 	},
 	.probe = s5l_card_probe,
 };
@@ -1018,10 +1020,33 @@ static const struct of_device_id s5l_audio_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, s5l_audio_of_match);
 
+/*
+ * Suspend to RAM powers the SoC off: the port, the NCOs, the AE2 clock
+ * selects and the i2s-switch come back at their reset values.  So the port is
+ * set up again at the next prepare (port_rate forgotten), and an MCLK still
+ * on -- the CS42L81's is, for as long as the card exists -- is written again
+ * before the card and its codecs resume (this device is the card's parent).
+ */
+static int s5l_audio_resume(struct device *dev)
+{
+	struct s5l_audio *a = dev_get_drvdata(dev);
+	int ret = 0;
+
+	a->port_rate = 0;
+	if (clk_hw_is_enabled(&a->mclk))
+		ret = a->v->mclk_ops->enable(&a->mclk);
+	if (ret)
+		dev_err(dev, "MCLK after the sleep: %d\n", ret);
+	return ret;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(s5l_audio_pm_ops, NULL, s5l_audio_resume);
+
 static struct platform_driver s5l_audio_driver = {
 	.driver = {
 		.name = "s5l-audio",
 		.of_match_table = s5l_audio_of_match,
+		.pm = pm_sleep_ptr(&s5l_audio_pm_ops),
 	},
 	.probe = s5l_audio_probe,
 };
