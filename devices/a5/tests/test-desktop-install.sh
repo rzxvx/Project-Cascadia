@@ -10,7 +10,7 @@ cp "$A5/tools/desktop/install.sh" "$TMP/root/devices/a5/tools/desktop/"
 cp "$A5/tools/desktop/desktop.sh" "$A5/tools/desktop/rotate.sh" "$A5/tools/desktop/rotation-lock.sh" \
    "$A5/tools/desktop/autorotate.c" "$A5/tools/desktop/autorotate.sh" "$A5/tools/desktop/rotation-lock.desktop" \
    "$A5/tools/desktop/cascadia-autorotate.desktop" "$TMP/root/devices/a5/tools/desktop/"
-cp "$A5/tools/desktop/labwc/osk-auto.c" "$TMP/root/devices/a5/tools/desktop/labwc/"
+cp "$A5/tools/desktop/labwc/osk-auto.c" "$A5/tools/desktop/labwc/bt-pair.py" "$TMP/root/devices/a5/tools/desktop/labwc/"
 printf '<svg/>\n' > "$TMP/root/devices/a5/tools/desktop/icons/test.svg"
 
 cat > "$TMP/bin/docker" <<'EOF'
@@ -61,10 +61,13 @@ run_case() {
         grep -qx 'BUILT:tools/desktop/autorotate.c' "$dest/usr/local/bin/autorotate"
         grep -qx 'BUILT:tools/desktop/labwc/osk-auto.c' "$dest/usr/local/bin/osk-auto"
         [ -x "$dest/usr/local/bin/osk-auto" ]
+        cmp "$A5/tools/desktop/labwc/bt-pair.py" "$dest/usr/local/bin/bt-pair"
+        [ -x "$dest/usr/local/bin/bt-pair" ]
         [ ! -e "$dest/etc/xdg/autostart/cascadia-autorotate.desktop" ]
     else
         cmp "$A5/tools/desktop/autorotate.sh" "$dest/usr/local/bin/autorotate"
         [ ! -e "$dest/usr/local/bin/osk-auto" ]
+        [ ! -e "$dest/usr/local/bin/bt-pair" ]
         grep -Fxq 'Exec=/usr/local/bin/autorotate' "$dest/etc/xdg/autostart/cascadia-autorotate.desktop"
         [ -f "$dest/usr/share/applications/rotation-lock.desktop" ]
     fi

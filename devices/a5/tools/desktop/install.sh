@@ -48,6 +48,8 @@ fi
 if [ "${BOARD:-p105}" = k93 ]; then
     put "$D/rotation-lock.desktop" /usr/share/applications/rotation-lock.desktop
     put "$D/cascadia-autorotate.desktop" /etc/xdg/autostart/cascadia-autorotate.desktop
+else
+    put "$D/labwc/bt-pair.py" /usr/local/bin/bt-pair 755
 fi
 for f in "$D"/icons/*.svg; do
     put "$f" "/usr/share/icons/hicolor/scalable/apps/$(basename "$f")"
