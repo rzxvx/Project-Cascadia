@@ -194,7 +194,8 @@ struct apple_ppn {
 /*
  * The row layout follows the package's device parameters.  Program and erase
  * are for supported packages only: the reference one (040472P_HYNIX_B_,
- * 1064 x 256) and 030800P (2088 x 128); any other probes read-only, and the
+ * 1064 x 256), 080100P (the reference geometry, cau row bits 1) and 030800P
+ * (2088 x 128); any other probes read-only, and the
  * FTL mounts only a package it has a profile for.
  */
 #define BBT_MAX_BYTES		512u
@@ -793,9 +794,15 @@ static int ppn_bringup(struct apple_ppn *p)
 	/*
 	 * Writable: the reference package, or a package whose FTL layout has
 	 * been read off its own media and checked offline (030800P, 2088 x 128:
-	 * spec dump 2026-11-21, nand-offline read/write/fault/LwVM tests).
+	 * spec dump 2026-11-21, nand-offline read/write/fault/LwVM tests;
+	 * 080100P, 1064 x 256 with one CAU row bit: full dump 2026-12-24 with
+	 * SLC rows for blocks 1048..1063, a VFL header of 1056 SBs, the same
+	 * tests, and a read-only live mount of the FTL and System).
 	 */
 	p->geo.supported = p->geo.reference ||
+		(!memcmp(fw, "080100P\0\0\0\0\0\0\0\0\0", 16) && p->geo.blocks == 1064 &&
+		 p->geo.mlc_pages == 256 && p->geo.slc_pages == 128 && p->geo.page_bits == 8 &&
+		 p->geo.block_bits == 11 && p->geo.cau_bits == 1) ||
 		(!memcmp(fw, "030800P\0\0\0\0\0\0\0\0\0", 16) && p->geo.blocks == 2088 &&
 		 p->geo.mlc_pages == 128 && p->geo.slc_pages == 64 && p->geo.page_bits == 7 &&
 		 p->geo.block_bits == 12 && p->geo.cau_bits == 1);

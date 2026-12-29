@@ -1449,6 +1449,9 @@ int main(int argc, char **argv)
 			return 2;
 		}
 		reference = gb == 1064;
+		/* another unit of the reference geometry (080100P): not w0c's numbers */
+		if (getenv("NANDTEST_REFERENCE"))
+			reference = atoi(getenv("NANDTEST_REFERENCE")) != 0;
 		printf("package profile %s: %u SBs of %u LBAs, context fixed %u LBAs, tree min %u, padded to %u\n",
 		       sftl_geo.name, SFTL_NUM_SB, SFTL_LBAS_PER_SB, SFTL_CTX_TREE_VBA, SFTL_TREE_LBAS,
 		       SFTL_TREE_PAD);

@@ -35,10 +35,11 @@ typedef uint64_t u64;
 #define SFTL_META_PAGE		(SFTL_META_LBA * SFTL_LBAS_PER_PAGE)
 
 /*
- * The package's geometry and the FTL layout iOS uses on it.  Three packages are
+ * The package's geometry and the FTL layout iOS uses on it.  Four packages are
  * known (all 16 GB, PPN 1.5.5 on the iPad mini 1):
  *
  *   040472P_HYNIX_B_   1064 blocks x 256 pages, 1055 SBs of 4096 LBAs (the reference)
+ *   080100P            1064 blocks x 256 pages, 1056 SBs on one unit (reference profile)
  *   030800P            2088 blocks x 128 pages, 2079 SBs of 2048 LBAs
  *   040471P_SNDSK_19   1056 blocks x 256 pages, 1047 SBs of 4096 LBAs (read-only)
  *
