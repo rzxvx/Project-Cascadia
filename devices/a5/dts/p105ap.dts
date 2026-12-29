@@ -848,6 +848,26 @@
             clock-output-names = "isp_ps";
         };
 
+        /* CPU frequency + DWI Buck 0 voltage scaling (500 MHz <-> 1000 MHz).
+         * PMGR CPU_CLK_CFG (0x3f100038) takes ADT cpu-clk-cfgs 0x90011042 and
+         * 0x90011041; DWI (0x3f700000) drives D1946 PMU Buck 0 (0x3b bit 0)
+         * using per-chip voltages decoded from the silicon fuses at 0x3f500000. */
+        cpufreq: cpufreq@f100038 {
+            compatible = "apple,s5l8942x-cpufreq", "apple,s5l8940x-cpufreq";
+            reg = <0xf100038 0x4>,
+                  <0xf700000 0x1000>,
+                  <0xf500000 0x8>;
+            reg-names = "pmgr-cpu", "dwi", "fuse";
+            apple,pmu = <&pmu>;
+            apple,cpu-clk-cfgs = <0x90011042 0x90011041>;
+            apple,cpu-freqs-khz = <500000 1000000>;
+            apple,dwi-nclk-div = <1>;
+            apple,dwi-polarity = <1>;
+            apple,dwi-lockout-us = <5>;
+            apple,dwi-str-delay = <8000>;
+            status = "okay";
+        };
+
         /* The speakers' power states: MCA (device-clocks id 47, index 0x50)
          * and I2S1 (id 116, index 0x29).  s5l-audio enables them. */
         mca_ps: mca-ps@f101140 {

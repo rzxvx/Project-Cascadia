@@ -57,6 +57,7 @@ NEW_FILES = [
     "drivers/mtd/devices/mtd-apple-h2fmi.c",
     "drivers/mmc/host/sdhci-apple-s5l.c",
     "drivers/phy/phy-apple-s5l-usb.c",
+    "drivers/cpufreq/apple-s5l8940x-cpufreq.c",
     "drivers/power/supply/apple-hdq-battery.c",
     "drivers/power/supply/apple-pmu-charger.c",
     "drivers/video/backlight/apple-pmu-wled.c",
