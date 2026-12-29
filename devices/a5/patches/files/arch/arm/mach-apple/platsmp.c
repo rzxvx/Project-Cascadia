@@ -81,6 +81,11 @@ static void __iomem *pmgr_base;
 static void __iomem *tramp;
 static phys_addr_t reset_page;
 
+/* for pm.c: the PMGR, the reset page (its trampoline, and +0x80 where the
+ * sleep marker goes) */
+void __iomem *apple_s5l_pmgr(void) { return pmgr_base; }
+void __iomem *apple_s5l_reset_page(void) { return tramp; }
+
 void apple_aic1_secondary_init(unsigned int cpu);
 void apple_s5l_secondary_startup(void);
 void apple_s5l_cpu_resume(void);
@@ -95,6 +100,9 @@ static void tramp_target(phys_addr_t pa)
 	writel_relaxed(pa, tramp + TRAMP_TARGET);
 	dsb(st);
 }
+
+void apple_s5l_tramp_target(phys_addr_t pa) { tramp_target(pa); }
+phys_addr_t apple_s5l_park_pa(void) { return reset_page + TRAMP_PARK; }
 
 /* On the core going down: clean L1, leave coherency, WFI.  Returns only if
  * the core was not powered off after all (an interrupt already pending). */

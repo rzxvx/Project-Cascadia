@@ -17,6 +17,11 @@
 #include <linux/regmap.h>
 #include <linux/reboot.h>
 #include <linux/delay.h>
+#include <linux/module.h>
+#include <linux/pm.h>
+#include <linux/sysfs.h>
+#include <linux/timekeeping.h>
+#include <linux/unaligned.h>
 #include <linux/gpio/driver.h>
 #include <linux/apple-pmu-i2c.h>
 
@@ -129,6 +134,235 @@ static int apple_pmu_d1946_power_off(struct sys_off_data *data)
     pr_emerg("apple-pmu-i2c: the PMU did not power off (standby %d)\n", v);
     return NOTIFY_DONE;
 }
+
+/*
+ * Suspend to RAM, the way AppleD1946PMU's quiesce action does it ("pmu go
+ * hib"; kernelcache 12H321, 0x80eccd30).  XNU runs quiesce actions when the
+ * last CPU goes down, so this is the sleep path as well as hibernation; the
+ * PMU's sleep action proper (0x80ecc7d8) only takes the bus.  In order:
+ *
+ *   read 0x01..0x09           clear the events
+ *   0x3f |= 0x80
+ *   0x12..0x1a = mask table   the same table as power-off
+ *   0xaf = (x & 0x2f) | 0x80  iBoot's flags: bit 7 for a wake, it seems
+ *   0x1b |= 2                 unless IOPMSystemSleepType is 7 (deep idle);
+ *                             iOS goes on running after it, so it arms the
+ *                             PMU rather than cutting the rails at once
+ *   0x57..0x5a, 0x5b = 0x41   the RTC wake alarm, when one is set; 0x01 not
+ *
+ * Its wake action (0x80ecc88c) puts the masks back, clears 0x3f bit 7 and
+ * sets 0x1c bit 0 and 0xad bit 0; this puts back what it saved instead.
+ * Off unless apple_pmu_i2c.sleep_arm=1: it is still a test.
+ */
+#define D1946_SLEEP_CTRL    0x3f
+
+static bool sleep_arm;
+module_param(sleep_arm, bool, 0644);
+MODULE_PARM_DESC(sleep_arm, "arm the D1946 for sleep on suspend to RAM");
+
+/*
+ * One PMU GPIO configuration set for the sleep, before anything else (the
+ * ADT's gpio-quiesce-defaults: a register, a mask and a value; the new
+ * configuration is (x & ~mask) | (value & mask)).  Given at test time, 0 = none.
+ */
+static unsigned int sleep_gpio_reg, sleep_gpio_mask, sleep_gpio_val;
+module_param(sleep_gpio_reg, uint, 0644);
+module_param(sleep_gpio_mask, uint, 0644);
+module_param(sleep_gpio_val, uint, 0644);
+static unsigned int d1946_gpio_saved;
+static bool d1946_gpio_set;
+
+/*
+ * 0x1c bit 0: AppleD1946PMU::start sets it (0x80ecb9b2) and its wake action
+ * sets it again; LLB's cold boot writes 0x1c = 0x10, so it is the OS's to
+ * set, and Linux had never set it.  Unnamed; a test for the sleep, off by
+ * default.  Writing the parameter sets or clears the bit at once; reading it
+ * reads the register.
+ */
+#define D1946_OS_CTRL       0x1c
+static struct regmap *d1946_map;
+
+static int d1946_os_bit_set(const char *val, const struct kernel_param *kp)
+{
+    bool on;
+    int ret = kstrtobool(val, &on);
+
+    if (ret)
+        return ret;
+    if (!d1946_map)
+        return -ENODEV;
+    return regmap_update_bits(d1946_map, D1946_OS_CTRL, 0x01, on ? 0x01 : 0);
+}
+
+static int d1946_os_bit_get(char *buf, const struct kernel_param *kp)
+{
+    unsigned int v;
+
+    if (!d1946_map || regmap_read(d1946_map, D1946_OS_CTRL, &v))
+        return sysfs_emit(buf, "?\n");
+    return sysfs_emit(buf, "%c (0x1c = %02x)\n", v & 1 ? 'Y' : 'N', v);
+}
+
+static const struct kernel_param_ops d1946_os_bit_ops = {
+    .set = d1946_os_bit_set,
+    .get = d1946_os_bit_get,
+};
+module_param_cb(os_bit, &d1946_os_bit_ops, NULL, 0644);
+MODULE_PARM_DESC(os_bit, "PMU 0x1c bit 0, as iOS sets it while running");
+
+static unsigned int d1946_saved[D1946_NEVENTS + 3];
+static bool d1946_armed;
+static struct i2c_client *d1946_client;
+static int d1946_go_standby = -1;
+
+int (*apple_pmu_sleep_go)(void);
+EXPORT_SYMBOL_GPL(apple_pmu_sleep_go);
+
+/* Interrupts off: i2c_smbus_* goes through the adapter's atomic transfer. */
+static int apple_pmu_d1946_sleep_go(void)
+{
+    int v = i2c_smbus_read_byte_data(d1946_client, D1946_STANDBY);
+
+    if (v < 0)
+        return v;
+    d1946_go_standby = v;
+    return i2c_smbus_write_byte_data(d1946_client, D1946_STANDBY, v | 0x02);
+}
+
+/*
+ * The D1946's RTC: a seconds counter, 4 bytes little-endian at 0x5d (the
+ * wake alarm at 0x57 counts in the same seconds).  iOS reads it as
+ * AppleD1946PMU 0x80ecd970 does: the 4 bytes twice, until both agree.  The
+ * PMU keeps it through a sleep, where the SoC's 24 MHz counter (Linux's
+ * clocksource) stops with the power and timekeeping does not move: the
+ * difference is the time to put back, as the RTC class does for a board
+ * without a persistent clock (drivers/rtc/class.c, rtc_resume).
+ */
+#define D1946_RTC		0x5d
+static u32 d1946_rtc_suspend;
+static bool d1946_rtc_valid;
+
+static int d1946_rtc_read(struct regmap *map, u32 *secs)
+{
+    u8 a[4], b[4];
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        if (regmap_bulk_read(map, D1946_RTC, a, 4) ||
+            regmap_bulk_read(map, D1946_RTC, b, 4))
+            return -EIO;
+        if (!memcmp(a, b, 4)) {
+            *secs = get_unaligned_le32(a);
+            return 0;
+        }
+    }
+    return -EAGAIN;
+}
+
+static void d1946_rtc_resume(struct device *dev, struct regmap *map)
+{
+    struct timespec64 delta = { 0 };
+    u32 now;
+
+    if (!d1946_rtc_valid)
+        return;
+    d1946_rtc_valid = false;
+    if (d1946_rtc_read(map, &now) || now < d1946_rtc_suspend)
+        return;
+    if (timekeeping_rtc_skipresume())
+        return;		/* a nonstop clocksource has counted it already */
+    delta.tv_sec = now - d1946_rtc_suspend;
+    if (!delta.tv_sec)
+        return;
+    timekeeping_inject_sleeptime64(&delta);
+    dev_info(dev, "sleep: %lld s by the PMU's RTC, put back on the clock\n",
+             (long long)delta.tv_sec);
+}
+
+static int apple_pmu_d1946_suspend_late(struct device *dev)
+{
+    struct apple_pmu_i2c *pmu = dev_get_drvdata(dev);
+    struct regmap *map = pmu->regmap;
+    unsigned int i, v, *s = d1946_saved;
+    int ret = 0;
+
+    d1946_armed = false;
+    d1946_gpio_set = false;
+    d1946_rtc_valid = map == d1946_map && !d1946_rtc_read(map, &d1946_rtc_suspend);
+    if (!sleep_arm)
+        return 0;
+    if (sleep_gpio_reg >= D1946_GPIO_CFG && sleep_gpio_reg < D1946_GPIO_CFG + D1946_NGPIO &&
+        !regmap_read(map, sleep_gpio_reg, &d1946_gpio_saved)) {
+        v = (d1946_gpio_saved & ~sleep_gpio_mask) | (sleep_gpio_val & sleep_gpio_mask);
+        if (!regmap_write(map, sleep_gpio_reg, v)) {
+            d1946_gpio_set = true;
+            dev_info(dev, "sleep: gpio cfg %02x: %02x -> %02x\n",
+                     sleep_gpio_reg, d1946_gpio_saved, v);
+        }
+    }
+    for (i = 0; i < D1946_NEVENTS; i++)
+        ret |= regmap_read(map, D1946_EVENTS + i, &v);
+    for (i = 0; i < D1946_NEVENTS; i++)
+        ret |= regmap_read(map, D1946_EVENT_MASKS + i, &s[i]);
+    ret |= regmap_read(map, D1946_SLEEP_CTRL, &s[i]);
+    ret |= regmap_read(map, D1946_BOOT_FLAGS, &s[i + 1]);
+    ret |= regmap_read(map, D1946_STANDBY, &s[i + 2]);
+    if (ret) {
+        dev_err(dev, "sleep: PMU read failed, not armed\n");
+        if (d1946_gpio_set)
+            regmap_write(map, sleep_gpio_reg, d1946_gpio_saved);
+        d1946_gpio_set = false;
+        return 0;
+    }
+    d1946_armed = true;
+    regmap_write(map, D1946_SLEEP_CTRL, s[i] | 0x80);
+    for (i = 0; i < D1946_NEVENTS; i++)
+        regmap_write(map, D1946_EVENT_MASKS + i, d1946_off_masks[i]);
+    regmap_write(map, D1946_BOOT_FLAGS, (s[i + 1] & 0x2f) | 0x80);
+    regmap_write(map, D1946_ALARM_CTRL, 0x01);
+    /* 0x1b |= 2 is left for the platform's sleep code, which calls it
+     * after its marker is in DRAM: the PMU may cut the SoC soon after it */
+    d1946_client = to_i2c_client(dev);
+    d1946_go_standby = -1;
+    apple_pmu_sleep_go = apple_pmu_d1946_sleep_go;
+    dev_info(dev, "sleep: armed (3f %02x->%02x, af %02x->%02x, 1b %02x left to the sleep code)\n",
+             s[i], s[i] | 0x80, s[i + 1], (s[i + 1] & 0x2f) | 0x80, s[i + 2]);
+    return 0;
+}
+
+static int apple_pmu_d1946_resume_early(struct device *dev)
+{
+    struct apple_pmu_i2c *pmu = dev_get_drvdata(dev);
+    struct regmap *map = pmu->regmap;
+    unsigned int i, v, ev[D1946_NEVENTS], *s = d1946_saved;
+
+    apple_pmu_sleep_go = NULL;
+    if (map == d1946_map)
+        d1946_rtc_resume(dev, map);
+    if (!d1946_armed)
+        return 0;
+    d1946_armed = false;
+    regmap_read(map, D1946_STANDBY, &v);
+    dev_info(dev, "sleep: the sleep code %s 0x1b (it read %d)\n",
+             d1946_go_standby < 0 ? "did not write" : "wrote", d1946_go_standby);
+    for (i = 0; i < D1946_NEVENTS; i++)
+        regmap_read(map, D1946_EVENTS + i, &ev[i]);
+    dev_info(dev, "sleep: back (1b %02x; events %02x %02x %02x %02x %02x %02x %02x %02x %02x)\n",
+             v, ev[0], ev[1], ev[2], ev[3], ev[4], ev[5], ev[6], ev[7], ev[8]);
+    regmap_write(map, D1946_STANDBY, s[D1946_NEVENTS + 2]);
+    regmap_write(map, D1946_BOOT_FLAGS, s[D1946_NEVENTS + 1]);
+    for (i = 0; i < D1946_NEVENTS; i++)
+        regmap_write(map, D1946_EVENT_MASKS + i, s[i]);
+    regmap_write(map, D1946_SLEEP_CTRL, s[D1946_NEVENTS]);
+    if (d1946_gpio_set)
+        regmap_write(map, sleep_gpio_reg, d1946_gpio_saved);
+    d1946_gpio_set = false;
+    return 0;
+}
+
+static const struct dev_pm_ops apple_pmu_i2c_pm_ops = {
+    LATE_SYSTEM_SLEEP_PM_OPS(apple_pmu_d1946_suspend_late, apple_pmu_d1946_resume_early)
+};
 
 /*
  * The PMU's GPIOs, as far as Linux needs them: outputs, their level in bit 1
@@ -321,6 +555,9 @@ static int apple_pmu_i2c_probe(struct i2c_client *i2c)
             }
     }
 
+    if (info == &apple_pmu_i2c_d1946_info)
+        d1946_map = pmu->regmap;
+
     if (info == &apple_pmu_i2c_d1946_info && of_device_is_system_power_controller(node)) {
         ret = devm_register_sys_off_handler(&i2c->dev, SYS_OFF_MODE_POWER_OFF_PREPARE,
                                             SYS_OFF_PRIO_DEFAULT,
@@ -349,6 +586,7 @@ static struct i2c_driver apple_pmu_i2c_driver = {
     .driver = {
         .name = "apple-pmu-i2c",
         .of_match_table = of_match_ptr(apple_pmu_i2c_of_match),
+        .pm = pm_sleep_ptr(&apple_pmu_i2c_pm_ops),
     },
     .probe = apple_pmu_i2c_probe,
 };

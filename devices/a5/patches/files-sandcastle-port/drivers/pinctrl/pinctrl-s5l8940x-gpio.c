@@ -57,6 +57,11 @@ struct apple_s5l8940x_gpio_pinctrl {
     struct pinctrl_desc pinctrl_desc;
     struct gpio_chip gpio_chip;
     struct irq_chip irq_chip;
+
+    /* across a suspend that cuts the SoC's power (arch/arm/mach-apple/pm.c):
+     * every pin's register, and the pins whose interrupt is let through */
+    u32 *saved;
+    u32 irq_en[8];
 };
 
 #define REG_GPIO(x)             (4 * (x))
@@ -328,6 +333,7 @@ static void apple_s5l8940x_gpio_gpio_irq_mask(struct irq_data *data)
     /* XNU's disableVectorHard: the pin keeps its trigger mode, the block
      * stops passing it on. */
     writel(BIT(data->hwirq & 31), pctl->base + REG_IRQ_DISABLE(data->hwirq));
+    pctl->irq_en[data->hwirq >> 5] &= ~BIT(data->hwirq & 31);
 }
 
 static void apple_s5l8940x_gpio_gpio_irq_unmask(struct irq_data *data)
@@ -346,6 +352,7 @@ static void apple_s5l8940x_gpio_gpio_irq_unmask(struct irq_data *data)
     if(pincfg->irqtype == REG_GPIOx_IRQ_HI || pincfg->irqtype == REG_GPIOx_IRQ_LO)
         writel(bit, pctl->base + REG_IRQ_STATUS(data->hwirq));
     writel(bit, pctl->base + REG_IRQ_ENABLE(data->hwirq));
+    pctl->irq_en[data->hwirq >> 5] |= bit;
 }
 
 static unsigned int apple_s5l8940x_gpio_gpio_irq_startup(struct irq_data *data)
@@ -421,6 +428,7 @@ static void apple_s5l8940x_gpio_gpio_irq_handler(struct irq_desc *desc)
                  * lies past the last pin.  Its status would hold the AIC line
                  * up for good, so switch it off and clear it. */
                 writel(BIT(b), pctl->base + REG_IRQ_DISABLE(pin));
+                pctl->irq_en[w] &= ~BIT(b);
                 writel(BIT(b), pctl->base + REG_IRQ_STATUS(pin));
                 dev_warn_ratelimited(pctl->dev, "stray interrupt on pin %u, disabled\n", pin);
             }
@@ -462,6 +470,9 @@ static int apple_s5l8940x_gpio_gpio_register(struct apple_s5l8940x_gpio_pinctrl 
     pctl->irq_chip.irq_mask = apple_s5l8940x_gpio_gpio_irq_mask;
     pctl->irq_chip.irq_unmask = apple_s5l8940x_gpio_gpio_irq_unmask;
     pctl->irq_chip.irq_set_type = apple_s5l8940x_gpio_gpio_irq_set_type;
+    /* wake needs nothing from this block: a wake line (the buttons gpio-keys
+     * marks) just stays unmasked through a suspend */
+    pctl->irq_chip.flags = IRQCHIP_SKIP_SET_WAKE;
 
     {
         struct gpio_irq_chip *girq = &pctl->gpio_chip.irq;
@@ -553,6 +564,9 @@ static int apple_s5l8940x_gpio_pinctrl_probe(struct platform_device *pdev)
     pctl->pin_cfgs = devm_kzalloc(&pdev->dev, sizeof(pctl->pin_cfgs[0]) * pctl->npins, GFP_KERNEL);
     if(!pctl->pin_cfgs)
         return -ENOMEM;
+    pctl->saved = devm_kcalloc(&pdev->dev, pctl->npins, sizeof(pctl->saved[0]), GFP_KERNEL);
+    if(!pctl->saved)
+        return -ENOMEM;
     pctl->irqs = devm_kzalloc(&pdev->dev, sizeof(pctl->irqs[0]) * pctl->nirqgrps, GFP_KERNEL);
     if(!pctl->pins)
         return -ENOMEM;
@@ -613,11 +627,66 @@ static int apple_s5l8940x_gpio_pinctrl_probe(struct platform_device *pdev)
     return apple_s5l8940x_gpio_gpio_register(pctl);
 }
 
+#ifdef CONFIG_PM_SLEEP
+/*
+ * A sleep that cuts the SoC's power leaves this block at its reset values,
+ * and LLB's wake path sets up only the few pins it uses itself (the PMU's
+ * I2C).  Every other pin -- iBoot's peripheral functions (the Bluetooth
+ * UART's, the display's) as much as Linux's GPIOs -- goes back to what it
+ * was, before any driver resumes; then the interrupts, as probe leaves
+ * them.  Nothing changed (a sleep that did not happen): nothing written.
+ */
+static int apple_s5l8940x_gpio_suspend_noirq(struct device *dev)
+{
+    struct apple_s5l8940x_gpio_pinctrl *pctl = dev_get_drvdata(dev);
+    unsigned i;
+
+    for(i = 0; i < pctl->npins; i++)
+        pctl->saved[i] = readl(pctl->base + REG_GPIO(i));
+    return 0;
+}
+
+static int apple_s5l8940x_gpio_resume_noirq(struct device *dev)
+{
+    struct apple_s5l8940x_gpio_pinctrl *pctl = dev_get_drvdata(dev);
+    unsigned i, n = 0;
+
+    for(i = 0; i < pctl->npins; i++)
+        if((readl(pctl->base + REG_GPIO(i)) ^ pctl->saved[i]) & ~REG_GPIOx_DATA)
+            n++;
+    if(!n)
+        return 0;
+
+    writel(0, pctl->base + REG_LOCK);
+    for(i = 0; i < pctl->npins; i++) {
+        /* as set_reg(): the configuration first, then CFG_DONE with it */
+        writel(pctl->saved[i] & ~REG_GPIOx_CFG_DONE, pctl->base + REG_GPIO(i));
+        writel(pctl->saved[i], pctl->base + REG_GPIO(i));
+    }
+    for(i = 0; i < IRQ_NWORDS; i++) {
+        writel(~0u, pctl->base + REG_IRQ_DISABLE(i * 32));
+        writel(~0u, pctl->base + REG_IRQ_STATUS(i * 32));
+    }
+    writel(1, pctl->base + REG_NPL_MODE);
+    for(i = 0; i < IRQ_NWORDS; i++)
+        if(pctl->irq_en[i])
+            writel(pctl->irq_en[i], pctl->base + REG_IRQ_ENABLE(i * 32));
+    dev_info(dev, "restored after sleep: %u of %u pins had been reset\n", n, pctl->npins);
+    return 0;
+}
+#endif
+
+static const struct dev_pm_ops apple_s5l8940x_gpio_pm_ops = {
+    SET_NOIRQ_SYSTEM_SLEEP_PM_OPS(apple_s5l8940x_gpio_suspend_noirq,
+                                  apple_s5l8940x_gpio_resume_noirq)
+};
+
 static struct platform_driver apple_s5l8940x_gpio_pinctrl_driver = {
     .driver = {
         .name = "apple-s5l8940x-gpio-pinctrl",
         .of_match_table = apple_s5l8940x_gpio_pinctrl_of_match,
         .suppress_bind_attrs = true,
+        .pm = &apple_s5l8940x_gpio_pm_ops,
     },
     .probe = apple_s5l8940x_gpio_pinctrl_probe,
 };
