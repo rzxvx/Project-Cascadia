@@ -45,6 +45,18 @@
  * reads, RXCOM started and stopped as TXCOM is; capture and playback share
  * the port's clocks, so they share its rate.  Each direction has its own
  * channel, command ring and period clock (struct s5l_dir).
+ *
+ * The iPad mini 1's headphones and built-in microphone ("apple,s5l8942x-
+ * i2s0-audio", a second node beside the speakers'): I2S0 again, but as
+ * iOS runs it on this board -- a clock slave in both directions, the CS42L81
+ * codec (on SPI2) the bit and frame clocks' provider, 2 x 16-bit I2S at
+ * 48 kHz -- and the codec's 12 MHz MCLK from I2S0 (nclk / 2, CLKCON 0x134
+ * while idle, 0x115 while streaming, both as iOS's AppleSamsungI2SController
+ * writes them), on pin 0's MCK (the A5 switch's reg 16).  Pin 0 takes its
+ * clocks from the codec and I2S0's data (reg 0 = 0x9000); the RX side needs
+ * no switch register.  CDMA channels 0x1b (TX, request 1) and 0x1c (RX,
+ * request 0), as the ADT's i2s0 dma-channels say.
+ * docs/research/p105-cs42l81.md.
  */
 
 #include <linux/clk.h>
@@ -107,6 +119,16 @@
 #define SW1_PIN0		0x00
 #define SW1_PIN0_I2S0		0x44		/* clocks and data from I2S0 */
 #define SW1_PIN0_MCK		0x30		/* reg 12: pin 0's MCK on */
+#define SW2_PIN0		0x00
+#define SW2_PIN0_AUD0		0x9000		/* aud0's data; clocks from the pins */
+#define SW2_PIN0_MCK		0x40		/* reg 16: pin 0's MCK on */
+
+/* the mini's I2S0, a slave (AppleSamsungI2SController, the i2s0/audio-codec
+ * template: [0] = 0x10, 2 x 16 bits) */
+#define P105_I2S_TXCON		0x03100099
+#define P105_I2S_CLKCON_MCLK	0x134		/* MCK = nclk / 2, no stream */
+#define P105_I2S_CLKCON_SLAVE	0x115		/* MCK on, a clock slave */
+#define P105_AE2_I2S0		0
 
 /* CDMA channel */
 #define CDMA_CLK_ON(ch)		(4 * ((ch) / 32))
@@ -378,6 +400,86 @@ static void s5x_port_close(struct s5l_audio *a)
 {
 	if (!a->mclk_on)
 		a->port_rate = 0;
+}
+
+/* --- the mini's I2S0: the CS42L81's MCLK and a clock slave ---------------- */
+
+static int p105_mclk_enable(struct clk_hw *hw)
+{
+	struct s5l_audio *a = mclk_to_audio(hw);
+
+	writel(0, a->acs + AE2_LANE(P105_AE2_I2S0));	/* registers ungated */
+	if (!a->port_rate)
+		writel(P105_I2S_CLKCON_MCLK, a->i2s + I2S_CLKCON);
+	writel(1, a->sw + SW2_PIN0_MCK);
+	a->mclk_on = true;
+	return 0;
+}
+
+static void p105_mclk_disable(struct clk_hw *hw)
+{
+	struct s5l_audio *a = mclk_to_audio(hw);
+
+	a->mclk_on = false;
+	writel(0, a->sw + SW2_PIN0_MCK);
+	if (!a->port_rate)
+		writel(I2S_CLKCON_STOP, a->i2s + I2S_CLKCON);
+}
+
+static unsigned long p105_mclk_recalc_rate(struct clk_hw *hw, unsigned long parent)
+{
+	return S5L_MCLK_HZ;
+}
+
+static const struct clk_ops p105_mclk_ops = {
+	.enable = p105_mclk_enable,
+	.disable = p105_mclk_disable,
+	.recalc_rate = p105_mclk_recalc_rate,
+};
+
+/*
+ * iOS's configure, once for both directions: STATUS = 1 flushes the FIFOs,
+ * so a direction that starts while the other runs leaves the port alone.
+ * RXCON 0x1000 puts a 16-bit sample in the low half of each RX FIFO word --
+ * but only with CLKCON 0x115 (with 0x134 the RX FIFO reads zeros).
+ */
+static int p105_port_prepare(struct s5l_audio *a)
+{
+	if (a->port_rate == a->rate)
+		return 0;
+	writel(0, a->acs + AE2_LANE(P105_AE2_I2S0));
+	writel(0, a->i2s + I2S_TXCOM);
+	writel(0, a->i2s + I2S_RXCOM);
+	writel(1, a->i2s + I2S_STATUS);
+	writel(P105_I2S_TXCON, a->i2s + I2S_TXCON);
+	writel(I2S_RXCON_IOS, a->i2s + I2S_RXCON);
+	writel(P105_I2S_CLKCON_SLAVE, a->i2s + I2S_CLKCON);
+	writel(SW2_PIN0_AUD0, a->sw + SW2_PIN0);
+	writel(1, a->sw + SW2_PIN0_MCK);
+	a->port_rate = a->rate;
+	return 0;
+}
+
+static void p105_port_start(struct s5l_audio *a, bool capture)
+{
+	writel(I2S_TXCOM_START, a->i2s + (capture ? I2S_RXCOM : I2S_TXCOM));
+}
+
+static void p105_port_stop(struct s5l_audio *a, bool capture)
+{
+	writel(0, a->i2s + (capture ? I2S_RXCOM : I2S_TXCOM));
+}
+
+/* the last direction closing: back to MCLK only (or off), pin 0 released */
+static void p105_port_close(struct s5l_audio *a)
+{
+	if (a->dir[0].substream && a->dir[1].substream)
+		return;
+	a->port_rate = 0;
+	writel(0, a->i2s + I2S_TXCOM);
+	writel(0, a->i2s + I2S_RXCOM);
+	writel(0, a->sw + SW2_PIN0);
+	writel(a->mclk_on ? P105_I2S_CLKCON_MCLK : I2S_CLKCON_STOP, a->i2s + I2S_CLKCON);
 }
 
 /* --- MCA0 ----------------------------------------------------------------- */
@@ -1010,8 +1112,29 @@ static const struct s5l_variant s5l8940x_variant = {
 	.port_close = s5x_port_close,
 };
 
+/* the iPad mini 1's headphones and microphone: I2S0 as the CS42L81's slave */
+static const struct s5l_variant s5l8942x_i2s0_variant = {
+	.port_clk = "i2s",
+	.mclk_name = "p105-codec-mclk",
+	.mclk_ops = &p105_mclk_ops,
+	.formats = SNDRV_PCM_FMTBIT_S16_LE,
+	.dai_name = "s5l-i2s0",
+	.stream_name = "CS42L81",
+	.codecs_prop = "apple,audio-codec",
+	.codec_dai = "cs42l81-asp",
+	.card_name = "iPadMiniHP",
+	.card_long_name = "iPad mini 1 headphones and microphone",
+	/* the codec provides the bit and frame clocks */
+	.dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_CBP_CFP,
+	.port_prepare = p105_port_prepare,
+	.port_start = p105_port_start,
+	.port_stop = p105_port_stop,
+	.port_close = p105_port_close,
+};
+
 static const struct of_device_id s5l_audio_of_match[] = {
 	{ .compatible = "apple,s5l8942x-audio", .data = &s5l8942x_variant },
+	{ .compatible = "apple,s5l8942x-i2s0-audio", .data = &s5l8942x_i2s0_variant },
 	{ .compatible = "apple,s5l8945x-audio", .data = &s5l8945x_variant },
 	{ .compatible = "apple,s5l8940x-audio", .data = &s5l8940x_variant },
 	{ }
