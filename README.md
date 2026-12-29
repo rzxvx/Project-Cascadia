@@ -5,7 +5,7 @@ over the cable, Wi-Fi, multi-touch, and an XFCE desktop you drive with your
 fingers. On the iPad mini 1 it lives on the iPad's own flash next to iOS and
 starts from an app on the home screen, no computer needed.
 
-Discord Server ![Discord](https://img.shields.io/discord/1564063823336579072?logo=discord)
+![Discord](https://img.shields.io/discord/1564063823336579072?logo=discord)
 
 Photos and screenshots of every device: [gallery/](gallery/README.md).
 
