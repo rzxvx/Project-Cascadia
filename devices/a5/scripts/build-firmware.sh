@@ -30,6 +30,9 @@
 #   sgx543.fw                   the GPU's microkernel and PDS templates, out of
 #                               the kernelcache's IMGSGX543 kext
 #                               (scripts/extract-sgx-firmware.py)
+#   apple/vxd390.fw             the video decoder's MTX firmware and H.264
+#                               tables, out of the kernelcache
+#                               (scripts/extract-vxd-firmware.py)
 #   apple/h4isp-firmware.bin    the camera ISP's firmware and the sensors'
 #   apple/h4isp-setfile-*.bin   set-files, out of the dyld shared cache's
 #                               H4ISPServices (scripts/extract-h4isp-firmware.py)
@@ -181,6 +184,10 @@ fi
 echo "==> GPU microkernel out of the kernelcache"
 python3 "$ROOT/scripts/extract-sgx-firmware.py" "$IPSW" "$OUT/sgx543.fw" \
     "$OUT/kernelcache.12H321.macho"
+
+echo "==> video decoder firmware out of the kernelcache"
+mkdir -p "$OUT/apple"
+python3 "$ROOT/scripts/extract-vxd-firmware.py" "$OUT/kernelcache.12H321.macho" "$OUT/apple/vxd390.fw"
 
 echo "==> camera ISP firmware and set-files out of the root filesystem"
 mkdir -p "$OUT/apple"

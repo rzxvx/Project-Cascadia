@@ -67,6 +67,9 @@ NEW_FILES = [
     "drivers/media/platform/apple/Kconfig",
     "drivers/media/platform/apple/Makefile",
     "drivers/media/platform/apple/apple-h4isp.c",
+    "drivers/media/platform/apple/apple-vxd-drv.c",
+    "drivers/media/platform/apple/apple-vxd-h264.c",
+    "drivers/media/platform/apple/apple-vxd-h264.h",
     "Documentation/devicetree/bindings/interrupt-controller/apple,aic1.yaml",
     "fs/hfsplus/decmpfs.c",
 ]
