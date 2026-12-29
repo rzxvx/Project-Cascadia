@@ -399,30 +399,101 @@ chmod 755 /usr/local/bin/shutdown-menu
 cat > /usr/local/bin/wifi-menu <<'END'
 #!/bin/sh
 # wifi-menu -- Wi-Fi from the panel (waybar's Wi-Fi icon, or the desktop's
-# menu): the networks in range, strongest first, the one joined ticked.  A
-# network asks for its password only the first time: `wifi` remembers it.
+# menu). Include saved networks even when the scan cannot see them.
+set +ax
+unset pass
 pkill -x fuzzel && exit 0
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 NETS=/etc/wifi/networks
 TAB=$(printf '\t')
-hexof() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n'; }
+hexof() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
 # a line while something takes its time, gone when it is done
 busy() { fuzzel --dmenu --prompt-only "$1" </dev/null >/dev/null 2>&1 & BUSY=$!; }
 unbusy() { kill "$BUSY" 2>/dev/null; wait "$BUSY" 2>/dev/null; }
 say() { printf 'OK\n' | fuzzel --dmenu --lines 1 --prompt "$1  " >/dev/null 2>&1; }
-cur=$(iw dev wlan0 link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p')
+# iw escapes bytes in both scan and link. Decode these once. Saved
+# names are already literal. Keep just one safe menu row per SSID.
+iw_names() {
+    python3 -I -S -c '
+import os, re, sys
+
+seen = set()
+def emit(name, *fields):
+    if name in seen or not 1 <= len(name) <= 32:
+        return
+    try:
+        text = name.decode("utf-8")
+    except UnicodeDecodeError:
+        return
+    if re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", text):
+        return
+    seen.add(name)
+    sys.stdout.buffer.write(b"\t".join([*fields, name]) + b"\n")
+
+scan = sys.argv[1] == "scan"
+row = re.compile(rb" *(-?[0-9]+) dBm +[0-9]+ MHz +(\S+) +(\S.*)" if scan else rb"\s*SSID: (.+)")
+for line in sys.stdin.buffer:
+    match = row.fullmatch(line.rstrip(b"\n"))
+    if not match:
+        continue
+    *fields, name = match.groups()
+    if (scan and name == b"(hidden)") or re.search(rb"\\(?!x[0-9a-fA-F]{2})", name):
+        continue
+    name = re.sub(rb"\\x([0-9a-fA-F]{2})", lambda m: bytes([int(m[1], 16)]), name)
+    emit(name, *fields)
+
+# Only the SSID comment on the first line, never the password or key.
+prefix = b"# ssid: "
+for path in sys.argv[2:]:
+    if not os.path.isfile(path):
+        continue
+    try:
+        with open(path, "rb") as profile:
+            first = profile.readline(len(prefix) + 32 + 1)
+    except OSError:
+        continue
+    if first.startswith(prefix):
+        name = first[len(prefix):].rstrip(b"\n")
+        if os.path.basename(path) == name.hex() + ".conf":
+            emit(name, b"-", b"saved")
+' "$@"
+}
+current() { iw dev wlan0 link 2>/dev/null | iw_names link; }
+cur=$(current)
+pick() { fuzzel --dmenu --index --minimal-lines --lines 10 --width 30 --prompt "$1  "; }
 busy "Looking for networks…"
-# wifi scan: "-48 dBm  2437 MHz  WPA2  name", strongest first; one line a name
-list=$(wifi scan 2>/dev/null | awk -v OFS='\t' '
-    { sig = $1; sec = $5; ssid = $0
-      sub(/^ *-?[0-9]+ dBm +[0-9]+ MHz +[^ ]+ +/, "", ssid)
-      if (ssid == "(hidden)" || ssid == "" || seen[ssid]++) next
-      print sig, sec, ssid }')
+# wifi scan: "-48 dBm  2437 MHz  WPA2  name", strongest first
+list=$(
+    wifi scan 2>/dev/null | iw_names scan "$NETS"/*.conf
+    # A failed or empty scan can still leave an active connection.
+    [ -z "$cur" ] || printf '%s\tdisconnect\t%s\n' - "$cur"
+)
 unbusy
 [ -n "$list" ] || { say "No networks in range"; exit 0; }
+disconnect() {
+    # The connection can change while the menu is open. Forgetting an
+    # inactive profile or one already disconnected needs no message.
+    if [ "$1" != "$(current)" ]; then
+        [ "${2-}" = forget ] || say "Connection changed. Reopen Wi-Fi."
+        return
+    fi
+    busy "Disconnecting…"
+    wifi down >/dev/null 2>&1
+    rc=$?
+    unbusy
+    [ "$rc" = 0 ] || say "Could not disconnect"
+}
 menu=$(printf '%s\n' "$list" | while IFS="$TAB" read -r sig sec ssid; do
     # the bars all four wide (a low one where the signal is not)
-    if   [ "$sig" -ge -55 ]; then b="▂▄▆█"
+    if [ "$sec" = disconnect ]; then
+        printf 'Disconnect from %s\n' "$ssid"
+        continue
+    elif [ "$sec" = saved ]; then
+        state=saved
+        [ "$ssid" = "$cur" ] && state=connected
+        printf '       %s  · %s\n' "$ssid" "$state"
+        continue
+    elif [ "$sig" -ge -55 ]; then b="▂▄▆█"
     elif [ "$sig" -ge -67 ]; then b="▂▄▆▁"
     elif [ "$sig" -ge -78 ]; then b="▂▄▁▁"
     else b="▂▁▁▁"; fi
@@ -430,29 +501,72 @@ menu=$(printf '%s\n' "$list" | while IFS="$TAB" read -r sig sec ssid; do
     [ "$ssid" = "$cur" ] && lock="$lock  · connected"
     printf '%s   %s%s\n' "$b" "$ssid" "$lock"
 done)
-[ -n "$cur" ] && menu=$(printf '%s\nDisconnect from %s' "$menu" "$cur")
-i=$(printf '%s\n' "$menu" | fuzzel --dmenu --index --minimal-lines --lines 10 --width 30 --prompt "Wi-Fi  ") || exit 0
+i=$(printf '%s\n' "$menu" | pick "Wi-Fi") || exit 0
 [ "$i" -ge 0 ] 2>/dev/null || exit 0
-n=$(printf '%s\n' "$list" | wc -l)
-if [ "$i" -ge "$n" ]; then
-    busy "Disconnecting…"; wifi down >/tmp/wifi-menu.log 2>&1; unbusy; exit 0
-fi
 line=$(printf '%s\n' "$list" | sed -n "$((i + 1))p")
+[ -n "$line" ] || exit 0
 sec=$(printf '%s' "$line" | cut -f2)
 ssid=$(printf '%s' "$line" | cut -f3-)
-[ "$ssid" = "$cur" ] && exit 0
-pass=
-if [ "$sec" != open ] && [ ! -f "$NETS/$(hexof "$ssid").conf" ]; then
-    pkill -USR2 -x wvkbd-mobintl            # the keyboard up for it
-    pass=$(fuzzel --dmenu --password --prompt-only "Password for $ssid:  " </dev/null)
+if [ "$sec" = disconnect ]; then disconnect "$ssid"; exit 0; fi
+ask=0
+if [ -f "$NETS/$(hexof "$ssid").conf" ]; then
+    first=Join
+    [ "$ssid" = "$cur" ] && first=Disconnect
+    action=$(printf '%s\nChange Password\nForget Network\n' "$first" | pick "$ssid") || exit 0
+    case "$action" in
+        0) if [ "$ssid" = "$cur" ]; then disconnect "$ssid"; exit 0; fi ;;
+        1) ask=1 ;;
+        2)
+            confirm=$(printf 'Cancel\nForget Network\n' | pick "Forget $ssid?") || exit 0
+            [ "$confirm" = 1 ] || exit 0
+            if wifi forget "$ssid" >/dev/null 2>&1 && [ ! -e "$NETS/$(hexof "$ssid").conf" ]; then
+                disconnect "$ssid" forget
+            else
+                say "Could not forget network"
+            fi
+            exit 0 ;;
+        *) exit 0 ;;
+    esac
+elif [ "$sec" = saved ]; then
+    say "Network no longer saved"; exit 0
+elif [ "$ssid" = "$cur" ]; then
+    exit 0
+elif [ "$sec" != open ]; then
+    ask=1
+fi
+if [ "$ask" = 1 ]; then
+    # A newer menu may be running with an older wifi from the boot image.
+    # Use a distinct verb. An option after 'connect SSID' could be saved as
+    # a literal password by the older helper.
+    if ! wifi supports-connect-secure </dev/null >/dev/null 2>&1; then
+        say "Update the Wi-Fi helper to enter a password."
+        exit 0
+    fi
+    pkill -USR2 -x wvkbd-mobintl
+    pass=$(fuzzel --dmenu --password --prompt-only "Password for $ssid:  " </dev/null 2>/dev/null) || pass=
     pkill -USR1 -x wvkbd-mobintl
     [ -n "$pass" ] || exit 0
+    case "$pass" in *'
+'*) say "Use a single line for the password."; exit 0 ;; esac
 fi
 busy "Joining $ssid…"
-if [ -n "$pass" ]; then wifi connect "$ssid" "$pass"; else wifi connect "$ssid"; fi >/tmp/wifi-menu.log 2>&1
+if [ "$ask" = 1 ]; then
+    result=$(printf '%s\n' "$pass" | wifi connect-secure "$ssid" 2>&1)
+else
+    result=$(wifi connect "$ssid" 2>&1)
+fi
 r=$?
+unset pass
 unbusy
-[ $r = 0 ] || say "Could not join $ssid"
+[ "$r" = 0 ] && exit 0
+case "$result" in
+    *"no address from DHCP"*) say "Joined. Waiting for an IP address." ;;
+    *"a WPA password"*) say "Use 8 to 63 bytes." ;;
+    *"cannot derive WPA key"*) say "Could not prepare the Wi-Fi password." ;;
+    *"not connected after"*4WAY_HANDSHAKE*) say "Check the saved password." ;;
+    *"Still trying"*) say "Still trying. Check the password or signal." ;;
+    *) say "Could not join. Check password and signal." ;;
+esac
 END
 chmod 755 /usr/local/bin/wifi-menu
 
