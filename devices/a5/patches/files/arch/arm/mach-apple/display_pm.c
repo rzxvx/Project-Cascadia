@@ -16,13 +16,17 @@
  * uses, the panel is powered and reset, and woken with the standard MIPI
  * DCS commands (exit_sleep_mode, set_display_on).
  *
- * The gamma table is not read back (the CLCD has no way to): after a
- * resume it is bypassed.
+ * The gamma tables (red, green, blue: this panel's calibration, which
+ * iBoot installs) are read back too, as iOS's AppleCLCD does at start --
+ * the index in CLCD+0x34, the entry in +0x3c, with the correction off --
+ * and written again as iBoot does: +0x34 the table with auto-increment,
+ * 256 entries to +0x38.
  *
  *   apple_display.reinit=1   do it now (on a running display: the panel
  *                            is powered off and the pipe set up again)
  *   apple_display.regs       the registers: live, and what was saved
  *   apple_display.resumes    how many times it was done after a sleep
+ *   apple_display.gamma      the gamma tables saved at boot
  */
 
 #include <linux/delay.h>
@@ -43,7 +47,16 @@ unsigned int apple_s5l_soc_sleeps(void);	/* arch/arm/mach-apple/pm.c */
 /* CLCD */
 #define CLCD_CTRL		0x00
 #define  CLCD_CTRL_RESET	BIT(8)
-#define CLCD_GAMMA_EN		0x2c
+#define CLCD_GAMMA_EN		0x2c	/* bit 0 on; iOS clears bits 0 and 3 for off */
+#define  CLCD_GAMMA_OFF_MASK	(BIT(0) | BIT(3))
+#define CLCD_GAMMA_INDEX	0x34	/* table << 12 | entry; bit 16: the writes auto-increment */
+#define  CLCD_GAMMA_KEEP	0xfffe0f00	/* the bits iOS keeps */
+#define  CLCD_GAMMA_WRITE	BIT(16)
+#define  CLCD_GAMMA_TABLE(t)	((4 + (t)) << 12)	/* 4, 5, 6: red, green, blue */
+#define CLCD_GAMMA_WDATA	0x38	/* two 10-bit points, bit 31 set */
+#define  CLCD_GAMMA_WVALID	BIT(31)
+#define CLCD_GAMMA_RDATA	0x3c
+#define GAMMA_N			256
 #define CLCD_ENABLE		0x50
 #define  CLCD_ENABLE_ON		BIT(0)
 #define  CLCD_IDLE		BIT(1)
@@ -110,8 +123,10 @@ struct dpm {
 	struct gpio_desc *ldo, *reset;
 	u32 clcd_s[CLCD_NREGS], dith_s[2], dsim_s[DSIM_NREGS];
 	u32 adfe_s[ARRAY_SIZE(adfe_regs)], layer_s[ADFE_NLAYERS][ARRAY_SIZE(layer_regs)], blend_s;
+	u32 gamma_s[3][GAMMA_N];
 	unsigned int sleeps;
 	bool valid;		/* the display was running at boot */
+	bool gamma;		/* iBoot left gamma correction on, and its tables were read */
 	struct notifier_block pm_nb;
 	struct mutex lock;
 };
@@ -160,6 +175,45 @@ static void dpm_save(struct dpm *d)
 	dpm_save_layers(d);
 }
 
+/* as AppleCLCD::readGammaTableFromRegisters: the correction off for it */
+static void dpm_save_gamma(struct dpm *d)
+{
+	u32 en = readl(d->clcd + CLCD_GAMMA_EN), idx = readl(d->clcd + CLCD_GAMMA_INDEX);
+	u32 base = idx & CLCD_GAMMA_KEEP & ~CLCD_GAMMA_WRITE;
+	unsigned int t, i, nz = 0;
+
+	if (!(en & BIT(0)))
+		return;
+	writel(en & ~CLCD_GAMMA_OFF_MASK, d->clcd + CLCD_GAMMA_EN);
+	for (t = 0; t < 3; t++)
+		for (i = 0; i < GAMMA_N; i++) {
+			writel(base | CLCD_GAMMA_TABLE(t) | i, d->clcd + CLCD_GAMMA_INDEX);
+			d->gamma_s[t][i] = readl(d->clcd + CLCD_GAMMA_RDATA);
+			nz |= d->gamma_s[t][i];
+		}
+	writel(idx, d->clcd + CLCD_GAMMA_INDEX);
+	writel(en, d->clcd + CLCD_GAMMA_EN);
+	d->gamma = nz != 0;
+}
+
+/* as iBoot's clcd_install_gamma_table */
+static void dpm_load_gamma(struct dpm *d)
+{
+	unsigned int t, i;
+
+	if (!d->gamma) {
+		writel(0, d->clcd + CLCD_GAMMA_EN);
+		return;
+	}
+	for (t = 0; t < 3; t++) {
+		writel(CLCD_GAMMA_WRITE | CLCD_GAMMA_TABLE(t), d->clcd + CLCD_GAMMA_INDEX);
+		for (i = 0; i < GAMMA_N; i++)
+			writel(d->gamma_s[t][i] | CLCD_GAMMA_WVALID, d->clcd + CLCD_GAMMA_WDATA);
+	}
+	writel(0, d->clcd + CLCD_GAMMA_INDEX);
+	writel(S_CLCD(CLCD_GAMMA_EN), d->clcd + CLCD_GAMMA_EN);
+}
+
 static void dsim_dcs_short(struct dpm *d, u8 cmd)
 {
 	writel(MIPI_DSI_DCS_SHORT_WRITE | cmd << 8, d->dsim + DSIM_PKTHDR);
@@ -191,7 +245,7 @@ static void dpm_pipe(struct dpm *d)
 	writel(S_CLCD(CLCD_HTIMING) & ~CLCD_TIMING_LATCH, d->clcd + CLCD_HTIMING);
 	writel(S_CLCD(0x5c), d->clcd + 0x5c);
 	writel(S_CLCD(0x60), d->clcd + 0x60);
-	writel(0, d->clcd + CLCD_GAMMA_EN);
+	dpm_load_gamma(d);
 
 	for (l = 0; l < ADFE_NLAYERS; l++) {
 		if (!(d->layer_s[l][0] & ADFE_LAYER_EN))
@@ -380,6 +434,24 @@ static int regs_get(char *buf, const struct kernel_param *kp)
 static const struct kernel_param_ops regs_ops = { .get = regs_get };
 module_param_cb(regs, &regs_ops, NULL, 0400);
 
+static int gamma_get(char *buf, const struct kernel_param *kp)
+{
+	struct dpm *d = the_dpm;
+	int n = 0, t, i;
+
+	if (!d)
+		return -ENODEV;
+	for (t = 0; t < 3; t++) {
+		n += scnprintf(buf + n, PAGE_SIZE - n, "%c:", "rgb"[t]);
+		for (i = 0; i < GAMMA_N; i += 16)	/* every 16th: the page is 4 KiB */
+			n += scnprintf(buf + n, PAGE_SIZE - n, " %08x", d->gamma_s[t][i]);
+		n += scnprintf(buf + n, PAGE_SIZE - n, " | %08x\n", d->gamma_s[t][GAMMA_N - 1]);
+	}
+	return n;
+}
+static const struct kernel_param_ops gamma_ops = { .get = gamma_get };
+module_param_cb(gamma, &gamma_ops, NULL, 0444);
+
 static int dpm_probe(struct platform_device *pdev)
 {
 	struct dpm *d;
@@ -403,6 +475,7 @@ static int dpm_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, PTR_ERR(d->reset), "lcd-reset gpio\n");
 
 	dpm_save(d);
+	dpm_save_gamma(d);
 	/* (the DSI byte clock may come from the PLL or bypass it: iBoot
 	 * bypasses it here, CLKCTRL bit 27) */
 	d->valid = S_CLCD(CLCD_ENABLE) & CLCD_ENABLE_ON;
@@ -412,8 +485,9 @@ static int dpm_probe(struct platform_device *pdev)
 	d->pm_nb.notifier_call = dpm_pm_notify;
 	register_pm_notifier(&d->pm_nb);
 	the_dpm = d;
-	dev_info(&pdev->dev, "saved iBoot's display set-up (DSIM clock %08x, CLCD timing %08x %08x)\n",
-		 S_DSIM(DSIM_CLKCTRL), S_CLCD(0x58), S_CLCD(0x5c));
+	dev_info(&pdev->dev, "saved iBoot's display set-up (DSIM clock %08x, CLCD timing %08x %08x; gamma %s)\n",
+		 S_DSIM(DSIM_CLKCTRL), S_CLCD(0x58), S_CLCD(0x5c),
+		 d->gamma ? "read" : (S_CLCD(CLCD_GAMMA_EN) & BIT(0)) ? "on, read back as zeros" : "off");
 	return 0;
 }
 
