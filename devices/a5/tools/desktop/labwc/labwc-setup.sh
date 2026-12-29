@@ -137,7 +137,7 @@ cat > /etc/xdg/labwc/menu.xml <<'END'
     <separator/>
     <item label="Reconfigure"><action name="Reconfigure"/></item>
     <item label="Log out"><action name="Exit"/></item>
-    <item label="Shut Down…"><action name="Execute" command="shutdown-menu"/></item>
+    <item label="Restart / Shut Down…"><action name="Execute" command="shutdown-menu"/></item>
   </menu>
 </openbox_menu>
 END
@@ -382,17 +382,35 @@ END
 chmod 755 /usr/local/bin/kbd-toggle
 
 # Keep Cancel first so accepting the default leaves the session running.
+# Restart: Linux's reboot, which lands in iOS (the Cascadia app, or kDFU,
+# starts Linux again); on a board with no restart yet, stage 2 powers off.
 cat > /usr/local/bin/shutdown-menu <<'END'
 #!/bin/sh
-choice=$(printf '%s\n' 'Cancel' 'Shut Down' |
-    fuzzel --dmenu --index --lines 2 --prompt 'Turn off iPad?  ') || exit 0
-[ "$choice" = 1 ] || exit 0
-poweroff || {
-    printf 'OK\n' | fuzzel --dmenu --lines 1 --prompt 'Could not shut down  ' >/dev/null
+choice=$(printf '%s\n' 'Cancel' 'Restart (back to iOS)' 'Shut Down' |
+    fuzzel --dmenu --index --lines 3 --prompt 'Restart or turn off the iPad?  ') || exit 0
+case "$choice" in
+    1) cmd=reboot ;;
+    2) cmd=poweroff ;;
+    *) exit 0 ;;
+esac
+$cmd || {
+    printf 'OK\n' | fuzzel --dmenu --lines 1 --prompt "Could not $cmd  " >/dev/null
     exit 1
 }
 END
 chmod 755 /usr/local/bin/shutdown-menu
+# and in the Apps list (fuzzel), behind the same Cancel-first question
+mkdir -p /usr/share/applications
+cat > /usr/share/applications/shutdown-menu.desktop <<'END'
+[Desktop Entry]
+Type=Application
+Name=Restart or Shut Down
+Comment=Restart Linux (back to iOS) or turn the iPad off
+Exec=/usr/local/bin/shutdown-menu
+Icon=system-shutdown
+Terminal=false
+Categories=System;
+END
 
 # Wi-Fi from the panel: the networks in range in a menu (fuzzel), the
 # password asked for when the network wants one; `wifi` does the joining
