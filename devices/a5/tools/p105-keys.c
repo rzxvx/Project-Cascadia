@@ -15,7 +15,9 @@
  *                      already, so equal steps look equal).  Held: keeps going
  *   hold               screen off / on; while it is off the touchscreen is
  *                      grabbed, so a finger on the dark glass types nothing.
- *                      The volume still works with the screen off
+ *                      The volume still works with the screen off.  The
+ *                      press that woke the iPad from suspend to RAM (the
+ *                      count in SOC_SLEEPS went up) only ever turns it on
  *   home, held 0.8 s   the rotation lock on / off (/run/rotation-lock, the
  *                      file tools/desktop/autorotate.sh obeys): the
  *                      backlight dips once for on, twice for off
@@ -48,6 +50,8 @@
 #include <unistd.h>
 
 #define BL "/sys/class/backlight/apple-pmu-wled/"
+/* arch/arm/mach-apple/pm.c: how many times the SoC really slept */
+#define SOC_SLEEPS "/sys/module/apple_pm/parameters/soc_sleeps"
 #define BITS(n) (((n) + 8 * sizeof(long) - 1) / (8 * sizeof(long)))
 
 static int rd_int(const char *f)
@@ -299,6 +303,107 @@ static void ts_to_screen(const struct ts_slot *s, const struct input_absinfo *ax
 	}
 }
 
+/*
+ * Suspend to RAM's settings: /etc/cascadia/sleep.conf, which the build makes
+ * from this iPad's own device tree (scripts/sleep-conf.py), one module
+ * parameter a line ("apple_pm.spin_ms=60000" is /sys/module/apple_pm/
+ * parameters/spin_ms).  Applied once at start; the last line makes LLB's
+ * sleep token.  With every line taken, Hold on a lit screen suspends to RAM;
+ * without the file (another board, an old build) it only puts the screen
+ * out, as before.
+ */
+#define SLEEP_CONF "/etc/cascadia/sleep.conf"
+
+static int sleep_conf_apply(void)
+{
+	FILE *f = fopen(SLEEP_CONF, "r");
+	char line[1024], path[1200];
+	int n = 0, bad = 0;
+
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f)) {
+		char *eq, *dot, *v;
+		int fd;
+
+		line[strcspn(line, "\r\n")] = 0;
+		if (!line[0] || line[0] == '#')
+			continue;
+		eq = strchr(line, '=');
+		dot = strchr(line, '.');
+		if (!eq || !dot || dot > eq) {
+			fprintf(stderr, "sleep: %s: what is \"%s\"?\n", SLEEP_CONF, line);
+			bad++;
+			continue;
+		}
+		*eq = 0;
+		*dot = 0;
+		v = eq + 1;
+		snprintf(path, sizeof(path), "/sys/module/%s/parameters/%s", line, dot + 1);
+		fd = open(path, O_WRONLY);
+		if (fd < 0 || write(fd, v, strlen(v)) != (ssize_t)strlen(v)) {
+			fprintf(stderr, "sleep: %s.%s=%s: %m\n", line, dot + 1, v);
+			bad++;
+		} else {
+			n++;
+		}
+		if (fd >= 0)
+			close(fd);
+	}
+	fclose(f);
+	fprintf(stderr, "sleep: %d settings from %s%s\n", n, SLEEP_CONF,
+		bad ? ", some refused: Hold only puts the screen out" : "; Hold suspends to RAM");
+	return n > 0 && !bad;
+}
+
+/* in a child: the write returns only after the wake, and this loop must
+ * be there to hear the wake press */
+static void suspend_to_ram(void)
+{
+	pid_t c = fork();
+
+	if (c == 0) {
+		if (fork() == 0) {
+			int fd = open("/sys/power/state", O_WRONLY);
+
+			if (fd < 0 || write(fd, "mem", 3) != 3)
+				fprintf(stderr, "sleep: suspend to RAM refused: %m\n");
+			_exit(0);
+		}
+		_exit(0);
+	}
+	if (c > 0)
+		waitpid(c, NULL, 0);
+}
+
+/* After suspend to RAM the desktop (labwc) has its output back unturned:
+ * the display went away under it for the sleep.  The turn it had is in
+ * ROT_FILE; it is put back at once, and checked every half second for
+ * 10 s (labwc may turn it again as the output comes back). */
+static void rotation_again(void)
+{
+	pid_t c = fork();
+
+	if (c == 0) {
+		if (fork() == 0) {
+			setsid();
+			setenv("XDG_RUNTIME_DIR", "/tmp/xdg-0", 0);
+			setenv("WAYLAND_DISPLAY", "wayland-0", 0);
+			execl("/bin/sh", "sh", "-c",
+			      "for i in $(seq 20); do r=$(cat " ROT_FILE " 2>/dev/null); "
+			      "[ -n \"$r\" ] || exit 0; "
+			      "[ \"$(/usr/local/bin/rotate)\" = \"$r\" ] || "
+			      "{ /usr/local/bin/rotate \"$r\" && echo \"p105-keys: the screen turned $r again\" >&2; }; "
+			      "sleep 0.5; done",
+			      (char *)NULL);
+			_exit(127);
+		}
+		_exit(0);
+	}
+	if (c > 0)
+		waitpid(c, NULL, 0);
+}
+
 static void show_osk(void)
 {
 	if (signal_comm("wvkbd-mobintl", SIGUSR2) > 0)
@@ -544,6 +649,50 @@ static void vol_set(int fd, const char *name, long v)
 }
 
 /*
+ * The speakers' level across reboots: the codec comes up at its driver's
+ * default (180 of 228 on the iPad mini, -12 dB -- loud), so the level the
+ * buttons last set is kept in VOL_FILE and put back when p105-keys starts
+ * (once the card is there: it may come after us).
+ */
+#define VOL_FILE "/etc/cascadia-volume"
+
+static void vol_save(long v)
+{
+	FILE *f = fopen(VOL_FILE ".new", "w");
+
+	if (!f)
+		return;
+	fprintf(f, "%ld\n", v);
+	if (fclose(f) == 0)
+		rename(VOL_FILE ".new", VOL_FILE);
+}
+
+/* 1: done (put back, or nothing saved); 0: no card yet */
+static int vol_restore(void)
+{
+	const struct speakers *sp = NULL;
+	FILE *f = fopen(VOL_FILE, "r");
+	long v;
+	int fd;
+
+	if (!f)
+		return 1;
+	if (fscanf(f, "%ld", &v) != 1 || v < 0) {
+		fclose(f);
+		return 1;
+	}
+	fclose(f);
+	fd = sound_ctl(&sp);
+	if (fd < 0)
+		return 0;
+	for (unsigned i = 0; i < sizeof(sp->ctls) / sizeof(*sp->ctls) && sp->ctls[i]; i++)
+		vol_set(fd, sp->ctls[i], v);
+	close(fd);
+	fprintf(stderr, "volume: %ld again (%s)\n", v, VOL_FILE);
+	return 1;
+}
+
+/*
  * One step up or down on the 0..VOL_STEPS scale (0 = the control's bottom,
  * 1 = its base, each next 4 dB louder), from the first control's level; a
  * level between two steps (set by amixer, say) goes to the nearer one in the
@@ -578,6 +727,7 @@ static void vol_step(int up)
 			vol_set(fd, sp->ctls[i], v);
 		fprintf(stderr, "volume %s: step %d of %d (%s %ld)\n", up ? "up" : "down",
 			k, VOL_STEPS, sp->card, v);
+		vol_save(v);
 	} else {
 		fprintf(stderr, "volume %s: %s has no \"%s\"\n", up ? "up" : "down", sp->card, sp->ctls[0]);
 	}
@@ -592,9 +742,14 @@ int main(void)
 	struct ts_swipe tswipe;
 	unsigned long sw[BITS(SW_CNT)] = { 0 };
 	int keys, touch = -1, uhome = -1, max, level, off = 0, backlight_mode;
+	int sleeps = rd_int(SOC_SLEEPS), n;	/* -1 without suspend to RAM */
+	int vol_tries = 30;	/* every 2 s for a minute, until the card is there */
 	int64_t home = 0;	/* when Home went down, while it is held and has not acted */
 	int64_t last_tap = 0;	/* when Home last went down */
+	int64_t woke_ms = 0;	/* when the iPad last woke from suspend to RAM */
+	int home_sleeps = sleeps;	/* the sleep count Home last saw */
 	int taps = 0;		/* presses of it in a row, each within HOME_TAP_GAP_MS */
+	int can_sleep = sleep_conf_apply();
 
 	ts_reset(&tswipe);
 	uhome = open_uinput_home();
@@ -634,6 +789,12 @@ int main(void)
 			nfds = 2;
 		} else {
 			timeout = 5000;
+		}
+		if (vol_tries > 0) {
+			if (vol_restore())
+				vol_tries = 0;
+			else if (--vol_tries > 0 && (timeout < 0 || timeout > 2000))
+				timeout = 2000;
 		}
 		if (home) {
 			int64_t left = home + HOME_HOLD_MS - now;
@@ -688,7 +849,27 @@ int main(void)
 			fprintf(stderr, "backlight %s: %d\n",
 				ev.code == KEY_VOLUMEUP ? "up" : "down", level);
 		} else if (ev.type == EV_KEY && ev.value == 1 && ev.code == KEY_POWER) {
-			off = !off;
+			/* from the screen as it is: another program may have
+			 * darkened it, and one press must then wake it */
+			off = rd_int(BL "bl_power") == 0;
+			/* The press that woke the SoC arrives here too, after the
+			 * resume: the screen reads on, so it would toggle everything
+			 * off again.  A wake press is a wake. */
+			n = rd_int(SOC_SLEEPS);
+			if (n > sleeps && sleeps >= 0) {
+				fprintf(stderr, "power: the press that woke the iPad (sleep %d): on\n", n);
+				off = 0;
+				woke_ms = now_ms();
+				rotation_again();
+			}
+			if (n >= 0)
+				sleeps = n;
+			/* a lit screen, and the SoC can sleep: it does */
+			if (off && can_sleep) {
+				fprintf(stderr, "power: suspend to RAM\n");
+				suspend_to_ram();
+				continue;
+			}
 			wr_int(BL "bl_power", off ? 4 : 0);	/* FB_BLANK_POWERDOWN / UNBLANK */
 			if (off) {
 				if (touch < 0)
@@ -708,6 +889,27 @@ int main(void)
 				backlight_mode ? "backlight" : "volume");
 		} else if (ev.type == EV_KEY && ev.code == KEY_HOMEPAGE && ev.value != 2) {
 			int64_t t = now_ms();
+			int ns = rd_int(SOC_SLEEPS);
+
+			/*
+			 * Suspend to RAM: the pins' set-up put back after the sleep
+			 * reads as a Home press and release, which acted on Home
+			 * after every wake.  Home is not heard for 2 s
+			 * after a wake (or a sleep no other button saw).
+			 */
+			/* (its own count: the power key's wake press must still
+			 * see the sleep, whichever comes first) */
+			if (ns > home_sleeps && home_sleeps >= 0)
+				woke_ms = t;
+			if (ns >= 0)
+				home_sleeps = ns;
+			if (woke_ms && t - woke_ms < 2000) {
+				fprintf(stderr, "home: %s right after the wake, not heard\n",
+					ev.value ? "press" : "release");
+				home = 0;
+				taps = 0;
+				continue;
+			}
 
 			if (!ev.value) {
 				if (home && !off) {

@@ -19,6 +19,7 @@
 #include <linux/mutex.h>
 #include <linux/kernel.h>
 #include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -86,7 +87,7 @@ struct apple_s5l8940x_i2c {
 
     unsigned int hw_rev;
     unsigned int clkdiv;
-    ktime_t last_write;
+    u64 last_write;	/* ns, ktime_get_mono_fast_ns: also safe in suspend */
 
     struct i2c_msg *msg;
     unsigned int compl_ptr, tx_ptr;
@@ -369,7 +370,7 @@ static int apple_s5l8940x_i2c_do_xfer(struct apple_s5l8940x_i2c *i2c, struct i2c
     int i, ret;
 
     {
-        s64 since = ktime_us_delta(ktime_get(), i2c->last_write);
+        s64 since = div_s64((s64)(ktime_get_mono_fast_ns() - i2c->last_write), 1000);
         unsigned int spin = WRITE_GAP_US;
 
         if (since >= 0 && since < WRITE_GAP_US)
@@ -398,7 +399,7 @@ static int apple_s5l8940x_i2c_do_xfer(struct apple_s5l8940x_i2c *i2c, struct i2c
     for(i=0; i<num; i++) {
         ret = apple_s5l8940x_i2c_xfer_msg(i2c, &msgs[i], i == 0, i == num - 1);
         if(!(msgs[i].flags & I2C_M_RD))
-            i2c->last_write = ktime_get();
+            i2c->last_write = ktime_get_mono_fast_ns();
         if(ret)
             return ret;
     }

@@ -321,12 +321,14 @@
 			gpios = <&gpio 0 1>;
 			linux,code = <172>;
 			debounce-interval = <20>;
+			wakeup-source;
 		};
 		hold {
 			label = "Hold";
 			gpios = <&gpio 1 1>;
 			linux,code = <116>;
 			debounce-interval = <20>;
+			wakeup-source;
 		};
 		volume-up {
 			label = "Volume Up";
@@ -641,6 +643,23 @@
 			front-enable-gpios = <&gpio 70 0>;
 			apple,sensor-type = <11>;
 			apple,sensors = <0x5690 0x9760>;
+		};
+
+		/*
+		 * The display pipe after suspend to RAM (arch/arm/mach-apple/
+		 * display_pm.c): what iBoot programmed into the CLCD, its
+		 * dither block, the DSIM and the ADFE (the front end the
+		 * clcd node's first window is part of) is read back at boot
+		 * and written again after a real sleep, and the panel powered
+		 * (its LDO, ADT lcd function-lcd_ldo 0x403) and reset
+		 * (function-reset 0x404) the way iBoot's pinot_init does.
+		 */
+		display-pm@9200000 {
+			compatible = "apple,s5l8942x-display-pm";
+			reg = <0x9200000 0x100>, <0x9300000 0x10>, <0x9500000 0x100>,
+			      <0xa100000 0x6000>;
+			lcd-ldo-gpios = <&gpio 35 0>;
+			lcd-reset-gpios = <&gpio 36 0>;
 		};
 
 		dsim: dsi@9500000 {

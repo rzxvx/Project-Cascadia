@@ -372,6 +372,13 @@ if [ -x /sbin/p105-keys ]; then
     setsid /sbin/p105-keys >/tmp/p105-keys.log 2>&1 </dev/null &
 fi
 
+# --------------------------------------------------------------- colour ---
+# The display's colour as kept by `display-tune --save` (gamma, contrast,
+# white point, made from the panel's calibration: display_pm.c's gamma/).
+if [ -x /sbin/display-tune ] && [ -s /etc/cascadia/display.conf ]; then
+    /sbin/display-tune --load >/tmp/display-tune.log 2>&1 || true
+fi
+
 # ----------------------------------------------------------- task-killer ---
 # Home pressed three times (p105-keys counts them and signals it) opens a
 # window that kills everything but the basic processes (or the ones

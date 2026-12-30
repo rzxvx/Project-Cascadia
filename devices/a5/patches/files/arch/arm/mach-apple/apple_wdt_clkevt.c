@@ -203,6 +203,32 @@ static int apple_wdt_restart(struct sys_off_data *data)
 }
 
 /*
+ * For pm.c's suspend test: the same bite, secs from now (0: disarmed).
+ * Before the stop request it shows a SoC that never slept (the watchdog
+ * powers off with the SoC, so it only fires if it did not); first thing on
+ * resume, it shows a wake into Linux on an iPad with no display yet.
+ */
+/* the 24 MHz counter, for pm.c's quiet spin (an MMIO read, no DRAM) */
+void __iomem *apple_s5l_wdt_counter(void)
+{
+	return wdt_base ? wdt_base + WDT_CUR_TIME : NULL;
+}
+
+void apple_s5l_wdt_bite_in(unsigned int secs)
+{
+	if (!wdt_base)
+		return;
+	if (!secs) {
+		writel(0, wdt_base + WDT_CTRL);
+		return;
+	}
+	writel_relaxed(readl_relaxed(wdt_base + WDT_CUR_TIME) + secs * APPLE_WDT_REF_HZ,
+		       wdt_base + WDT_BITE_TIME);
+	writel(WDT_CTRL_RESET_EN, wdt_base + WDT_CTRL);
+	(void)readl(wdt_base + WDT_CTRL);
+}
+
+/*
  * A safety net for the way there: a restart goes through every driver's
  * shutdown first, and one that hangs (seen once on the iPad 2, 2026-11-09:
  * no console, no ssh, still on the bus) leaves the machine dead until

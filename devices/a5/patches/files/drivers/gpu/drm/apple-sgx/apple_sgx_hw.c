@@ -342,6 +342,15 @@ MODULE_PARM_DESC(autoboot, "start the microkernel at boot and accelerate fbcon (
  * with the CPU (0.2-1.3 ms a line, measured); debugfs "fbcon" turns it on. */
 static bool fbcon_gpu;
 module_param(fbcon_gpu, bool, 0644);
+
+/* The GPU powered off after this long with nothing to do: POWEROFF, then
+ * its two PMGR power states gated (2026-12-27: 65 mA on battery, 329 ->
+ * 264 with the screen off).  Powered on again, and the microkernel started
+ * from a reset GPU (about 15 ms), by the next render or copy onto the
+ * screen; fbcon draws on the CPU meanwhile.  0: never. */
+static unsigned int idle_off_ms = 3000;
+module_param(idle_off_ms, uint, 0644);
+MODULE_PARM_DESC(idle_off_ms, "power the GPU off after this many ms idle (0: never; default 3000)");
 MODULE_PARM_DESC(fbcon_gpu, "accelerate fbcon with the 2D engine at microkernel start (default off)");
 
 /* A copy up the screen over itself (a scroll) in one job: measured exact
@@ -1707,7 +1716,7 @@ static int __sgx_blt_submit(struct apple_sgx *sgx, const struct sgx_surf *src, u
 	u64 emit[11], fillp[2];
 	int i, ret;
 
-	if (sgx->boot_result != 1 || !sgx->blt_ready)
+	if (sgx->boot_result != 1 || !sgx->blt_ready || sgx->off_pending)
 		return -ENODEV;
 	if (!dst->w || !dst->h || dst->w > 2048 || dst->h > 2048)
 		return -EINVAL;
@@ -1998,6 +2007,7 @@ int apple_sgx_fb_show(struct apple_sgx *sgx, u32 va, u32 stride, u32 w, u32 h, u
 	if (over && (!over->dw || !over->dh || over->x + over->dw > w || over->y + over->dh > h))
 		return -EINVAL;
 	sgx_fb_surf(sgx, &d, x, y, w, h);
+	apple_sgx_wake(sgx);
 	return sgx_blt_run(sgx, &s, 0, &d, rot & 3, over, BLT_ASYNC);
 }
 
@@ -2142,6 +2152,12 @@ static int sgx_regs_show(struct seq_file *s, void *unused)
 	unsigned int i, n;
 
 	mutex_lock(&sgx->lock);
+	if (sgx->gpu_off) {		/* a read now would hang the bus */
+		seq_printf(s, "the GPU is powered off (idle, %u times so far): "
+			   "the next render powers it on\n", sgx->idle_offs);
+		mutex_unlock(&sgx->lock);
+		return 0;
+	}
 	for (i = 0; i < ARRAY_SIZE(sgx_master_regs); i++)
 		seq_printf(s, "+0x%05x  %-24s 0x%08x\n", sgx_master_regs[i].off,
 			   sgx_master_regs[i].name,
@@ -2212,6 +2228,14 @@ static int sgx_boot(struct apple_sgx *sgx)
 	unsigned long flags;
 	int ret;
 
+	if (sgx->gpu_off) {
+		ret = clk_bulk_prepare_enable(sgx->num_clks, sgx->clks);
+		if (ret) {
+			dev_err(sgx->dev, "cannot power the GPU on again: %d\n", ret);
+			return ret;
+		}
+		sgx->gpu_off = false;
+	}
 	spin_lock_irqsave(&sgx->blt_lock, flags);
 	sgx->boot_result = 0;
 	spin_unlock_irqrestore(&sgx->blt_lock, flags);
@@ -2224,7 +2248,92 @@ static int sgx_boot(struct apple_sgx *sgx)
 	spin_unlock_irqrestore(&sgx->blt_lock, flags);
 	if (!ret && fbcon_gpu)
 		sgx_fbcon_hook(sgx);
+	if (!ret && idle_off_ms) {
+		sgx->last_use = jiffies;
+		mod_delayed_work(system_wq, &sgx->idle_work, msecs_to_jiffies(idle_off_ms));
+	}
 	return ret;
+}
+
+/* Power off, if the GPU has had nothing to do for idle_off_ms: no render on
+ * it, no 2D job, nothing since.  Under sgx->lock, which every boot and
+ * every wake takes. */
+/* now: for a system suspend, whatever idle_off_ms says (-EBUSY if the GPU
+ * has work) */
+static int sgx_idle_off(struct apple_sgx *sgx, bool now)
+{
+	unsigned long flags, due;
+	bool busy;
+	int ret = 0;
+
+	if (!idle_off_ms && !now)
+		return 0;
+	mutex_lock(&sgx->lock);
+	if (sgx->gpu_off || !apple_sgx_up(sgx))
+		goto out;
+	due = sgx->last_use + msecs_to_jiffies(idle_off_ms);
+	if (!now && time_before(jiffies, due)) {
+		mod_delayed_work(system_wq, &sgx->idle_work, due - jiffies);
+		goto out;
+	}
+	spin_lock_irqsave(&sgx->blt_lock, flags);
+	sgx_blt_reap(sgx);
+	busy = sgx->blt_pending || sgx->blt_broken || apple_sgx_drm_rendering(sgx);
+	if (!busy)
+		sgx->off_pending = true;	/* no 2D job from here on (fbcon: the CPU) */
+	spin_unlock_irqrestore(&sgx->blt_lock, flags);
+	if (busy) {
+		if (now)
+			ret = -EBUSY;
+		else
+			mod_delayed_work(system_wq, &sgx->idle_work, msecs_to_jiffies(idle_off_ms));
+		goto out;
+	}
+
+	ret = sgx_power_cmd(sgx, SGX_POWERCMD_POWEROFF);
+	if (ret) {
+		dev_warn(sgx->dev, "idle: POWEROFF not done (%d): the GPU stays on\n", ret);
+		if (!now)
+			ret = 0;
+		spin_lock_irqsave(&sgx->blt_lock, flags);
+		sgx->off_pending = false;
+		spin_unlock_irqrestore(&sgx->blt_lock, flags);
+		goto out;
+	}
+	if (sgx->irq_on) {
+		disable_irq(sgx->irq);
+		sgx->irq_on = false;
+	}
+	spin_lock_irqsave(&sgx->blt_lock, flags);
+	sgx->boot_result = 0;
+	sgx->off_pending = false;
+	spin_unlock_irqrestore(&sgx->blt_lock, flags);
+	clk_bulk_disable_unprepare(sgx->num_clks, sgx->clks);	/* GFX, then GFX_SYS */
+	sgx->gpu_off = true;
+	sgx->idle_offs++;
+	dev_dbg(sgx->dev, "idle: powered off (%u)\n", sgx->idle_offs);
+out:
+	mutex_unlock(&sgx->lock);
+	return ret;
+}
+
+static void sgx_idle_work(struct work_struct *work)
+{
+	sgx_idle_off(container_of(work, struct apple_sgx, idle_work.work), false);
+}
+
+void apple_sgx_wake(struct apple_sgx *sgx)
+{
+	int ret;
+
+	/* under the lock: the idle work, which looks at last_use under it
+	 * too, then cannot power off between this and the use */
+	mutex_lock(&sgx->lock);
+	sgx->last_use = jiffies;
+	ret = sgx->gpu_off ? sgx_boot(sgx) : 0;
+	mutex_unlock(&sgx->lock);
+	if (ret)
+		dev_err(sgx->dev, "the GPU did not start again after idle: %d\n", ret);
 }
 
 static void sgx_boot_work(struct work_struct *work)
@@ -2354,7 +2463,9 @@ static void sgx_power_off(void *data)
 {
 	struct apple_sgx *sgx = data;
 
-	clk_bulk_disable_unprepare(sgx->num_clks, sgx->clks);
+	cancel_delayed_work_sync(&sgx->idle_work);
+	if (!sgx->gpu_off)
+		clk_bulk_disable_unprepare(sgx->num_clks, sgx->clks);
 }
 
 static int apple_sgx_probe(struct platform_device *pdev)
@@ -2378,6 +2489,7 @@ static int apple_sgx_probe(struct platform_device *pdev)
 	spin_lock_init(&sgx->ccb_lock);
 	spin_lock_init(&sgx->blt_lock);
 	INIT_WORK(&sgx->boot_work, sgx_boot_work);
+	INIT_DELAYED_WORK(&sgx->idle_work, sgx_idle_work);
 	sgx->brn_31195 = of_property_read_bool(dev->of_node, "apple,brn-31195");
 
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
@@ -2470,6 +2582,7 @@ static void apple_sgx_remove(struct platform_device *pdev)
 	struct apple_sgx *sgx = platform_get_drvdata(pdev);
 
 	cancel_work_sync(&sgx->boot_work);
+	cancel_delayed_work_sync(&sgx->idle_work);
 	apple_sgx_drm_fini(sgx);
 	debugfs_remove_recursive(sgx->debugfs);
 }
@@ -2480,11 +2593,24 @@ static const struct of_device_id apple_sgx_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, apple_sgx_of_match);
 
+/* A system suspend takes the GPU's power with the SoC's: off first, the way
+ * idle does it, so the next render starts it from scratch (sgx_boot) */
+static int apple_sgx_suspend(struct device *dev)
+{
+	struct apple_sgx *sgx = dev_get_drvdata(dev);
+
+	cancel_delayed_work_sync(&sgx->idle_work);
+	return sgx_idle_off(sgx, true);
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(apple_sgx_pm_ops, apple_sgx_suspend, NULL);
+
 static struct platform_driver apple_sgx_driver = {
 	.probe = apple_sgx_probe,
 	.remove = apple_sgx_remove,
 	.driver = {
 		.name = "apple-sgx",
+		.pm = pm_sleep_ptr(&apple_sgx_pm_ops),
 		.of_match_table = apple_sgx_of_match,
 		/* the render node's buffers outlive an unbind */
 		.suppress_bind_attrs = true,
