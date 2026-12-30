@@ -59,8 +59,28 @@ echo "==> sending kloader and the iBSS"
 ios "rm -rf $T && mkdir $T && cat > $T/kloader && chmod 755 $T/kloader" < "$KLOADER"
 ios "cat > $T/ibss" < "$IBSS"
 
+# kloader hands over at the iPad's next wake.  On the iPad 2, k93wake
+# schedules RTC wakes first, as `linux` does (docs/k93-bringup.md), so no
+# button press is needed.
+woken=0
+if [ "${BOARD:-p105}" = k93 ]; then
+    ios "cat > $T/k93wake && chmod 755 $T/k93wake" < "$ROOT/tools/mtdump/prebuilt/k93wake"
+    ios "$T/k93wake" && woken=1
+fi
+# the wakes reach 140 s ahead: wait past the last one, and ask for a button
+# only once the first ones have had their chance
+hint=15
+if [ $woken = 1 ]; then
+    hint=60
+    WAIT="${KDFU_WAIT:-150}"
+fi
+
 echo "==> running kloader -- the iPad's screen goes dark and it leaves USB"
-echo "    as soon as the screen goes dark, press Power or Home once"
+if [ $woken = 1 ]; then
+    echo "    it wakes itself within about two minutes; Power or Home also works"
+else
+    echo "    as soon as the screen goes dark, press Power or Home once"
+fi
 # In the background: the connection dies with iOS, and ssh would sit on it.
 ios "$T/kloader $T/ibss" >"$WORK/kloader.log" 2>&1 &
 KPID=$!
@@ -74,7 +94,7 @@ while [ $SECONDS -lt $end ]; do
         "${USB[@]}" query 2>/dev/null | grep -E '^(CPID|SRTG|MODE)' | sed 's/^/    /' || true
         exit 0
     fi
-    if [ $told = 0 ] && [ $SECONDS -gt $((end - WAIT + 15)) ]; then
+    if [ $told = 0 ] && [ $SECONDS -gt $((end - WAIT + hint)) ]; then
         echo "    not back yet: press Power or Home once more, or unplug the cable and plug it in again"
         told=1
     fi
