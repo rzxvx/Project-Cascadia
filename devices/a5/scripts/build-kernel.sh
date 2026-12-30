@@ -25,6 +25,13 @@ CONFIG_EXTRA="${CONFIG_EXTRA:-}"
 
 export ARCH=arm
 export CROSS_COMPILE=arm-linux-gnueabihf-
+# The release is plain 6.12.0: the tree is upstream's git with Cascadia's
+# patches applied as working changes, so the version script's git look
+# always said "-dirty", however committed Cascadia was.  With
+# CONFIG_LOCALVERSION_AUTO off (config/p105ap.config) and LOCALVERSION set,
+# even empty, it adds nothing.  No modules are installed, so nothing is
+# named after the release.
+export LOCALVERSION=
 
 JOBS="$(nproc)"
 CLEAN=0
