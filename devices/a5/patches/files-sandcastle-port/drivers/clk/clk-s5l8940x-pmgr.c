@@ -298,6 +298,20 @@ static int clk_hx_pmgr_ps_on(void __iomem *ps)
     return -ETIMEDOUT;
 }
 
+static void clk_hx_pmgr_ps_off(void __iomem *ps)
+{
+    unsigned max = 10000;
+    u32 val = readl(ps);
+
+    writel((val | 0x300u) & ~0xfu, ps);
+    while(max --) {
+        val = readl(ps);
+        if(((val >> 4) & 15) == 0)
+            return;
+        cpu_relax();
+    }
+}
+
 static u32 clk_hx_pwm_period(struct clk_hx_pmgr *clk, unsigned long parent_rate)
 {
     return DIV_ROUND_CLOSEST(parent_rate, clk->freq_target);
@@ -346,6 +360,8 @@ static void clk_hx_pwm_disable(struct clk_hw *hw)
         return;
     writel(0, clk->bases[0] + PWM_CTRL(clk->channel));
     clk->running = false;
+    if(clk->bases[1])
+        clk_hx_pmgr_ps_off(clk->bases[1]);
 }
 
 static int clk_hx_pwm_is_enabled(struct clk_hw *hw)

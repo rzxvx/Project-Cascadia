@@ -866,6 +866,41 @@
             clock-output-names = "i2s1_ps";
         };
 
+        /* Unused peripherals left enabled by iBoot; registering their PMGR
+         * gates lets Linux's clk_disable_unused power-gate them at late boot.
+         * (UART0 stays un-registered because earlycon uses 0x32500000.) */
+        uart2_ps: uart2-ps@f101100 {
+            compatible = "apple,s5l8940x-pmgr-clk-gate";
+            #clock-cells = <0>;
+            reg = <0xf101100 0x4>;
+            clocks = <&refclk24mhz>;
+            clock-output-names = "uart2_ps";
+        };
+
+        uart3_ps: uart3-ps@f101104 {
+            compatible = "apple,s5l8940x-pmgr-clk-gate";
+            #clock-cells = <0>;
+            reg = <0xf101104 0x4>;
+            clocks = <&refclk24mhz>;
+            clock-output-names = "uart3_ps";
+        };
+
+        uart4_ps: uart4-ps@f101108 {
+            compatible = "apple,s5l8940x-pmgr-clk-gate";
+            #clock-cells = <0>;
+            reg = <0xf101108 0x4>;
+            clocks = <&refclk24mhz>;
+            clock-output-names = "uart4_ps";
+        };
+
+        i2c1_ps: i2c1-ps@f10111c {
+            compatible = "apple,s5l8940x-pmgr-clk-gate";
+            #clock-cells = <0>;
+            reg = <0xf10111c 0x4>;
+            clocks = <&refclk24mhz>;
+            clock-output-names = "i2c1_ps";
+        };
+
         /* The speakers (docs/research/p105-audio.md, sound/soc/apple/
          * s5l-audio.c): MCA0 sends the samples, CDMA channel 0x17 (request
          * 0xb, as the ADT's mca0 dma-channels say) feeds it, NCO 6 clocks it
