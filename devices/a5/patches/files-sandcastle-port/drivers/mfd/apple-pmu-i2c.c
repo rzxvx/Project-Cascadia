@@ -23,6 +23,7 @@
 #include <linux/timekeeping.h>
 #include <linux/unaligned.h>
 #include <linux/gpio/driver.h>
+#include <linux/input.h>
 #include <linux/apple-pmu-i2c.h>
 
 struct apple_pmu_i2c_info {
@@ -210,6 +211,27 @@ static const struct kernel_param_ops d1946_os_bit_ops = {
 module_param_cb(os_bit, &d1946_os_bit_ops, NULL, 0644);
 MODULE_PARM_DESC(os_bit, "PMU 0x1c bit 0, as iOS sets it while running");
 
+/*
+ * What woke the iPad: the event registers as resume_early reads them, and how
+ * many wakes so far -- "N ee ee ee ee ee ee ee ee ee", for p105-chassis to
+ * decide whether to stay up.  Read on a P105 (2026-12-29): 0x01 bit 1 is
+ * Hold; 0x01 bits 3, 5, 6 (and bits in 0x05 and 0x09) USB power coming or
+ * going; 0x04 bits 4-5 the Smart Cover's two hall sensors (PMU GPIOs 12, 13).
+ */
+static u8 d1946_wake_ev[D1946_NEVENTS];
+static unsigned int d1946_wakes;
+
+static int d1946_wake_events_get(char *buf, const struct kernel_param *kp)
+{
+    return sysfs_emit(buf, "%u %*ph\n", d1946_wakes, D1946_NEVENTS, d1946_wake_ev);
+}
+
+static const struct kernel_param_ops d1946_wake_events_ops = {
+    .get = d1946_wake_events_get,
+};
+module_param_cb(wake_events, &d1946_wake_events_ops, NULL, 0444);
+MODULE_PARM_DESC(wake_events, "wakes from suspend to RAM so far, and the PMU's events at the last");
+
 static unsigned int d1946_saved[D1946_NEVENTS + 3];
 static bool d1946_armed;
 static struct i2c_client *d1946_client;
@@ -345,8 +367,11 @@ static int apple_pmu_d1946_resume_early(struct device *dev)
     regmap_read(map, D1946_STANDBY, &v);
     dev_info(dev, "sleep: the sleep code %s 0x1b (it read %d)\n",
              d1946_go_standby < 0 ? "did not write" : "wrote", d1946_go_standby);
-    for (i = 0; i < D1946_NEVENTS; i++)
+    for (i = 0; i < D1946_NEVENTS; i++) {
         regmap_read(map, D1946_EVENTS + i, &ev[i]);
+        d1946_wake_ev[i] = ev[i];
+    }
+    d1946_wakes++;
     dev_info(dev, "sleep: back (1b %02x; events %02x %02x %02x %02x %02x %02x %02x %02x %02x)\n",
              v, ev[0], ev[1], ev[2], ev[3], ev[4], ev[5], ev[6], ev[7], ev[8]);
     regmap_write(map, D1946_STANDBY, s[D1946_NEVENTS + 2]);
@@ -482,6 +507,60 @@ static int apple_pmu_gpio_register(struct apple_pmu_i2c *pmu, unsigned int cfg_b
     return devm_gpiochip_add_data(pmu->dev, gc, g);
 }
 
+/*
+ * The Smart Cover: two hall-effect sensors (the ADT's button_halleffect and
+ * button_halleffect1, on PMU GPIOs 13 and 12) whose levels the PMU shows in a
+ * status register.  apple,cover-status = <register mask>: the cover is closed
+ * when every bit of the mask reads 0.  On the P105, 0x0d and 0x30 (read
+ * 2026-12-29: 0x7e open, 0x4e closed).  An SW_LID switch, "Smart Cover",
+ * polled once a second while something has it open; the poller is frozen
+ * for a sleep and reports the cover as it is after the wake.
+ */
+struct apple_pmu_cover {
+    struct regmap *map;
+    u32 reg, mask;
+};
+
+static void apple_pmu_cover_poll(struct input_dev *in)
+{
+    struct apple_pmu_cover *cv = input_get_drvdata(in);
+    unsigned int v;
+
+    if (regmap_read(cv->map, cv->reg, &v))
+        return;
+    input_report_switch(in, SW_LID, (v & cv->mask) == 0);
+    input_sync(in);
+}
+
+static int apple_pmu_cover_register(struct apple_pmu_i2c *pmu, struct device_node *np)
+{
+    struct apple_pmu_cover *cv;
+    struct input_dev *in;
+    u32 reg, mask;
+    int ret;
+
+    if (of_property_read_u32_index(np, "apple,cover-status", 0, &reg) ||
+        of_property_read_u32_index(np, "apple,cover-status", 1, &mask) || !mask)
+        return 0;
+    cv = devm_kzalloc(pmu->dev, sizeof(*cv), GFP_KERNEL);
+    in = devm_input_allocate_device(pmu->dev);
+    if (!cv || !in)
+        return -ENOMEM;
+    cv->map = pmu->regmap;
+    cv->reg = reg;
+    cv->mask = mask;
+    in->name = "Smart Cover";
+    in->phys = "apple-pmu/cover";
+    in->id.bustype = BUS_I2C;
+    input_set_capability(in, EV_SW, SW_LID);
+    input_set_drvdata(in, cv);
+    ret = input_setup_polling(in, apple_pmu_cover_poll);
+    if (ret)
+        return ret;
+    input_set_poll_interval(in, 1000);
+    return input_register_device(in);
+}
+
 static const struct of_device_id apple_pmu_i2c_of_match[] = {
     { .compatible = "apple,pmu-d1974", .data = &apple_pmu_i2c_d1974_info },
     { .compatible = "apple,pmu-d1946", .data = &apple_pmu_i2c_d1946_info },
@@ -575,6 +654,10 @@ static int apple_pmu_i2c_probe(struct i2c_client *i2c)
         if (ret)
             dev_warn(&i2c->dev, "no GPIOs: %d\n", ret);
     }
+
+    ret = apple_pmu_cover_register(pmu, node);
+    if (ret)
+        dev_warn(&i2c->dev, "no Smart Cover switch: %d\n", ret);
 
     for_each_child_of_node(node, child)
         of_platform_device_create(child, NULL, &i2c->dev);
