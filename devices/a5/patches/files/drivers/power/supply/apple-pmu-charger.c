@@ -6,9 +6,11 @@
  * to raise it, so the iPad drained on any cable -- measured -386 mA on a
  * host port and -388 mA on a wall charger that charges iOS at +1082 mA.
  * The charger itself is already on: 0x3f and the temperature bands
- * 0x4b..0x53 are left as iBoot set them, and so is the input-suspend pair
- * 0x1b bit 2 / 0x1c bit 7.  This driver only moves the input limit, the
- * way iBEC's own apply step does it (0x9ff0c540 in the 12H321 iBEC):
+ * 0x4b..0x53 are left as iBoot set them.  After an unplugged boot, iBEC
+ * leaves USB input-suspend asserted (0x1b bit 2, and 0x1c bit 7 in its
+ * <100 mA apply path); the driver clears those startup-inherited bits once
+ * when armed, online, and cool, and otherwise only moves the input limit
+ * (0x3d), the way iBEC's own apply step does it (0x9ff0c540 in the 12H321 iBEC):
  *
  *   code = (8 * mA - 600) / 100, then iBEC's correction: below 0x49 as is,
  *   0x49..0x4a -> 0x48, 0x4b..0x6e -> -2, 0x6f..0x72 -> 0x6e, 0x73 and up
@@ -32,8 +34,12 @@
  * input_current_limit.
  *
  * The rules this file keeps:
- *  - 0x3d is the only register it writes.  pmu_chg_write() refuses any
- *    other.  It never reads 0x01..0x09: those clear on read.
+ *  - pmu_chg_write() only writes 0x3d; pmu_chg_clear_inhibit() runs at most
+ *    once after an unplugged boot (when armed, online, and battery temp is
+ *    valid and cool) to clear iBEC's startup-inherited USB input-suspend bits
+ *    (0x1b bit 2, and 0x1c bit 7 if set).  0x3f is left untouched, and any
+ *    inhibit asserted later in a session is left untouched.  It never reads
+ *    0x01..0x09: those clear on read.
  *  - It writes nothing until armed (module parameter, default off); until
  *    then it logs what it would do.  Disarming puts back the value it found
  *    at probe.
@@ -56,7 +62,11 @@
 
 #define PMU_STATUS0		0x0a	/* bit 6: VBUS there */
 #define PMU_STATUS0_VBUS	BIT(6)
-#define PMU_ILIM		0x3d	/* the only register written */
+#define PMU_SUSPEND_A		0x1b	/* bit 2: USB input suspend (set by iBEC when booted unplugged) */
+#define PMU_SUSPEND_A_USB	BIT(2)
+#define PMU_SUSPEND_B		0x1c	/* bit 7: USB input suspend pair (iBEC <100 mA apply path) */
+#define PMU_SUSPEND_B_USB	BIT(7)
+#define PMU_ILIM		0x3d	/* USB input current limit */
 
 #define ILIM_MIN_CODE		0x02	/* < 100 mA; also the PMU's own sag value */
 #define ILIM_STEP		8	/* codes per ramp step, 100 mA */
@@ -89,6 +99,7 @@ struct pmu_chg {
 	bool online;
 	bool was_armed;
 	bool hot;
+	bool startup_inhibit_pending;	/* booted unplugged: clear iBEC suspend once */
 	u8 logged_code;			/* last "would set" logged, to say it once */
 };
 
@@ -141,6 +152,39 @@ static int pmu_chg_read(struct pmu_chg *c, unsigned int reg, u8 *val)
 	if (!ret)
 		*val = v;
 	return ret;
+}
+
+/* On an untethered (unplugged) boot, iBEC leaves USB input-suspend asserted
+ * (0x1b bit 2, and 0x1c bit 7 in its <100 mA apply path).  Clear those
+ * startup-inherited suspend bits once when VBUS appears and temperature is
+ * valid/cool so raising 0x3d actually charges the battery, without touching
+ * 0x3f or overriding any inhibit asserted later. */
+static int pmu_chg_clear_inhibit_bit(struct pmu_chg *c, unsigned int reg, u8 mask)
+{
+	u8 val, next;
+	int ret;
+
+	ret = pmu_chg_read(c, reg, &val);
+	if (ret)
+		return ret;
+	if (!(val & mask))
+		return 0;
+	next = val & ~mask;
+	ret = regmap_write(c->map, reg, next);
+	if (!ret)
+		dev_info(c->dev, "cleared untethered-boot inhibit 0x%02x: 0x%02x -> 0x%02x\n",
+			 reg, val, next);
+	return ret;
+}
+
+static void pmu_chg_clear_inhibit(struct pmu_chg *c)
+{
+	int ret = 0;
+
+	ret |= pmu_chg_clear_inhibit_bit(c, PMU_SUSPEND_A, PMU_SUSPEND_A_USB);
+	ret |= pmu_chg_clear_inhibit_bit(c, PMU_SUSPEND_B, PMU_SUSPEND_B_USB);
+	if (!ret)
+		c->startup_inhibit_pending = false;
 }
 
 static void pmu_chg_sagged(struct pmu_chg *c, u8 at)
@@ -259,6 +303,8 @@ static void pmu_chg_work(struct work_struct *w)
 		goto out;
 	}
 	c->was_armed = true;
+	if (c->startup_inhibit_pending && !c->hot)
+		pmu_chg_clear_inhibit(c);
 
 	/* steady state: the PMU dropped what we set, so the source sagged */
 	if (cur == ILIM_MIN_CODE && c->last_written > ILIM_MIN_CODE) {
@@ -353,6 +399,7 @@ static int pmu_chg_probe(struct platform_device *pdev)
 	if (pmu_chg_read(c, PMU_ILIM, &c->probe_code) || pmu_chg_read(c, PMU_STATUS0, &st))
 		return -EIO;
 	c->online = st & PMU_STATUS0_VBUS;
+	c->startup_inhibit_pending = !c->online;
 
 	cfg.drv_data = c;
 	cfg.of_node = pdev->dev.of_node;
