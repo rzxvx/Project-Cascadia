@@ -9,7 +9,7 @@
 # through sysfs three times a second; rotate (rotate.sh) turns the screen
 # and the touch screen.  The rotation lock is the file /run/rotation-lock:
 # while it is there nothing turns.  The panel's button (rotation-lock
-# toggle) and a long press of Home (p105-keys) make and remove it; this
+# toggle) and a long press of Home (p105-chassis) make and remove it; this
 # shows which on the button, and puts the button on the panel the first
 # time.
 #

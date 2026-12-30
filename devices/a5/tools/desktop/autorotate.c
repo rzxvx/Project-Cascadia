@@ -4,7 +4,7 @@
  * Replaces the shell polling loop (which forked sleep 4x/sec continuously even
  * with the screen blanked). Zero forks while idle; pauses polling when the
  * backlight is blanked (bl_power != 0) or rotation lock (/run/rotation-lock)
- * is active; wakes immediately on SIGUSR1 (sent by rotation-lock / p105-keys).
+ * is active; wakes immediately on SIGUSR1 (sent by rotation-lock / p105-chassis).
  */
 #define _POSIX_C_SOURCE 200809L
 #include <ctype.h>

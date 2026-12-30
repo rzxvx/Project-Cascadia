@@ -123,7 +123,7 @@ boot. Two things make and remove it:
 - the panel's button, next to the keyboard's (`rotation-lock toggle`);
   autorotate adds the button at the first login and sets its icon to the
   lock's state;
-- Home held for 0.8 s (`p105-keys`, which has the buttons to itself). The
+- Home held for 0.8 s (`p105-chassis`, which has the buttons to itself). The
   backlight dips once for on and twice for off.
 
 The side switch was taken (it picks what the volume buttons set), and Hold

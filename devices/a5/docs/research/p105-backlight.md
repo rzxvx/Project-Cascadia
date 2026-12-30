@@ -35,7 +35,7 @@ Measured at the battery (bq27540 average current, USB attached, idle):
 | 0 | −230 mA |
 | `0xd2 = 0` (off) | −230 mA |
 
-So equal DAC steps look roughly equal, and `p105-keys` steps by 64 —
+So equal DAC steps look roughly equal, and `p105-chassis` steps by 64 —
 32 steps, the bottom one about 1 nit.
 
 Linux: `drivers/video/backlight/apple-pmu-wled.c`,

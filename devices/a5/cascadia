@@ -924,16 +924,18 @@ cmd_build() {
     in_docker "arm-linux-gnueabihf-gcc -static -Os -o build/initramfs-root/sbin/z2-boot tools/z2-boot.c"
     [ -s "$ROOT/build/initramfs-root/sbin/z2-boot" ] || fail "z2-boot did not build"
     note "ok: /sbin/z2-boot ($(filesize "$ROOT/build/initramfs-root/sbin/z2-boot") bytes, static ARM)"
-    # /sbin/p105-keys: the buttons -- volume sets the speakers' volume or the
-    # backlight (the side switch picks), Hold puts the screen out and back,
-    # Home held is the rotation lock.  Started by stage 2.
-    in_docker "arm-linux-gnueabihf-gcc -static -Os -Wall -o build/initramfs-root/sbin/p105-keys tools/p105-keys.c"
-    [ -s "$ROOT/build/initramfs-root/sbin/p105-keys" ] || fail "p105-keys did not build"
-    note "ok: /sbin/p105-keys (static ARM)"
+    # /sbin/p105-chassis: the case -- volume sets the speakers' volume or the
+    # backlight (the side switch picks), Hold puts the screen out and back or
+    # suspends to RAM, Home held is the rotation lock.  Started by stage 2.
+    # (It was p105-keys: the old binary goes.)
+    rm -f "$ROOT/build/initramfs-root/sbin/p105-keys"
+    in_docker "arm-linux-gnueabihf-gcc -static -Os -Wall -o build/initramfs-root/sbin/p105-chassis tools/p105-chassis/*.c"
+    [ -s "$ROOT/build/initramfs-root/sbin/p105-chassis" ] || fail "p105-chassis did not build"
+    note "ok: /sbin/p105-chassis (static ARM)"
     # /etc/cascadia/sleep.conf: suspend to RAM's settings, computed from this
     # iPad's own device tree (the one build/firmware decrypted from its IPSW)
     # -- the power states iOS turns off for a sleep, the PMU's GPIO quiesce --
-    # and never committed.  p105-keys applies it at boot; with it, Hold
+    # and never committed.  p105-chassis applies it at boot; with it, Hold
     # suspends to RAM.  logs/power/sleep-path.md.
     rm -f "$ROOT/build/initramfs-root/etc/cascadia/sleep.conf"
     if [ "$BOARD" = p105 ] && [ -f "$BOARD_FW/DeviceTree.dec" ]; then

@@ -3,7 +3,7 @@
     python3 scripts/sleep-conf.py build/firmware/DeviceTree.dec > sleep.conf
 
 The build runs this on the device tree it decrypts from the user's own IPSW
-and puts the result in the boot image as /etc/cascadia/sleep.conf; p105-keys
+and puts the result in the boot image as /etc/cascadia/sleep.conf; p105-chassis
 applies it at boot (each line a module parameter: /sys/module/<m>/parameters/
 <p>) and from then on the power button suspends to RAM.  Nothing in it is
 committed: it is computed, the way iOS computes the same things at run time.
@@ -71,7 +71,7 @@ def main():
               file=sys.stderr)
 
     out = ['# suspend to RAM, made by scripts/sleep-conf.py from this iPad\'s own',
-           '# device tree; p105-keys applies it at boot.  Do not edit: rebuild.',
+           '# device tree; p105-chassis applies it at boot.  Do not edit: rebuild.',
            'apple_pm.ps_off=' + ','.join('0x%02x' % i for i in ps_off),
            'apple_pm.ios_pmgr=1',
            'apple_pm.core_stop=0',

@@ -7,7 +7,7 @@
  *   task-killer --list     what Continue would kill, and stop
  *
  * Press Home three times, each press within 0.8 s of the one before:
- * p105-keys, which has the buttons, sends SIGUSR1 (or starts task-killer
+ * p105-chassis, which has the buttons, sends SIGUSR1 (or starts task-killer
  * --show), and a window asks:
  *
  *   Continue      every process but the basic ones killed: the text console
@@ -651,7 +651,7 @@ static int is_base(pid_t pid, const struct pinfo *pi, int depth)
 {
 	static const char *const keep[] = {
 		"p105-stage2", "task-killer", "dropbear", "udevd", "fbkeyboard", "z2-boot",
-		"p105-keys", "getty", "wpa_supplicant", "udhcpc", "dhcpcd", "iwd",
+		"p105-chassis", "p105-keys", "getty", "wpa_supplicant", "udhcpc", "dhcpcd", "iwd",
 		"bluetoothd", "seatd", "syslogd", "klogd", "ntpd", "crond", "acpid", NULL
 	};
 	int major = pi->tty >> 8 & 0xfff;
@@ -1633,7 +1633,7 @@ int main(int argc, char **argv)
 	}
 	if (argc > 1 && !show_now) {
 		fprintf(stderr, "usage: task-killer [--show | --list]\n"
-			"  Home pressed three times (p105-keys sends SIGUSR1): the window that\n"
+			"  Home pressed three times (p105-chassis sends SIGUSR1): the window that\n"
 			"  kills what will not let go of the screen.\n");
 		return 2;
 	}

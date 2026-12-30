@@ -116,7 +116,7 @@ see [K93 bring-up and limitations](docs/k93-bringup.md).
       orange mark showing, the backlight (32 steps, 1 to 400 nits); the other
       way, the speakers' volume (16 steps of 4 dB, and off). Hold switches the
       screen off and on and ignores the touchscreen while it is dark
-      (`/sbin/p105-keys`, started at boot); Home held is the rotation lock.
+      (`/sbin/p105-chassis`, started at boot); Home held is the rotation lock.
       The backlight is `/sys/class/backlight/apple-pmu-wled`, 0..2047, the
       PMU's LED current DAC; see `docs/research/p105-backlight.md`
 - [x] **The accelerometer, the screen turned with it** — an ST LIS3DSH on
