@@ -222,7 +222,7 @@ if [ -f /etc/nfsroot ] && [ -x /sbin/mount.nfs ]; then
             # patchram hci_bcm reloads whenever the chip is reset.  And the
             # speakers' ALSA setup (dmix as "default"); alsa-utils itself
             # comes with the seed, or tools/audio/audio-setup.sh.
-            for f in /sbin/z2-boot /sbin/p105-keys /lib/firmware/P105.mtprops /lib/firmware/mtcal.bin /bin/busybox.static /usr/bin/wifi \
+            for f in /sbin/z2-boot /sbin/p105-chassis /lib/firmware/P105.mtprops /lib/firmware/mtcal.bin /bin/busybox.static /usr/bin/wifi \
                      /usr/bin/bluetooth /lib/firmware/brcm/BCM4334B0.hcd \
                      /lib/firmware/brcm/brcmfmac4334.bin /sbin/nandctl /sbin/iosnand /usr/bin/ios \
                      /lib/firmware/apple/sgx543.fw /etc/motd /etc/asound.conf; do

@@ -170,7 +170,7 @@ is true as of its date. Now:
 - the desktop: labwc on Wayland (`tools/desktop/labwc/build.sh install`,
   `labwc-setup.sh`, then `tools/desktop/install.sh`): `desktop`, started by
   stage 2 at boot unless `desktop auto off`; log /tmp/labwc.log
-- out of a program that holds the screen: Home x3, each within 0.8 s (p105-keys
+- out of a program that holds the screen: Home x3, each within 0.8 s (p105-chassis
   -> SIGUSR1 to task-killer; screenpad steps aside on SIGUSR1, back on SIGUSR2)
   (task-killer; `task-killer --list`, TK_DEBUG=1 logs the touches)
 - the GPU: `./cascadia a5 dev gpu` (the pack: the template frame, sgx2d's demos), then
@@ -1421,7 +1421,7 @@ amixer -c iPadMini                      Left/Right Speaker Volume: 0..228,
 ```
 SDL (SuperTux) and OpenAL use ALSA's `default`, nothing to set.
 
-The buttons (`/sbin/p105-keys`, log in `/tmp/p105-keys.log`): side switch
+The buttons (`/sbin/p105-chassis`, log in `/tmp/p105-chassis.log`): side switch
 with the orange mark showing -> volume up/down set the backlight; the other
 way -> the speakers' volume, 16 steps of 4 dB (-48..+12 dB) and off, both
 amps. It works with the screen off too.

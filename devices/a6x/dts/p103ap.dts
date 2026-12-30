@@ -172,7 +172,7 @@
 	 * three times): Home pin 0, Hold pin 1, Volume Up pin 3, Volume Down pin 12.
 	 * The ADT /buttons node suggested Volume Down on pin 4, which never moved;
 	 * the side switch showed nothing on pins 0-31, so it is not wired here yet.
-	 * All active low (flag 1).  Read by /sbin/p105-keys (volume = backlight,
+	 * All active low (flag 1).  Read by /sbin/p105-chassis (volume = backlight,
 	 * Hold = screen off/on).
 	 */
 	gpio-keys {

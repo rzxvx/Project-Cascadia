@@ -306,7 +306,7 @@
 	 * power key; Home is KEY_HOMEPAGE, as on Linux phones.  The side switch
 	 * (mute or rotation lock on iOS; the ADT's ringer A/B, pin 4) is a
 	 * switch, SW_MUTE_DEVICE: 1 with its orange mark showing (pin low, iOS's
-	 * "mute"); p105-keys makes it pick what the volume buttons set.  The
+	 * "mute"); p105-chassis makes it pick what the volume buttons set.  The
 	 * smart-cover sensors are PMU GPIOs, not these.  Codes: KEY_HOMEPAGE
 	 * 172, KEY_POWER 116, KEY_VOLUMEUP 115, KEY_VOLUMEDOWN 114, EV_SW 5,
 	 * SW_MUTE_DEVICE 14; flags 1 = GPIO_ACTIVE_LOW.  Interrupts through the
@@ -935,6 +935,10 @@
                 reg = <0x3c>;
                 /* powers the iPad off the way iOS does (apple-pmu-i2c.c) */
                 system-power-controller;
+                /* the Smart Cover's hall sensors (PMU GPIOs 12, 13) as the PMU
+                 * shows them: register 0x0d, bits 4-5 both 0 = closed (0x7e
+                 * open, 0x4e closed, 2026-12-29); an SW_LID switch */
+                apple,cover-status = <0x0d 0x30>;
                 /* its output GPIOs, 0x61 + n: Bluetooth's REG_ON is 2 */
                 gpio-controller;
                 #gpio-cells = <2>;

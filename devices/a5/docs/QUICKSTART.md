@@ -479,7 +479,7 @@ touches while it is open:
 From ssh, `task-killer --list` shows what Continue would kill. It is
 `/usr/local/bin/task-killer`, started at boot; its log is
 `/tmp/task-killer.log` (`TK_DEBUG=1` logs every touch it sees); Home's
-presses are counted by `p105-keys`, which has the buttons. screenpad's
+presses are counted by `p105-chassis`, which has the buttons. screenpad's
 controls step aside while the window is open and come back after Cancel.
 
 ## Touch controls for games
