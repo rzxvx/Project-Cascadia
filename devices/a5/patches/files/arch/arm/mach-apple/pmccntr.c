@@ -59,7 +59,9 @@ static struct delay_timer apple_pmccntr_delay = {
 	.freq = PMCCNTR_RATE_FALLBACK,
 };
 
-static void __init apple_pmccntr_enable(void)
+/* also from pm.c after a suspend: the counter is the delay timer, and a
+ * core that lost power comes back with it stopped */
+static void apple_pmccntr_enable(void)
 {
 	u32 v;
 
@@ -88,7 +90,7 @@ static void __init apple_pmccntr_enable(void)
 /* Split in two so the caller can enable the counter, measure the real CPU
  * frequency against the watchdog's 24 MHz reference, and only then register
  * everything with a rate that is not a guess. */
-void __init apple_s5l_pmccntr_enable_counter(void)
+void apple_s5l_pmccntr_enable_counter(void)
 {
 	apple_pmccntr_enable();
 }

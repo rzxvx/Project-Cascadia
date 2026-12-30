@@ -43,7 +43,7 @@ void apple_aic1_hw_quiesce_quiet(void);
  */
 bool apple_aic1_early_irq_escape = true;
 
-void __init apple_s5l_pmccntr_enable_counter(void);
+void apple_s5l_pmccntr_enable_counter(void);
 void __init apple_s5l_pmccntr_init(unsigned long rate);
 unsigned long __init apple_s5l_calibrate_cpu_hz(void);
 void __init apple_s5l_wdt_clocksource_init(void);
