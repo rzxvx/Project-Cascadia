@@ -918,6 +918,10 @@ int main(int argc, char **argv)
     int calfirst = 0, dl = 0, z2seq = 0, quiet = 0, drain = 0, settle_ms = 0;
 
     z2_argv = argv;
+    /* the count as this boot begins: a sleep while it runs (a wake that goes
+     * straight back to sleep: the cover, USB power) cuts the digitizer's
+     * power again, and READY must not take that count for its own */
+    int boot_sleeps = soc_sleeps();
     uint32_t exeaddr = 0x10003400;
     uint32_t caladdr = 0x10009000;
     uint8_t bf[4] = { 0x9b, 0x0b, 0x0b, 0x02 };
@@ -1262,8 +1266,10 @@ ready:
         /* Suspend to RAM cuts the digitizer's power: it comes back at its
          * bootloader, without the firmware, and touch is dead.  When the
          * SoC's sleep count moves, the device is let go (powered off) and
-         * the whole boot is done again, this program run afresh. */
-        int sleeps = soc_sleeps();
+         * the whole boot is done again, this program run afresh.  The
+         * count is the one this boot began with: a sleep during the boot
+         * is caught at once. */
+        int sleeps = boot_sleeps;
 
         for(;;) {
             int n;
