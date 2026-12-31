@@ -1008,18 +1008,18 @@ int sftl_read_page_cached(struct sftl *fs, u32 bank, u32 block, u32 page,
 
 	if (!(fs->cache_valid && fs->cache_bank == bank &&
 	      fs->cache_block == block && fs->cache_page == page)) {
+		/* The PPN can overwrite part of this buffer before returning an error. */
+		fs->cache_valid = false;
 		ret = read_page(fs, bank, block, page, false, fs->cache_data,
 				fs->cache_meta, &st);
 		if (ret)
 			return ret;
-		if (!status_ok(st)) {
-			fs->cache_valid = false;
+		if (!status_ok(st))
 			return -EIO;
-		}
-		fs->cache_valid = true;
 		fs->cache_bank = (u8)bank;
 		fs->cache_block = (u16)block;
 		fs->cache_page = (u16)page;
+		fs->cache_valid = true;
 	}
 	if (data)
 		memcpy(data, fs->cache_data, SFTL_PAGE_SIZE);
