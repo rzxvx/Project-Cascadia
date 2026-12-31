@@ -21,7 +21,7 @@ STUBS = r"""
 #include <string.h>
 #include <sys/ioctl.h>
 
-static int slot, angle, shown, failed, queued, queries;
+static int slot, angle, shown, failed, queued, queries, touch_timed;
 static int ids[10], xs[10], ys[10];
 static int read_rotation(void) { return angle; }
 static void show_osk(void) { shown++; }
@@ -58,7 +58,7 @@ int main(int argc, char **argv)
 {
     struct input_absinfo axis = { .maximum = 1000 };
     struct ts_swipe sw = {0};
-    int now = 0, off = 0;
+    int now = 0, off = 0, stamp = 0;
 
     for (int i = 0; i < 10; i++) ids[i] = -1;
     ts_reset(&sw);
@@ -71,6 +71,7 @@ int main(int argc, char **argv)
         if (!strcmp(word, "wake")) { off = 0; ts_sync(&sw, 42); continue; }
         if (sscanf(word, "angle%d", &angle) == 1) continue;
         if (sscanf(word, "time%d", &now) == 1) continue;
+        if (sscanf(word, "stamp%d", &stamp) == 1) { touch_timed = 1; continue; }
         if (sscanf(word, "fail%d", &failed) == 1) continue;
         if (sscanf(word, "queued%d", &queued) == 1) continue;
         if (!strcmp(word, "frame")) { e.type = EV_SYN; e.code = SYN_REPORT; }
@@ -85,6 +86,8 @@ int main(int argc, char **argv)
         } else if (sscanf(word, "y%d", &v) == 1) {
             e.code = ABS_MT_POSITION_Y; e.value = ys[slot] = v;
         } else abort();
+        e.input_event_sec = stamp / 1000;
+        e.input_event_usec = (stamp % 1000) * 1000;
         ts_feed(&sw, &e, &axis, &axis, now, off);
     }
     printf("%d %d\n", shown, queries);
@@ -156,6 +159,13 @@ class Swipe(unittest.TestCase):
         seq = "sync id1 x500 y950 frame id-1 id2 y800 frame"
         self.assertEqual(self.replay(seq), (0, 1))
         self.assertEqual(self.replay("sync id1 x500 y500 frame id2 y950 frame y800 frame"), (1, 1))
+
+    def test_queued_frames(self):
+        start = "sync id1 x500 y950 time2000 stamp950 frame "
+        for stamp, arrival, shown in [(1550, 2900, 1), (1551, 2000, 0), (949, 2000, 0)]:
+            with self.subTest(stamp=stamp):
+                self.assertEqual(self.replay(
+                    start + f"stamp{stamp} time{arrival} y800 frame"), (shown, 1))
 
     def test_reject_slow_diagonal_and_multitouch(self):
         for end in ("time601 y800", "x700 y850", "slot1 id2 slot0 y800"):

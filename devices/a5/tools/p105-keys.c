@@ -205,13 +205,19 @@ static void emit_home_key(int ufd)
 		return;
 }
 
+/* One touch reader. Refresh its clock selection on every open. */
+static int touch_timed;
+
 static int open_touch_nonblock(struct input_absinfo *ax, struct input_absinfo *ay)
 {
 	char tpath[300];
 	int fd = find(is_touch, tpath, sizeof(tpath));
 
 	if (fd >= 0) {
+		int clock_id = CLOCK_MONOTONIC;
 		int fl = fcntl(fd, F_GETFL, 0);
+
+		touch_timed = ioctl(fd, EVIOCSCLOCKID, &clock_id) == 0;
 		if (fl >= 0)
 			fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 		memset(ax, 0, sizeof(*ax));
@@ -375,7 +381,7 @@ static void ts_frame(struct ts_swipe *sw, const struct input_absinfo *ax,
 
 				sw->rot = read_rotation();
 				ts_to_screen(s, ax, ay, sw->rot, &sx, &sy);
-				if (sy >= SWIPE_EDGE_Y) {
+				if (now >= 0 && sy >= SWIPE_EDGE_Y) {
 					sw->track_slot = i;
 					sw->start_x = sx;
 					sw->start_y = sy;
@@ -387,7 +393,7 @@ static void ts_frame(struct ts_swipe *sw, const struct input_absinfo *ax,
 			} else if (sw->track_slot == i && !sw->fired) {
 				int sx, sy, dy, dx;
 
-				if (now - sw->start_ms > SWIPE_MAX_MS) {
+				if (now < sw->start_ms || now - sw->start_ms > SWIPE_MAX_MS) {
 					sw->track_slot = -1;
 				} else {
 					ts_to_screen(s, ax, ay, sw->rot, &sx, &sy);
@@ -417,9 +423,17 @@ static void ts_feed(struct ts_swipe *sw, const struct input_event *e,
 	if (off || sw->need_sync)
 		return;
 	if (e->type == EV_SYN) {
-		if (e->code == SYN_REPORT)
+		if (e->code == SYN_REPORT) {
+			/* One poll can drain several frames. Time the swipe by
+			 * their timestamps, falling back to arrival on older kernels. */
+			if (touch_timed) {
+				uint64_t sec = e->input_event_sec, us = e->input_event_usec;
+
+				now = sec <= (INT64_MAX - 999) / 1000 && us < 1000000
+					? (int64_t)(sec * 1000 + us / 1000) : -1;
+			}
 			ts_frame(sw, ax, ay, now);
-		else if (e->code == SYN_DROPPED)
+		} else if (e->code == SYN_DROPPED)
 			ts_reset(sw);
 	} else if (e->type == EV_ABS) {
 		struct ts_slot *s = &sw->slots[sw->cur_slot];
