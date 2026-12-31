@@ -422,6 +422,7 @@ static inline bool sftl_locate(const struct sftl *fs, u32 vba, u32 *bank,
 int sftl_map_init(struct sftl_map *m, u32 lbas);
 void sftl_map_free(struct sftl_map *m);
 u32 sftl_map_get(const struct sftl_map *m, u32 lba);
+int sftl_map_reserve(struct sftl_map *m, u32 lba, u32 count);
 int sftl_map_set(struct sftl_map *m, u32 lba, u32 vba);
 u32 sftl_map_count_mapped(const struct sftl_map *m, u32 lbas);
 

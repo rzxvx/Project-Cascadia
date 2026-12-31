@@ -33,20 +33,52 @@ u32 sftl_map_get(const struct sftl_map *m, u32 lba)
 	return leaf ? leaf[lba & LEAF_MASK] : SFTL_UNMAPPED;
 }
 
+static int ensure_leaf(u32 **slot)
+{
+	u32 *leaf, i;
+
+	if (*slot)
+		return 0;
+	leaf = sftl_alloc(LEAF_ENTRIES * sizeof(*leaf));
+	if (!leaf)
+		return -ENOMEM;
+	for (i = 0; i < LEAF_ENTRIES; i++)
+		leaf[i] = SFTL_UNMAPPED;
+	*slot = leaf;
+	return 0;
+}
+
+/* Any leaves allocated before a failure remain empty and reusable. */
+int sftl_map_reserve(struct sftl_map *m, u32 lba, u32 count)
+{
+	u32 i, last;
+
+	if (!count)
+		return 0;
+	last = (lba + count - 1) >> LEAF_SHIFT;
+	if (lba + count < lba || last >= m->nleaf)
+		return -EINVAL;
+	for (i = lba >> LEAF_SHIFT; i <= last; i++) {
+		int ret = ensure_leaf(&m->leaf[i]);
+
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 int sftl_map_set(struct sftl_map *m, u32 lba, u32 vba)
 {
 	u32 **slot = &m->leaf[lba >> LEAF_SHIFT];
 
 	if (!*slot) {
-		u32 i;
+		int ret;
 
 		if (vba == SFTL_UNMAPPED)
 			return 0;
-		*slot = sftl_alloc(LEAF_ENTRIES * sizeof(u32));
-		if (!*slot)
-			return -ENOMEM;
-		for (i = 0; i < LEAF_ENTRIES; i++)
-			(*slot)[i] = SFTL_UNMAPPED;
+		ret = ensure_leaf(slot);
+		if (ret)
+			return ret;
 	}
 	(*slot)[lba & LEAF_MASK] = vba;
 	return 0;
