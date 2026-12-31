@@ -440,8 +440,10 @@ again from the current image).
   as a click; a tap on the background opens the desktop's menu (Apps, Wi-Fi,
   Bluetooth, Terminal, Files, Log out). To turn off the iPad, tap **Shut Down…**
   in that menu, then **Shut Down** to confirm. **Cancel** keeps the desktop open.
-- **Keyboard.** The panel's keyboard button shows and hides wvkbd; it comes up
-  by itself for a Wi-Fi password.
+- **Keyboard.** Swipe up with one finger from the bottom edge to show wvkbd
+  in portrait or landscape. After waking the screen, lift any fingers resting
+  on the glass before you swipe. The panel's keyboard button shows and hides
+  the keyboard. It also comes up by itself for a Wi-Fi password.
 - **Wi-Fi and Bluetooth.** Their panel icons open menus: the networks in range
   (a password asked only the first time), Bluetooth on and off, the paired
   devices, new ones looked for and paired.
