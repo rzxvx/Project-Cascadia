@@ -209,7 +209,7 @@ static bool sgx_kms_over(struct apple_sgx_kms *kms, const struct drm_plane_state
  * same), the overlay blended over it in the same job.  Its edges go out to
  * 16 pixels in the framebuffer's x, and in its y too when that is the
  * screen's x.  Under ov_lock. */
-static void sgx_kms_show(struct apple_sgx_kms *kms, const struct drm_plane_state *state,
+static bool sgx_kms_show(struct apple_sgx_kms *kms, const struct drm_plane_state *state,
 			 const struct drm_rect *clip)
 {
 	struct drm_framebuffer *fb = state->fb;
@@ -228,7 +228,7 @@ static void sgx_kms_show(struct apple_sgx_kms *kms, const struct drm_plane_state
 		r.y2 = round_up(r.y2, SGX_KMS_ALIGN_PX);
 	}
 	if (!drm_rect_intersect(&r, &src))
-		return;
+		return false;
 	/* where it lands: the plane's source turned onto the screen */
 	on = r;
 	drm_rect_translate(&on, -sx, -sy);
@@ -239,6 +239,7 @@ static void sgx_kms_show(struct apple_sgx_kms *kms, const struct drm_plane_state
 				sgx_kms_over(kms, state, &r, &over) ? &over : NULL);
 	if (ret)
 		drm_err_ratelimited(fb->dev, "the 2D engine's copy to the screen: %d\n", ret);
+	return !ret;
 }
 
 static void sgx_kms_point(struct apple_sgx_kms *kms, dma_addr_t pa)
@@ -271,17 +272,20 @@ static bool sgx_kms_direct(struct apple_sgx_kms *kms, const struct drm_plane_sta
 
 /* Back to copies: the whole plane onto the boot framebuffer, then the
  * layer pointed at it once the copy is done.  Under ov_lock. */
-static void sgx_kms_to_boot(struct apple_sgx_kms *kms, const struct drm_plane_state *state)
+static bool sgx_kms_to_boot(struct apple_sgx_kms *kms, const struct drm_plane_state *state)
 {
 	struct drm_rect all = drm_plane_state_src(state);
+	bool queued;
+	int ret;
 
 	all.x1 >>= 16;
 	all.y1 >>= 16;
 	all.x2 >>= 16;
 	all.y2 >>= 16;
-	sgx_kms_show(kms, state, &all);
-	apple_sgx_blt_sync(kms->sgx);
+	queued = sgx_kms_show(kms, state, &all);
+	ret = apple_sgx_blt_sync(kms->sgx);
 	sgx_kms_point(kms, kms->boot_pa);
+	return queued && !ret;
 }
 
 /* The plane onto the screen before the commit's event goes: a flip to a
@@ -492,8 +496,9 @@ static void sgx_kms_fini(struct drm_device *drm, void *data)
 /* ---- the overlay ---------------------------------------------------------- */
 
 /* The screen under rects (overlay coordinates) shown again: the plane's
- * copy, the overlay's blend.  Under the modeset locks and ov_lock. */
-static void sgx_kms_overlay_redraw(struct apple_sgx_kms *kms, const struct drm_rect *rects,
+ * copy, the overlay's blend.  True if a full copy already drew the new
+ * overlay.  Under the modeset locks and ov_lock. */
+static bool sgx_kms_overlay_redraw(struct apple_sgx_kms *kms, const struct drm_rect *rects,
 				   unsigned int n)
 {
 	struct drm_plane_state *state = kms->pipe.plane.state;
@@ -501,17 +506,16 @@ static void sgx_kms_overlay_redraw(struct apple_sgx_kms *kms, const struct drm_r
 	unsigned int i;
 
 	if (!state || !state->fb || !state->visible || !kms->pipe.crtc.state->active)
-		return;
+		return false;
 	/* (the layer on the plane's buffer: the boot framebuffer back, whole) */
-	if (kms->clcd && kms->shown != kms->boot_pa && kms->ov_obj && kms->ov_n) {
-		sgx_kms_to_boot(kms, state);
-		return;
-	}
+	if (kms->clcd && kms->shown != kms->boot_pa && kms->ov_obj && kms->ov_n)
+		return sgx_kms_to_boot(kms, state);
 	for (i = 0; i < n; i++) {
 		r = rects[i];
 		drm_rect_translate(&r, state->src.x1 >> 16, state->src.y1 >> 16);
 		sgx_kms_show(kms, state, &r);
 	}
+	return false;
 }
 
 static void sgx_kms_overlay_drop(struct apple_sgx_kms *kms)
@@ -601,8 +605,8 @@ int apple_sgx_kms_overlay(struct apple_sgx *sgx, struct drm_file *file,
 				memcpy(kms->ov_rects, rects, sizeof(rects[0]) * n);
 			}
 			/* what was under the old rectangles, then the new ones */
-			sgx_kms_overlay_redraw(kms, old, nold);
-			sgx_kms_overlay_redraw(kms, kms->ov_rects, kms->ov_n);
+			if (!sgx_kms_overlay_redraw(kms, old, nold))
+				sgx_kms_overlay_redraw(kms, kms->ov_rects, kms->ov_n);
 		}
 	}
 	state = kms->pipe.plane.state;
