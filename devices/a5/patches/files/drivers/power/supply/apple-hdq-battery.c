@@ -185,8 +185,8 @@ static int hdq_get_property(struct power_supply *psy, enum power_supply_property
 		val->intval = b->ai * 1000;
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
-		/* An all-ones temperature would imply 6280.4 degrees Celsius. */
-		if (b->temp == 0xffff)
+		/* Neither 0 K nor an all-ones sample is a valid battery temperature. */
+		if (!b->temp || b->temp == 0xffff)
 			ret = -ENODATA;
 		else
 			val->intval = b->temp - 2731;
