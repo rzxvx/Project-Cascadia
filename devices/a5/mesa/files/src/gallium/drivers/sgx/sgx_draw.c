@@ -673,12 +673,20 @@ sgx_draw_fini(struct sgx_context *ctx)
    ctx->draw = NULL;
    ctx->render = NULL;
    sgx_batch_flush(ctx);
-   if (ctx->clear_prog.code_va || ctx->colour_prog.code_va) {
+
+   /* A float-only clear uploads its own program, leaving colour_prog
+    * without a GPU address. Retire each tile kind after the last draw. */
+   bool programs = ctx->clear_prog.code_va || ctx->colour_prog.code_va;
+   for (unsigned i = 0; i < ARRAY_SIZE(ctx->colour_float_prog); i++)
+      programs |= ctx->colour_float_prog[i].code_va != 0;
+   if (programs) {
       struct sgx_screen *screen = sgx_screen(ctx->base.screen);
 
       simple_mtx_lock(&screen->frame_lock);
       sgx_frame_retire(screen->frame, &ctx->clear_prog);
       sgx_frame_retire(screen->frame, &ctx->colour_prog);
+      for (unsigned i = 0; i < ARRAY_SIZE(ctx->colour_float_prog); i++)
+         sgx_frame_retire(screen->frame, &ctx->colour_float_prog[i]);
       simple_mtx_unlock(&screen->frame_lock);
    }
    free(ctx->batch.dead_vs);
