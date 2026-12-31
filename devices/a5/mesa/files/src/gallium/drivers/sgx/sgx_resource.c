@@ -488,6 +488,7 @@ copy_texture(struct sgx_context *ctx, struct sgx_resource *res, unsigned first)
    uint8_t *out;
    struct twiddle t;
    bool fresh, partial;
+   struct sgx_bo *next = NULL;
 
    for (unsigned l = 0; l < levels; l++)
       size += MAX2(tw >> l, 1) * MAX2(th >> l, 1) * b;
@@ -507,8 +508,6 @@ copy_texture(struct sgx_context *ctx, struct sgx_resource *res, unsigned first)
    }
    /* the first box written: from now on a shadow of the copy */
    partial = boxed && res->tw_cpu;
-   if (boxed && !res->tw_cpu)
-      res->tw_cpu = MALLOC(size);
    if (partial) {
       /* (the padding of the box's last column and row too) */
       x0 = res->tw_x0;
@@ -531,26 +530,15 @@ copy_texture(struct sgx_context *ctx, struct sgx_resource *res, unsigned first)
       }
    }
    fresh = !same || sgx_batch_reads(ctx, res->tw) || !sgx_bo_idle(res->tw);
-   if (fresh) {
-      struct sgx_bo *bo = sgx_bo_cache_get(&screen->dev, size);
-
-      if (!bo)
-         return false;
-      sgx_bo_destroy(res->tw);
-      res->tw = bo;
-      res->tw_w = tw;
-      res->tw_h = th;
-      res->tw_levels = levels;
-      res->tw_first = first;
-   }
+   /* Publish the new buffer and shadow only after a complete copy. A
+    * retry can skip the upload for the same sequence and first level, or
+    * use just the dirty box if it finds a shadow. */
+   if (fresh && !(next = sgx_bo_cache_get(&screen->dev, size)))
+      return false;
    out = res->tw_cpu ? res->tw_cpu : MALLOC(size);
    row = MALLOC(MAX2(tw, 1) * 8);
-   if (!out || !row || !sgx_bo_map(res->bo)) {
-      if (out != res->tw_cpu)
-         FREE(out);
-      FREE(row);
-      return false;
-   }
+   if (!out || !row || !sgx_bo_map(res->bo))
+      goto fail;
    /* what the GPU wrote into the texture, done first -- a depth buffer's
     * from the ISP's tiles (M37: a shadow map) */
    if (res->gpu_written || res->external)
@@ -564,12 +552,8 @@ copy_texture(struct sgx_context *ctx, struct sgx_resource *res, unsigned first)
       for (unsigned l = 0; l < levels; l++) {
          unsigned dw = MAX2(tw >> l, 1), dh = MAX2(th >> l, 1);
 
-         if (!twiddle_init(&t, dw, dh)) {
-            if (out != res->tw_cpu)
-               FREE(out);
-            FREE(row);
-            return false;
-         }
+         if (!twiddle_init(&t, dw, dh))
+            goto fail;
          if (partial) {
             copy_level(res, first + l, f, dst, dw, dh, scale, x0, y0, x1, y1, row, &t);
             lo = twiddle_at(&t, x0, y0) * b;
@@ -583,10 +567,19 @@ copy_texture(struct sgx_context *ctx, struct sgx_resource *res, unsigned first)
    }
    FREE(row);
    /* a new buffer takes all of it; the old one the range the box is in */
-   if (fresh)
+   if (fresh) {
+      sgx_bo_destroy(res->tw);
+      res->tw = next;
+      res->tw_w = tw;
+      res->tw_h = th;
+      res->tw_levels = levels;
+      res->tw_first = first;
       lo = 0, hi = size;
+   }
    memcpy((uint8_t *)res->tw->map + lo, out + lo, hi - lo);
-   if (out != res->tw_cpu)
+   if (boxed)
+      res->tw_cpu = out;
+   else
       FREE(out);
    /* SGX_TEX_PROBE=1: a cube map's copy holds each texel's own index
     * instead (finding the layout: glmip --probe) */
@@ -609,6 +602,13 @@ copy_texture(struct sgx_context *ctx, struct sgx_resource *res, unsigned first)
    res->tw_seq = res->seq;
    res->tw_writes = 0;
    return true;
+
+fail:
+   sgx_bo_destroy(next);
+   if (out != res->tw_cpu)
+      FREE(out);
+   FREE(row);
+   return false;
 }
 
 /* a wrap mode as the sampler takes it: 0 repeat, 1 mirrored, 2 clamped */
