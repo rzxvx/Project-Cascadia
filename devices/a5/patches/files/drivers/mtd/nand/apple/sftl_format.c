@@ -77,9 +77,8 @@ int sftl_tree_serialize(struct sftl *fs, u8 *lbas, u32 max_lbas, u32 *runs_out,
 			u32 span = 1;
 
 			if (start == SFTL_UNMAPPED) {
-				while (lba + span < fs->total_lbas &&
-				       sftl_map_get(&fs->map, lba + span) == SFTL_UNMAPPED)
-					span++;
+				span = sftl_map_next_mapped(&fs->map, lba + 1,
+							    fs->total_lbas) - lba;
 			} else {
 				while (lba + span < fs->total_lbas &&
 				       sftl_map_get(&fs->map, lba + span) == start + span)
