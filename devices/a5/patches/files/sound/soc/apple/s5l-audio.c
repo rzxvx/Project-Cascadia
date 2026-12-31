@@ -538,7 +538,12 @@ static enum hrtimer_restart s5l_tick(struct hrtimer *t)
 		/* the byte count ran out (2 GB, ~90 minutes) or it hit an error */
 		dev_dbg(a->dev, "CDMA %u stopped (CSR %08x ERR %08x), restarting\n",
 			d->ch, csr, readl(s5l_ch(d) + CDMA_ERR));
-		s5l_dma_start(d, (period + 1) % d->periods);
+		if (s5l_dma_start(d, (period + 1) % d->periods)) {
+			/* XRUN can call trigger(STOP), which takes this lock. */
+			spin_unlock_irqrestore(&a->lock, flags);
+			snd_pcm_stop_xrun(ss);
+			return HRTIMER_NORESTART;
+		}
 	}
 	spin_unlock_irqrestore(&a->lock, flags);
 
