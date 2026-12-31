@@ -131,30 +131,40 @@ static void apple_s5l8940x_i2c_continue_read(struct apple_s5l8940x_i2c *i2c)
 static irqreturn_t apple_s5l8940x_i2c_irq(int irq, void *dev_id)
 {
     struct apple_s5l8940x_i2c *i2c = dev_id;
-    struct i2c_msg *msg = i2c->msg;
+    struct i2c_msg *msg;
     unsigned long flags;
     unsigned status;
 
     spin_lock_irqsave(&i2c->lock, flags);
 
+    /* Polling can finish before a pending IRQ arrives. Never acknowledge
+     * the status of a subsequent polled combined transfer in that IRQ. */
+    msg = i2c->msg;
+    if(!msg) {
+        writel(0, i2c->base + REG_IRQMASK);
+        goto out;
+    }
+
     status = readl(i2c->base + REG_SMSTA);
+    /* A pending IRQ can also land just after the next message starts.
+     * Even a zero-length write must wait for its own XEN or error. */
+    if(!(status & (REG_SMSTA_XEN | REG_SMSTA_MTN | REG_SMSTA_ERROR)) &&
+       !((msg->flags & I2C_M_RD) && (status & REG_SMSTA_RXDONE)))
+        goto out;
+
     writel(0, i2c->base + REG_IRQMASK);
     writel(status, i2c->base + REG_SMSTA);
 
-    if(!msg) {
-        i2c->error = -EINVAL;
-    } else if(status & REG_SMSTA_ERROR) {
+    if(status & REG_SMSTA_ERROR) {
         i2c->error = -EIO;
-        complete(&i2c->done);
     } else if(status & REG_SMSTA_MTN) {
         i2c->error = -ENXIO;
-        complete(&i2c->done);
     } else if(msg->flags & I2C_M_RD) {
         apple_s5l8940x_i2c_continue_read(i2c);
-        if(i2c->compl_ptr < msg->len)
+        if(i2c->compl_ptr < msg->len) {
             writel(REG_SMSTA_MTN | REG_SMSTA_RXDONE | REG_SMSTA_ERROR, i2c->base + REG_IRQMASK);
-        else
-            complete(&i2c->done);
+            goto out;
+        }
     } else {
         if(status & REG_SMSTA_XEN) {
             i2c->compl_ptr = i2c->tx_ptr;
@@ -164,12 +174,15 @@ static irqreturn_t apple_s5l8940x_i2c_irq(int irq, void *dev_id)
                 writel(0, i2c->base + REG_LOCK);
             }
         }
-        if(i2c->compl_ptr < msg->len)
+        if(i2c->compl_ptr < msg->len) {
             writel(REG_SMSTA_MTN | REG_SMSTA_XEN | REG_SMSTA_ERROR, i2c->base + REG_IRQMASK);
-        else
-            complete(&i2c->done);
+            goto out;
+        }
     }
 
+    i2c->msg = NULL;
+    complete(&i2c->done);
+out:
     spin_unlock_irqrestore(&i2c->lock, flags);
 
     return IRQ_HANDLED;
@@ -320,9 +333,8 @@ static int apple_s5l8940x_i2c_xfer_msg(struct apple_s5l8940x_i2c *i2c, struct i2
      * Polling stays because it works with interrupts off: the PMU's power-off
      * writes run that way, and the combined write-then-read above polls with
      * IRQMASK at 0, as iBoot does.  The interrupt runs the same handler under
-     * the same lock, so whichever comes first services the controller and the
-     * other finds nothing to do; a second complete() is undone by
-     * reinit_completion() at the next message.
+     * the same lock. Retire the message before signalling completion so
+     * the other caller cannot finish it twice or rearm a failed transfer.
      *
      * The condition used to be MTN | RXDONE | ERROR, leaving out XEN.  XEN is
      * exactly the bit a write completes on, so every write to the PMU ran the
@@ -353,6 +365,7 @@ static int apple_s5l8940x_i2c_xfer_msg(struct apple_s5l8940x_i2c *i2c, struct i2
 
     if(timeout == 0) {
         spin_lock_irqsave(&i2c->lock, flags);
+        i2c->msg = NULL;
         writel(REG_SMSTA_XEN | REG_SMSTA_MTN | REG_SMSTA_ERROR, i2c->base + REG_SMSTA);
         writel(0, i2c->base + REG_IRQMASK);
         writel(REG_RESET_BIT, i2c->base + REG_RESET);
