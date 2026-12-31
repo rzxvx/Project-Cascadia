@@ -11,7 +11,7 @@
 
 enum fault {
 	GOOD, REFRESH, READ_ERROR, BAD_STATUS, BAD_TAG, BAD_WEAVE,
-	SHORT_COVERAGE, BAD_TREE, SCAN_ERROR,
+	SHORT_COVERAGE, BAD_TREE, SCAN_ERROR, REFILL_TIMEOUT,
 };
 
 enum { OLD = 31, NEW = 42, DATA = 12 };
@@ -21,7 +21,7 @@ struct layout {
 struct disk {
 	struct layout l;
 	enum fault fault;
-	u32 target, hits, scans;
+	u32 target, hits, scans, data_reads;
 	bool older;
 };
 
@@ -86,6 +86,13 @@ static int read_page(void *hw, u32 bank, u32 sb, u32 page, bool slc,
 
 	assert(bank < SFTL_BANKS && sb < d->l.blocks);
 	assert(page < d->l.pages / (slc ? 2 : 1));
+	if (d->fault == REFILL_TIMEOUT && !slc && sb == DATA && row == 1) {
+		/* rx_unit() can fail after copying the first FIFO sector.
+		 * The LBA tag at meta + 8 still belongs to the old page. */
+		memset(data, 0xa5, 1024);
+		memset(meta, 0, 4);
+		return -ETIMEDOUT;
+	}
 	memset(data, 0xff, SFTL_PAGE_SIZE);
 	memset(meta, 0xff, SFTL_META_PAGE);
 	*st = SFTL_ST_ERASED;
@@ -93,6 +100,7 @@ static int read_page(void *hw, u32 bank, u32 sb, u32 page, bool slc,
 		if (bank == 0 && sb == d->l.blocks - 2)
 			vfl(d, page, data, meta, st);
 	} else if (sb == DATA && !row) {
+		d->data_reads++;
 		*st = SFTL_ST_OK;
 		meta[0] = SFTL_MT_USER;
 		sftl_put48(meta + 2, 9);
@@ -146,6 +154,17 @@ static void check(struct layout l, enum fault fault, u32 row, bool older, int ex
 		assert(fs.mapped_before == 1);
 		assert(sftl_read_lba(&fs, 0, data, NULL) == 0);
 		assert(memcmp(data, "test", 4) == 0);
+		if (fault == REFILL_TIMEOUT) {
+			u8 again[SFTL_LBA_SIZE];
+			u32 reads = disk.data_reads;
+
+			assert(sftl_read_vba(&fs, sftl_vba(DATA, SFTL_LBAS_PER_PAGE),
+					     NULL, NULL) == -ETIMEDOUT);
+			assert(sftl_read_lba(&fs, 0, again, NULL) == 0);
+			assert(memcmp(again, data, sizeof(data)) == 0);
+			assert(sftl_read_lba(&fs, 0, again, NULL) == 0);
+			assert(disk.data_reads == reads + 1);
+		}
 	}
 	sftl_exit(&fs);
 	cases++;
@@ -162,8 +181,10 @@ int main(void)
 	};
 	u32 i;
 
-	for (i = 0; i < sizeof(profiles) / sizeof(profiles[0]); i++)
+	for (i = 0; i < sizeof(profiles) / sizeof(profiles[0]); i++) {
 		check(profiles[i], GOOD, 0, false, NEW);
+		check(profiles[i], REFILL_TIMEOUT, 0, false, NEW);
+	}
 	check(fresh, GOOD, 0, false, NEW);
 	check(fresh, REFRESH, 8, false, NEW);
 	check(fresh, SCAN_ERROR, 0, false, -EIO);
