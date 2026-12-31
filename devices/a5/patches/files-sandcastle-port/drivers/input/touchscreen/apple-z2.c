@@ -576,7 +576,9 @@ static const struct file_operations hx_touch_misc_dev_fops = {
 
 static int hx_touch_spi_create_touch_input(struct hx_touch_data *hxt)
 {
+    struct device_node *np = hxt->spi->dev.of_node;
     struct input_dev *input;
+    u32 x_mm, y_mm;
     int ret;
 
     input = devm_input_allocate_device(&hxt->spi->dev);
@@ -589,6 +591,15 @@ static int hx_touch_spi_create_touch_input(struct hx_touch_data *hxt)
     input_abs_set_res(input, ABS_MT_POSITION_X, 1);
     input_set_abs_params(input, ABS_MT_POSITION_Y, 0, 4096, 0, 0);
     input_abs_set_res(input, ABS_MT_POSITION_Y, 1);
+
+    /* Reports span 4096 units on each axis. Set units/mm before the
+     * touchscreen helper swaps axes and MT slots copy them to ABS_X/Y. */
+    if(!of_property_read_u32(np, "touchscreen-x-mm", &x_mm) && x_mm && x_mm <= 4096 &&
+       !of_property_read_u32(np, "touchscreen-y-mm", &y_mm) && y_mm && y_mm <= 4096) {
+        input_abs_set_res(input, ABS_MT_POSITION_X, DIV_ROUND_CLOSEST(4096U, x_mm));
+        input_abs_set_res(input, ABS_MT_POSITION_Y, DIV_ROUND_CLOSEST(4096U, y_mm));
+    }
+
     input_set_abs_params(input, ABS_MT_WIDTH_MAJOR, 0, 65535, 0, 0);
     input_set_abs_params(input, ABS_MT_WIDTH_MINOR, 0, 65535, 0, 0);
     input_set_abs_params(input, ABS_MT_ORIENTATION, -32768, 32767, 0, 0);
