@@ -343,22 +343,23 @@ static void instance_free(struct ftl_instance *in)
 	kvfree(in);
 }
 
-/* Checkpoint when needed.  On return the writer is stopped from committing again. */
-static void final_checkpoint(struct ftl_instance *in)
+/* Explicit detach must report a failed commit even though teardown completes. */
+static int final_checkpoint(struct ftl_instance *in)
 {
 	int ret;
 
 	if (!in->writing)
-		return;
+		return 0;
 	if (skip_checkpoint) {
 		pr_warn("apple_ftl: final checkpoint skipped (skip_checkpoint)\n");
-		return;
+		return 0;
 	}
 	mutex_lock(&in->lock);
 	ret = sftl_checkpoint(&in->fs);
 	mutex_unlock(&in->lock);
 	if (ret)
 		pr_err("apple_ftl: final checkpoint failed: %d\n", ret);
+	return ret;
 }
 
 static int ftl_do_mount(void)
@@ -455,12 +456,13 @@ err_free:
 	return ret;
 }
 
-static void ftl_do_unmount(void)
+static int ftl_do_unmount(void)
 {
 	struct ftl_instance *in = ftl_mounted;
+	int ret;
 
 	if (!in)
-		return;
+		return 0;
 	ftl_mounted = NULL;
 
 	mutex_lock(&in->lock);
@@ -470,8 +472,9 @@ static void ftl_do_unmount(void)
 	remove_disks(in);
 	blk_mq_free_tag_set(&in->tag_set);
 	in->going = false;
-	final_checkpoint(in);
+	ret = final_checkpoint(in);
 	instance_free(in);
+	return ret;
 }
 
 static int ftl_reboot(struct notifier_block *nb, unsigned long code, void *data)
@@ -499,7 +502,7 @@ static int mount_param_set(const char *val, const struct kernel_param *kp)
 	if (want)
 		ret = ftl_do_mount();
 	else
-		ftl_do_unmount();
+		ret = ftl_do_unmount();
 	mutex_unlock(&ftl_global_lock);
 	return ret;
 }

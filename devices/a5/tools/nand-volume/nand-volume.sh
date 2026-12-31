@@ -79,7 +79,14 @@ lwvm() {
     else docker run --rm -i ${DUSER[@]+"${DUSER[@]}"} -v "$ROOT":"$ROOT" -w "$ROOT" "$IMAGE" python3 "$T/lwvm.py" "$@"; fi
 }
 st_get() { sed -n "s/^$1=//p" "$S/state" 2>/dev/null | tail -1; }
-st_set() { grep -v "^$1=" "$S/state" 2>/dev/null > "$S/state.new"; echo "$1=$2" >> "$S/state.new"; mv "$S/state.new" "$S/state"; }
+st_set() {
+    # Keep the old state if either the copy or the append fails.
+    local src="$S/state"
+    [ -e "$src" ] || src=/dev/null
+    sed "/^$1=/d" "$src" > "$S/state.new" &&
+        printf '%s=%s\n' "$1" "$2" >> "$S/state.new" &&
+        mv "$S/state.new" "$S/state"
+}
 
 lx() { ssh -o ConnectTimeout=5 -o BatchMode=yes "$LINUX_HOST" "$@"; }
 in_linux() { lx true </dev/null >/dev/null 2>&1; }
@@ -349,6 +356,12 @@ cmd_fill() {
     in_linux || fail "boot the Linux image first"
     [ -n "$tar" ] && [ -f "$tar" ] || fail "usage: nand-volume fill ROOT.tar[.xz]"
     lx 'command -v mke2fs && command -v e2fsck' </dev/null >/dev/null || fail "no mke2fs/e2fsck in this image: ./cascadia a5 build (it adds e2fsprogs), flash"
+    # A failed hash must not turn a managed fill into an empty completion
+    # marker. Standalone fills on a fresh checkout can have no local plan.
+    local plan=""
+    if [ -f "$S/plan.bin" ] || [ "$(st_get flow)" = done-create ]; then
+        plan=$(sha1 "$S/plan.bin") && [ -n "$plan" ] || fail "could not read the fill plan"
+    fi
     # built before anything is written: a stop here leaves the NAND as it was
     say "the GPU's pack (from your IPSW)"
     rm -f "$S/gpu-pack.tar"
@@ -359,6 +372,8 @@ cmd_fill() {
         echo 1 > $f/mount && ls -l /dev/ftl0p2' </dev/null | sed 's/^/    /'
     [ "${PIPESTATUS[0]}" = 0 ] || fail "FTL mount (above)"
     ask "format the Linux volume (ext4) and unpack $(basename "$tar") onto it?" || { lx 'echo 0 > /sys/module/apple_ftl/parameters/mount'; fail stopped; }
+    # Once formatting starts, a previous fill of the same plan is no longer valid.
+    st_set filled "" || fail "could not clear the previous fill marker"
     lx 'mke2fs -t ext4 -F -L CascadiaLinux /dev/ftl0p2' </dev/null | sed 's/^/    /' || fail mkfs
     lx 'mkdir -p /mnt/nandlinux && mount -t ext4 -o noatime /dev/ftl0p2 /mnt/nandlinux' </dev/null || fail mount
     say "unpacking the root (a few minutes over the cable)"
@@ -375,10 +390,17 @@ cmd_fill() {
         rm -f /mnt/nandlinux/etc/nfsroot &&
         sed -i "/the root is NFS/{N;s/the root is NFS\n  from the host.s machine\./the root is on the NAND./}" /mnt/nandlinux/etc/motd' \
         < "$ROOT/rootfs/nand/sbin/p105-nand-init" || fail "p105-nand-init"
-    lx 'sync; umount /mnt/nandlinux && e2fsck -fn /dev/ftl0p2; r=$?; echo 0 > /sys/module/apple_ftl/parameters/mount; exit $r' </dev/null \
+    # Never detach the block devices from a busy filesystem. After a clean
+    # unmount, detach even on fsck failure and require both results.
+    lx 'sync || exit 1
+        umount /mnt/nandlinux || exit 1
+        e2fsck -fn /dev/ftl0p2
+        r=$?
+        echo 0 > /sys/module/apple_ftl/parameters/mount || exit 1
+        exit "$r"' </dev/null \
         | tail -2 | sed 's/^/    /'
-    [ "${PIPESTATUS[0]}" = 0 ] || fail "e2fsck of the filled volume is not clean (above)"
-    st_set filled "$(sha1 "$S/plan.bin" 2>/dev/null)"
+    [ "${PIPESTATUS[0]}" = 0 ] || fail "could not finish the volume (sync, unmount, e2fsck or final FTL checkpoint, above)"
+    st_set filled "$plan" || fail "could not record the fill"
     say "filled: the daily boot (the app or the cable image) can use it now"
 }
 
