@@ -12,5 +12,6 @@ for attribution and current P103 status.
 | [p103-audio.md](p103-audio.md) | P103 speaker path |
 | [p103-bluetooth.md](p103-bluetooth.md) | P103 Bluetooth investigation |
 | [p103-gpu.md](p103-gpu.md) | SGX554 bring-up on P103 |
+| [p103-video-encoder.md](p103-video-encoder.md) | P103 H.264 encoder (VXE380) |
 | [p102-gpu.md](p102-gpu.md) | A6X GPU notes from the P102 |
 | [p102-nand.md](p102-nand.md) | Read-only P102 NAND research |

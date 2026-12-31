@@ -28,6 +28,7 @@ ROOTFS_KEY = "13f3003d076f57704200577251dae21801be38ce070b08289e9b4c791fb968144b
 ROOTFS_EXTRACT = Path("devices/a5/scripts/rootfs-extract.py")
 BT_EXTRACT = Path("devices/a5/scripts/extract-bt-firmware.py")
 SGX_EXTRACT = Path("devices/a6x/scripts/extract-sgx554-firmware.py")
+VXE_EXTRACT = Path("devices/a6x/scripts/extract-vxe380-firmware.py")
 # Public 12H321 kernelcache key for iPad3,6; used only to extract SGX554 data.
 KC_IV = "b325c546459c70277dc9aae74dd950cd"
 KC_KEY = "29a61a3886ff3ae7df2a3e489f02e38e97a16365b3dae13430ffbb4b54eecee6"
@@ -203,6 +204,15 @@ def main() -> None:
             check=True,
         )
         os.replace(apple / "sgx554.fw.part", apple / "sgx554.fw")
+
+        print("==> video encoder firmware from P103 kernelcache", flush=True)
+        subprocess.run(
+            [sys.executable, str(Path("/cascadia") / VXE_EXTRACT),
+             str(out / "kernelcache.release.p103"), str(apple / "vxe380-firmware.bin.part")],
+            env={**os.environ, "SGX_KC_IV": KC_IV, "SGX_KC_KEY": KC_KEY},
+            check=True,
+        )
+        os.replace(apple / "vxe380-firmware.bin.part", apple / "vxe380-firmware.bin")
 
         print("==> cellular modem package from IPSW")
         for filename in ("Mav5-8.02.00.Release.bbfw", "Mav5-8.02.00.Release.plist"):

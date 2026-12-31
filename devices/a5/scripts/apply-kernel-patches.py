@@ -67,6 +67,7 @@ NEW_FILES = [
     "drivers/media/platform/apple/Kconfig",
     "drivers/media/platform/apple/Makefile",
     "drivers/media/platform/apple/apple-h4isp.c",
+    "drivers/media/platform/apple/apple-vxe380.c",
     "Documentation/devicetree/bindings/interrupt-controller/apple,aic1.yaml",
     "fs/hfsplus/decmpfs.c",
 ]

@@ -54,6 +54,8 @@ hole it reserved for itself).
 - GPU: SGX554MP4, CORE_ID 0x011a4301, revision 1.2.5, 4 cores.  Stages A-C pass: power and init, the
   microkernel (core clock about 330 MHz by its heartbeat), 2D fills, copies, turns and zooms checked pixel
   for pixel.
+- H.264 encoder: `apple-vxe380`, a V4L2 memory-to-memory device; 720p at up to 32 fps through ffmpeg's
+  `h264_v4l2m2m` ([p103-video-encoder.md](p103-video-encoder.md)).
 - NAND (read-only, from a kernel with a P103 geometry): the VFL and SFTL of iOS read, the LwVM System
   partition mounts as HFS+.  Not in this tree's kernel yet (the node is disabled).
 - CPU at 1392 MHz on both cores, from the PMGR performance rows iBoot leaves (600 / 1008 / 1200 / 1392 MHz),
