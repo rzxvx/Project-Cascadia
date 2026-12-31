@@ -200,6 +200,17 @@ struct sftl_map {
 	u32 nleaf;
 };
 
+#define SFTL_LEAF_SHIFT	10
+#define SFTL_LEAF_ENTRIES	(1u << SFTL_LEAF_SHIFT)
+#define SFTL_LEAF_MASK	(SFTL_LEAF_ENTRIES - 1)
+
+static inline u32 sftl_map_get(const struct sftl_map *m, u32 lba)
+{
+	const u32 *leaf = m->leaf[lba >> SFTL_LEAF_SHIFT];
+
+	return leaf ? leaf[lba & SFTL_LEAF_MASK] : SFTL_UNMAPPED;
+}
+
 struct sftl_btoc_entry {
 	u32 weave_offset;
 	u32 user;
@@ -421,7 +432,7 @@ static inline bool sftl_locate(const struct sftl *fs, u32 vba, u32 *bank,
 /* sftl_map.c */
 int sftl_map_init(struct sftl_map *m, u32 lbas);
 void sftl_map_free(struct sftl_map *m);
-u32 sftl_map_get(const struct sftl_map *m, u32 lba);
+u32 sftl_map_next_mapped(const struct sftl_map *m, u32 lba, u32 end);
 int sftl_map_set(struct sftl_map *m, u32 lba, u32 vba);
 u32 sftl_map_count_mapped(const struct sftl_map *m, u32 lbas);
 

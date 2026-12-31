@@ -433,7 +433,7 @@ static int tree_compact(struct sftl *fs)
 		u32 top[COMPACT_TOP_WINDOWS];
 
 		memset(breaks, 0, nwin * sizeof(*breaks));
-		for (lba = 0; lba < fs->total_lbas; lba++) {
+		for (lba = 0; lba < fs->total_lbas; ) {
 			u32 v = sftl_map_get(&fs->map, lba);
 
 			if (lba && !continues_run(prev, v)) {
@@ -441,6 +441,9 @@ static int tree_compact(struct sftl *fs)
 				breaks[lba / COMPACT_WINDOW]++;
 			}
 			prev = v;
+			lba++;
+			if (v == SFTL_UNMAPPED)
+				lba = sftl_map_next_mapped(&fs->map, lba, fs->total_lbas);
 		}
 		if (runs <= TREE_RUN_LIMIT)
 			goto out;

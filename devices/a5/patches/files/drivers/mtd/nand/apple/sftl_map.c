@@ -3,13 +3,9 @@
 #include "sftl.h"
 #include "sftl_port.h"
 
-#define LEAF_SHIFT	10
-#define LEAF_ENTRIES	(1u << LEAF_SHIFT)
-#define LEAF_MASK	(LEAF_ENTRIES - 1)
-
 int sftl_map_init(struct sftl_map *m, u32 lbas)
 {
-	m->nleaf = (lbas + LEAF_MASK) >> LEAF_SHIFT;
+	m->nleaf = (lbas + SFTL_LEAF_MASK) >> SFTL_LEAF_SHIFT;
 	m->leaf = sftl_alloc(m->nleaf * sizeof(*m->leaf));
 	return m->leaf ? 0 : -ENOMEM;
 }
@@ -26,29 +22,42 @@ void sftl_map_free(struct sftl_map *m)
 	m->leaf = NULL;
 }
 
-u32 sftl_map_get(const struct sftl_map *m, u32 lba)
+/* First mapped LBA in [lba, end), or end. A missing leaf is one hole. */
+u32 sftl_map_next_mapped(const struct sftl_map *m, u32 lba, u32 end)
 {
-	const u32 *leaf = m->leaf[lba >> LEAF_SHIFT];
+	while (lba < end) {
+		const u32 *leaf = m->leaf[lba >> SFTL_LEAF_SHIFT];
+		u32 off = lba & SFTL_LEAF_MASK;
+		u32 n = SFTL_LEAF_ENTRIES - off;
+		u32 i;
 
-	return leaf ? leaf[lba & LEAF_MASK] : SFTL_UNMAPPED;
+		if (n > end - lba)
+			n = end - lba;
+		if (leaf)
+			for (i = 0; i < n; i++)
+				if (leaf[off + i] != SFTL_UNMAPPED)
+					return lba + i;
+		lba += n;
+	}
+	return end;
 }
 
 int sftl_map_set(struct sftl_map *m, u32 lba, u32 vba)
 {
-	u32 **slot = &m->leaf[lba >> LEAF_SHIFT];
+	u32 **slot = &m->leaf[lba >> SFTL_LEAF_SHIFT];
 
 	if (!*slot) {
 		u32 i;
 
 		if (vba == SFTL_UNMAPPED)
 			return 0;
-		*slot = sftl_alloc(LEAF_ENTRIES * sizeof(u32));
+		*slot = sftl_alloc(SFTL_LEAF_ENTRIES * sizeof(u32));
 		if (!*slot)
 			return -ENOMEM;
-		for (i = 0; i < LEAF_ENTRIES; i++)
+		for (i = 0; i < SFTL_LEAF_ENTRIES; i++)
 			(*slot)[i] = SFTL_UNMAPPED;
 	}
-	(*slot)[lba & LEAF_MASK] = vba;
+	(*slot)[lba & SFTL_LEAF_MASK] = vba;
 	return 0;
 }
 
