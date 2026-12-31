@@ -16,3 +16,19 @@ config VIDEO_APPLE_H4ISP
 	  cameras of the iPad 2 and the iPad mini 1 and writes YUYV frames.  Two V4L2 capture
 	  devices, one a camera.  Needs apple/h4isp-firmware.bin and the
 	  sensors' set-files from iOS.
+
+config VIDEO_APPLE_VXE380
+	tristate "Apple A6X VXE380 H.264 encoder (the iPad 4's)"
+	depends on V4L_MEM2MEM_DRIVERS
+	depends on VIDEO_DEV
+	depends on ARCH_APPLE_S5L || COMPILE_TEST
+	depends on HAS_DMA && OF && COMMON_CLK
+	select VIDEOBUF2_DMA_SG
+	select V4L2_MEM2MEM_DEV
+	select GENERIC_ALLOCATOR
+	help
+	  The video encoder of the Apple A6X (S5L8955X), Imagination's PowerVR
+	  Topaz HP with Apple's build of its firmware: H.264 constrained
+	  baseline up to 1920x1088 out of YUYV, NV12 or planar YUV 4:2:0, as a
+	  V4L2 memory-to-memory device.  Needs apple/vxe380-firmware.bin from
+	  iOS.

@@ -98,6 +98,11 @@ if [ -s "$ROOT/build/touch/mtcal.bin" ]; then
     cp "$ROOT/build/touch/mtcal.bin" "$STAGE/lib/firmware/mtcal.bin"
 fi
 cp "$ROOT/build/firmware/apple/sgx554.fw" "$STAGE/lib/firmware/apple/sgx554.fw"
+if [ -s "$ROOT/build/firmware/apple/vxe380-firmware.bin" ]; then
+    cp "$ROOT/build/firmware/apple/vxe380-firmware.bin" "$STAGE/lib/firmware/apple/"
+else
+    echo '    No video encoder firmware; rerun ./cascadia ipad4 firmware for it.'
+fi
 if [ -n "${P103_WIFI_MODULE:-}" ] || [ -n "${P103_WIFI_NVRAM:-}" ]; then
     module="${P103_WIFI_MODULE:-}"
     nvram="${P103_WIFI_NVRAM:-}"

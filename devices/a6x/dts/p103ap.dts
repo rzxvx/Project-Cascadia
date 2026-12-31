@@ -925,6 +925,33 @@
 			apple,speaker-amps = <&spk_left>, <&spk_right>;
 		};
 
+		/* The video encoder's power states (the ADT's HPERF-NRT and VENC): the second is inside the
+		 * first's domain, both read off at boot. */
+		hperf_nrt_ps: hperf-nrt-ps@f10102c {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf10102c 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "hperf-nrt-ps";
+		};
+
+		venc_ps: venc-ps@f101048 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf101048 0x4>;
+			clocks = <&hperf_nrt_ps>;
+			clock-output-names = "venc-ps";
+		};
+
+		/* The H.264 encoder (ADT vxe380, IRQ 48), with an MMU of its own:
+		 * docs/research/p103-video-encoder.md. */
+		venc: video-encoder@8000000 {
+			compatible = "apple,s5l8955x-vxe380";
+			reg = <0x8000000 0x10000>;
+			interrupts = <48>;
+			clocks = <&venc_ps>;
+		};
+
 		cpufreq: cpufreq@f101700 {
 			compatible = "apple,s5l8955x-cpufreq";
 			/* PMGR performance-state selector; the AMC (ADT 0x0f800000) page from offset 0x200 */
