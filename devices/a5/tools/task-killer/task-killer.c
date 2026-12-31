@@ -1622,6 +1622,8 @@ int main(int argc, char **argv)
 int main(int argc, char **argv)
 {
 	struct sigaction sa = { .sa_handler = on_signal };
+	const struct timespec tick = { .tv_nsec = 200000000 };
+	sigset_t events, saved;
 	double last_check = 0;
 	int show_now = argc > 1 && !strcmp(argv[1], "--show");
 
@@ -1637,6 +1639,10 @@ int main(int argc, char **argv)
 			"  kills what will not let go of the screen.\n");
 		return 2;
 	}
+	sigemptyset(&events);
+	sigaddset(&events, SIGINT);
+	sigaddset(&events, SIGTERM);
+	sigaddset(&events, SIGUSR1);
 	sigaction(SIGINT, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGUSR1, &sa, NULL);
@@ -1652,9 +1658,17 @@ int main(int argc, char **argv)
 		open_window();
 	while (!quit) {
 		struct pollfd p = { .fd = ts, .events = POLLIN };
-		int timeout = view == V_CLOSED ? -1 : 200;
+		int err = 0;
 
-		if (poll(&p, 1, timeout) < 0 && errno != EINTR)
+		/* A closed window has no touch fd or timer to wake it. Check
+		 * the flags and enter the wait without losing a Home signal. */
+		if (sigprocmask(SIG_BLOCK, &events, &saved) < 0)
+			break;
+		if (!quit && !show_req &&
+		    ppoll(&p, 1, view == V_CLOSED ? NULL : &tick, &saved) < 0)
+			err = errno;
+		if (sigprocmask(SIG_SETMASK, &saved, NULL) < 0 || quit ||
+		    (err && err != EINTR))
 			break;
 		if (ts >= 0 && p.revents & (POLLERR | POLLHUP | POLLNVAL)) {
 			logf_("the touchscreen went away");
