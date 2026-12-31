@@ -20,5 +20,12 @@ same map, and the same context with its tree cut short has to be refused. On a
 dump whose tree needs more than 16 LBAs, the top of the LBA space is unmapped
 in memory first so that it fits.
 
+`make test` builds and runs `vfltest`, a synthetic 030800P regression that needs
+no NAND dump or hardware. It checks per-profile geometry and last-superblock
+mapping, both ordinary VFL pointers into block 2087 and the post-rollover
+`0x8001`..`0x8004` pointers into block 2086, plus out-of-range pages, wrong
+table sections and tables that are not older than their header. The current
+`sftl_load_vfl()` path is exercised entirely with synthetic data.
+
 Credit: the format and the first write path on this package are the work of
 crystal-lized.

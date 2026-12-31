@@ -9,7 +9,8 @@
 #define VFL_BLOCK_A		(sftl_geo.vfl_a)
 #define VFL_BLOCK_B		(sftl_geo.vfl_b)
 #define VFL_HDR_SECTION		0xffff
-#define VFL_MAX_LOG		256
+#define VFL_TABLE_BLOCK_A	0x8000u
+#define VFL_TABLE_PAGE_MASK	0x7fffu
 #define CTX_SECTIONS		6
 
 /* Section flags in context order; the tree (4) is last. */
@@ -186,31 +187,39 @@ static int read_page(struct sftl *fs, u32 bank, u32 block, u32 page, bool slc,
 	return fs->ops->read_page(fs->hw, bank, block, page, slc, data, meta, st);
 }
 
-/* The VFL log of one bank: position -> (block, page). */
+/* The two SLC blocks of one bank are indexed by physical page. */
 struct vfl_entry {
-	bool present;
+	u32 sequence;
 	u16 section;
-	u8 block_b;
-	u8 page;
+	bool present;
 };
 
-static int vfl_scan_log(struct sftl *fs, u32 bank, struct vfl_entry *log,
-			u32 *max_hdr, u32 *pages_b)
+struct vfl_log {
+	struct vfl_entry entry[2][SFTL_MAX_PAGES];
+	u32 header_block;
+	u32 header_page;
+	u32 pages[2];
+};
+
+static u32 vfl_block(u32 slot)
 {
-	int have_header = 0;
-	u32 k;
-	u32 blk;
+	return slot ? VFL_BLOCK_B : VFL_BLOCK_A;
+}
 
-	*max_hdr = 0;
-	*pages_b = 0;
-	for (blk = 0; blk < 2; blk++) {
-		u32 block = blk ? VFL_BLOCK_B : VFL_BLOCK_A;
+static int vfl_scan_log(struct sftl *fs, u32 bank, struct vfl_log *log)
+{
+	bool have_header = false;
+	u32 newest = 0;
+	u32 slot;
 
-		for (k = 0; k < SFTL_SLC_PAGES; k++) {
+	for (slot = 0; slot < 2; slot++) {
+		u32 page;
+
+		for (page = 0; page < SFTL_SLC_PAGES; page++) {
+			struct vfl_entry *entry = &log->entry[slot][page];
 			u8 st;
-			int ret = read_page(fs, bank, block, k, true,
+			int ret = read_page(fs, bank, vfl_block(slot), page, true,
 					    fs->io_data, fs->io_meta, &st);
-			u32 pos, section;
 
 			if (ret)
 				return ret;
@@ -218,37 +227,34 @@ static int vfl_scan_log(struct sftl *fs, u32 bank, struct vfl_entry *log,
 				break;
 			if (!status_ok(st) || fs->io_meta[0] != SFTL_MT_VFL)
 				return -EIO;
-			pos = ~sftl_get32(fs->io_meta + 4);
-			section = sftl_get16(fs->io_meta + 1);
-			if (pos >= VFL_MAX_LOG)
-				return -EIO;
-			log[pos].present = true;
-			log[pos].section = (u16)section;
-			log[pos].block_b = (u8)blk;
-			log[pos].page = (u8)k;
-			if (section == VFL_HDR_SECTION &&
-			    (!have_header || pos > *max_hdr)) {
-				*max_hdr = pos;
-				have_header = 1;
+			entry->present = true;
+			entry->section = sftl_get16(fs->io_meta + 1);
+			entry->sequence = ~sftl_get32(fs->io_meta + 4);
+			log->pages[slot] = page + 1;
+			if (entry->section == VFL_HDR_SECTION &&
+			    (!have_header || entry->sequence > newest)) {
+				have_header = true;
+				newest = entry->sequence;
+				log->header_block = slot;
+				log->header_page = page;
 			}
-			if (blk)
-				*pages_b = k + 1;
 		}
 	}
 	return have_header ? 0 : -ENOENT;
 }
 
-static int vfl_read_tables(struct sftl *fs, u32 bank, struct vfl_entry *log,
-			   u32 hdr_pos, u32 *num_sb)
+static int vfl_read_tables(struct sftl *fs, u32 bank,
+			   const struct vfl_log *log, u32 *num_sb)
 {
+	const struct vfl_entry *header =
+		&log->entry[log->header_block][log->header_page];
 	u32 positions[SFTL_BANKS];
 	u32 n;
 	u8 st;
 	int ret;
 
-	ret = read_page(fs, bank,
-			log[hdr_pos].block_b ? VFL_BLOCK_B : VFL_BLOCK_A,
-			log[hdr_pos].page, true, fs->io_data, fs->io_meta, &st);
+	ret = read_page(fs, bank, vfl_block(log->header_block), log->header_page,
+			true, fs->io_data, fs->io_meta, &st);
 	if (ret)
 		return ret;
 	if (!status_ok(st))
@@ -265,15 +271,20 @@ static int vfl_read_tables(struct sftl *fs, u32 bank, struct vfl_entry *log,
 
 	for (n = 0; n < SFTL_BANKS; n++) {
 		u32 pos = positions[n];
+		u32 slot = (pos & VFL_TABLE_BLOCK_A) ? 0 : 1;
+		u32 page = pos & VFL_TABLE_PAGE_MASK;
+		const struct vfl_entry *entry;
 		u32 b;
 
-		if (pos >= VFL_MAX_LOG || !log[pos].present ||
-		    log[pos].section != n)
+		/* Table pointers encode the SLC block and page, including after rollover. */
+		if (pos > 0xffffu || page >= log->pages[slot])
 			return -EIO;
-		ret = read_page(fs, bank,
-				log[pos].block_b ? VFL_BLOCK_B : VFL_BLOCK_A,
-				log[pos].page, true, fs->io_data, fs->io_meta,
-				&st);
+		entry = &log->entry[slot][page];
+		if (!entry->present || entry->section != n ||
+		    entry->sequence >= header->sequence)
+			return -EIO;
+		ret = read_page(fs, bank, vfl_block(slot), page, true,
+				fs->io_data, fs->io_meta, &st);
 		if (ret)
 			return ret;
 		if (!status_ok(st))
@@ -286,25 +297,23 @@ static int vfl_read_tables(struct sftl *fs, u32 bank, struct vfl_entry *log,
 
 int sftl_load_vfl(struct sftl *fs)
 {
-	struct vfl_entry *log;
+	struct vfl_log *log;
 	u32 bank, n, sb, num_sb = 0;
 	int ret = -ENOENT;
 
-	log = sftl_alloc(VFL_MAX_LOG * sizeof(*log));
+	log = sftl_alloc(sizeof(*log));
 	if (!log)
 		return -ENOMEM;
 	for (bank = 0; bank < SFTL_BANKS; bank++) {
-		u32 hdr, pages_b;
-
-		memset(log, 0, VFL_MAX_LOG * sizeof(*log));
-		ret = vfl_scan_log(fs, bank, log, &hdr, &pages_b);
+		memset(log, 0, sizeof(*log));
+		ret = vfl_scan_log(fs, bank, log);
 		if (ret)
 			continue;
-		ret = vfl_read_tables(fs, bank, log, hdr, &num_sb);
+		ret = vfl_read_tables(fs, bank, log, &num_sb);
 		if (ret)
 			continue;
-		fs->vfl_block = pages_b ? VFL_BLOCK_B : VFL_BLOCK_A;
-		fs->vfl_log_pages = pages_b;
+		fs->vfl_block = vfl_block(log->header_block);
+		fs->vfl_log_pages = log->pages[log->header_block];
 		break;
 	}
 	sftl_free(log);
