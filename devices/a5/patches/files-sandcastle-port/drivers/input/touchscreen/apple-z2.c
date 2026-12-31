@@ -380,11 +380,26 @@ static int hx_touch_misc_dev_open(struct inode *inode, struct file *filp)
     return 0;
 }
 
+/* A panel reset loses the last frame with the lifts. The input device
+ * survives, so end the old contacts before the panel can reuse their IDs.
+ * With the IRQ drained or the report mutex held, the last frame is complete
+ * and no slots have been used in the next one. */
+static void hx_touch_stop_reports(struct hx_touch_data *hxt)
+{
+    if(!hxt->ready)
+        return;
+    hxt->ready = 0;
+    input_mt_drop_unused(hxt->input_dev);
+    input_mt_report_pointer_emulation(hxt->input_dev, false);
+    input_sync(hxt->input_dev);
+}
+
 static int hx_touch_misc_dev_release(struct inode *inode, struct file *filp)
 {
     struct hx_touch_data *hxt = miscdev_to_hxt(filp->private_data);
 
     disable_irq(hxt->virq);
+    hx_touch_stop_reports(hxt);
     gpiod_direction_output(hxt->gpiod_reset, 0);
     usleep_range(2000, 2500);
     gpiod_direction_output(hxt->gpiod_cs, 0);
@@ -402,7 +417,6 @@ static int hx_touch_misc_dev_release(struct inode *inode, struct file *filp)
 
     hxt->rx_size = hxt->rx_rdptr = 0;
     hxt->misc_dev_inuse = 0;
-    hxt->ready = 0;
     return 0;
 }
 
@@ -507,7 +521,7 @@ static long hx_touch_misc_dev_ioctl(struct file *filp, unsigned int cmd, unsigne
         return 0;
     case HXT_IOC_RESET:
         mutex_lock(&hxt->mutex);
-        hxt->ready = 0;
+        hx_touch_stop_reports(hxt);
         gpiod_direction_output(hxt->gpiod_cs, 1);
         usleep_range(1000, 1500);
         gpiod_direction_output(hxt->gpiod_reset, 0);
