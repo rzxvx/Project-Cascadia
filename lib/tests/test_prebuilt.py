@@ -4,6 +4,8 @@ import hashlib
 import http.client
 import importlib.util
 import io
+import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -121,6 +123,77 @@ class Downloads(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'sha256'):
             prebuilt.get_file(item, str(self.dest))
         self.assertFalse(self.dest.exists())
+
+
+class ReleaseSelection(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cache = Path(tmp.name) / 'cache'
+        (self.cache / 'v1').mkdir(parents=True)
+        (self.cache / 'v2').mkdir()
+        self.current = self.cache / 'current'
+        self.current.symlink_to('v1')
+        self.meta = self.cache / 'v2' / 'manifest.json'
+        self.meta.write_text('previous')
+        self.source = Path(tmp.name) / 'channel.json'
+        self.source.write_text(json.dumps({'version': 'v2', 'files': []}))
+
+    def tearDown(self):
+        self.assertFalse(set(self.cache.iterdir()) - {self.current, self.cache / 'v1', self.cache / 'v2'})
+        self.assertEqual(list(self.meta.parent.iterdir()), [self.meta])
+
+    def test_switch_channel(self):
+        prebuilt.get(self.source, self.cache)
+        self.assertEqual(os.readlink(self.current), 'v2')
+        self.assertEqual(json.loads(self.meta.read_text()), json.loads(self.source.read_text()))
+
+    def test_link_creation_fails(self):
+        with mock.patch.object(os, 'symlink', side_effect=OSError('cannot link')):
+            with self.assertRaisesRegex(OSError, 'cannot link'):
+                prebuilt.get(self.source, self.cache)
+        self.assertEqual(os.readlink(self.current), 'v1')
+
+    def test_replace_fails(self):
+        replace = os.replace
+        for target in (self.meta, self.current):
+            def interrupt(src, dest):
+                if Path(dest) == target:
+                    raise OSError('interrupted')
+                replace(src, dest)
+
+            with self.subTest(target=target.name), mock.patch.object(os, 'replace', interrupt):
+                with self.assertRaisesRegex(OSError, 'interrupted'):
+                    prebuilt.get(self.source, self.cache)
+                self.assertEqual(os.readlink(self.current), 'v1')
+                if target == self.meta:
+                    self.assertEqual(self.meta.read_text(), 'previous')
+
+    def test_manifest_write_fails(self):
+        def interrupted(data, out, **kwargs):
+            out.write('{')
+            raise OSError('write failed')
+
+        with mock.patch.object(json, 'dump', interrupted):
+            with self.assertRaisesRegex(OSError, 'write failed'):
+                prebuilt.get(self.source, self.cache)
+        self.assertEqual(self.meta.read_text(), 'previous')
+        self.assertEqual(os.readlink(self.current), 'v1')
+
+    def test_manifest_close_fails(self):
+        class BadClose(io.StringIO):
+            def close(self):
+                super().close()
+                raise OSError('close failed')
+
+        def open_file(path, mode='r'):
+            return BadClose() if mode == 'w' else open(path, mode)
+
+        with mock.patch.object(prebuilt, 'open', open_file, create=True):
+            with self.assertRaisesRegex(OSError, 'close failed'):
+                prebuilt.get(self.source, self.cache)
+        self.assertEqual(os.readlink(self.current), 'v1')
+        self.assertEqual(self.meta.read_text(), 'previous')
 
 
 if __name__ == '__main__':
