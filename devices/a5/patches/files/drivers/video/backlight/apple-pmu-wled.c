@@ -24,6 +24,7 @@
  */
 #include <linux/backlight.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
@@ -33,6 +34,7 @@
 
 struct apple_wled {
 	struct regmap *map;
+	struct mutex lock;	/* serialize split level reads and updates */
 	u32 level;		/* 0xd0: level[10:3]; +1: level[2:0] */
 	u32 enable;		/* 0xd2 */
 	u32 enables;		/* what "on" writes there: ADT wled-enables */
@@ -44,6 +46,7 @@ static int apple_wled_update(struct backlight_device *bl)
 	int level = backlight_get_brightness(bl);
 	int ret;
 
+	guard(mutex)(&w->lock);
 	if (!level)
 		return regmap_write(w->map, w->enable, 0);
 	ret = regmap_write(w->map, w->level, level >> 3);
@@ -54,9 +57,38 @@ static int apple_wled_update(struct backlight_device *bl)
 	return ret;
 }
 
+static int apple_wled_get_brightness(struct backlight_device *bl)
+{
+	struct apple_wled *w = bl_get_data(bl);
+	unsigned int on, hi, lo;
+	int ret;
+
+	/* The PMU bus may be unavailable in suspend. */
+	if (bl->props.state & BL_CORE_SUSPENDED)
+		return 0;
+
+	guard(mutex)(&w->lock);
+	/* A blank request can fail. Check the strings before the DAC. */
+	ret = regmap_read(w->map, w->enable, &on);
+	if (ret)
+		return ret;
+	if (!(on & w->enables))
+		return 0;
+
+	ret = regmap_read(w->map, w->level, &hi);
+	if (ret)
+		return ret;
+	ret = regmap_read(w->map, w->level + 1, &lo);
+	if (ret)
+		return ret;
+
+	return (hi << 3) | (lo & 7);
+}
+
 static const struct backlight_ops apple_wled_ops = {
 	.options = BL_CORE_SUSPENDRESUME,
 	.update_status = apple_wled_update,
+	.get_brightness = apple_wled_get_brightness,
 };
 
 static int apple_wled_probe(struct platform_device *pdev)
@@ -73,6 +105,7 @@ static int apple_wled_probe(struct platform_device *pdev)
 	if (!w)
 		return -ENOMEM;
 	w->map = pmu->regmap;
+	mutex_init(&w->lock);
 	if (of_property_read_u32(np, "reg", &w->level) ||
 	    of_property_read_u32(np, "apple,enable-reg", &w->enable) ||
 	    of_property_read_u32(np, "apple,wled-enables", &w->enables))
