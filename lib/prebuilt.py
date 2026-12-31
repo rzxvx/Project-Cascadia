@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -144,16 +145,23 @@ def get_file(f, p):
 
 
 def get(manifest, dest):
-    m = json.load(open(manifest))
+    with open(manifest) as source:
+        m = json.load(source)
     vdir = os.path.join(dest, m['version'])
     os.makedirs(vdir, exist_ok=True)
     for f in m['files']:
         get_file(f, os.path.join(vdir, f['name']))
-    json.dump(m, open(os.path.join(vdir, 'manifest.json'), 'w'), indent=1)
-    cur = os.path.join(dest, 'current')
-    if os.path.islink(cur) or os.path.exists(cur):
-        os.remove(cur)
-    os.symlink(m['version'], cur)
+    # Prepare the link without removing the last working selection. A close
+    # error on the buffered manifest must also abort before publishing it.
+    with tempfile.TemporaryDirectory(dir=dest) as staging:
+        link = os.path.join(staging, 'current')
+        os.symlink(m['version'], link)
+        with tempfile.TemporaryDirectory(dir=vdir) as tmp:
+            meta = os.path.join(tmp, 'manifest.json')
+            with open(meta, 'w') as out:
+                json.dump(m, out, indent=1)
+            os.replace(meta, os.path.join(vdir, 'manifest.json'))
+        os.replace(link, os.path.join(dest, 'current'))
     print('    prebuilt %s (commit %s)' % (m['version'], m.get('commit', '?')))
 
 
