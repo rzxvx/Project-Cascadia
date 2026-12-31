@@ -77,6 +77,14 @@ if [ "$REVERT" = 0 ]; then
             exit 1
         fi
     done
+else
+    # Undo the newest patch first, as above. A later patch can change
+    # one of the lines needed to reverse an earlier patch.
+    reversed=()
+    for (( i = ${#patches[@]} - 1; i >= 0; i-- )); do
+        reversed+=("${patches[i]}")
+    done
+    patches=("${reversed[@]}")
 fi
 
 for p in "${patches[@]}"; do
