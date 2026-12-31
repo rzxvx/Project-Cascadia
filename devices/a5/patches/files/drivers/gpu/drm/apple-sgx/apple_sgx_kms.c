@@ -152,12 +152,21 @@ static enum drm_mode_status sgx_kms_mode_valid(struct drm_simple_display_pipe *p
 static int sgx_kms_check(struct drm_simple_display_pipe *pipe,
 			 struct drm_plane_state *plane_state, struct drm_crtc_state *crtc_state)
 {
+	const struct drm_plane_state *old;
+
 	/* a pan across has to keep the copies' alignment -- down too, turned
 	 * a quarter (the screen's x is then the framebuffer's y) */
 	if (plane_state->fb && ((plane_state->src.x1 >> 16) % SGX_KMS_ALIGN_PX ||
 				(drm_rotation_90_or_270(plane_state->rotation) &&
 				 (plane_state->src.y1 >> 16) % SGX_KMS_ALIGN_PX)))
 		return -EINVAL;
+
+	/*
+	 * Damage is in framebuffer coordinates. A half turn moves the
+	 * whole picture even when the source rectangle stays the same.
+	 */
+	old = drm_atomic_get_old_plane_state(plane_state->state, &pipe->plane);
+	plane_state->ignore_damage_clips = old->rotation != plane_state->rotation;
 	return 0;
 }
 

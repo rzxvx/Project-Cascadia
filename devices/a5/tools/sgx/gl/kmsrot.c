@@ -5,7 +5,8 @@
  * atomically with the rotation, and the screen read back through /dev/fb0
  * (simplefb shows the same memory) against where DRM's rotation puts each
  * pixel (drm_rect_rotate); then a box of it changed and shown with a
- * DIRTYFB, and the screen checked again -- the damaged copy turned.  With
+ * DIRTYFB, and the screen checked again.  Finally undo the box and turn
+ * the same buffer by 180 degrees in one commit with just that damage.  With
  * nothing else on the screen (no X: it is the DRM master); the text
  * console is unbound while it runs (fbcon blinks its cursor into the same
  * memory).
@@ -81,7 +82,7 @@ pattern(int x, int y, int box)
 /* the screen against the buffer, turned: screen pixel xs, ys shows buffer
  * pixel x, y (DRM's sense: anticlockwise quarter turns q) */
 static int
-check(int q, int fw, int fh, int sw, int sh, int bx, int by, int bw, int bh)
+check_once(int q, int fw, int fh, int sw, int sh, int bx, int by, int bw, int bh, int report)
 {
 	int fb = open("/dev/fb0", O_RDONLY), wrong = 0, first = -1;
 	int x0 = sw, y0 = sh, x1 = -1, y1 = -1;
@@ -118,10 +119,27 @@ check(int q, int fw, int fh, int sw, int sh, int bx, int by, int bw, int bh)
 			}
 		}
 	free(px);
-	if (wrong)
+	if (wrong && report)
 		printf("  WRONG: %d of %d pixels, within %d,%d..%d,%d; the first at %d,%d: %06x, "
 		       "not %06x\n", wrong, sw * sh, x0, y0, x1, y1, first % sw, first / sw,
 		       got & 0xffffff, want & 0xffffff);
+	return wrong;
+}
+
+/* A same-buffer commit may return while its copy is still running.
+ * Retry a mismatch for two frames before reporting the final read. */
+static int
+check(int q, int fw, int fh, int sw, int sh, int bx, int by, int bw, int bh)
+{
+	int wrong;
+
+	for (int i = 0; i < 3; i++) {
+		if (i)
+			usleep(20000);
+		wrong = check_once(q, fw, fh, sw, sh, bx, by, bw, bh, i == 2);
+		if (wrong <= 0)
+			break;
+	}
 	return wrong;
 }
 
@@ -137,7 +155,7 @@ main(int argc, char **argv)
 	drmModeModeInfo mode;
 	uint32_t crtc, plane = 0, blob, bits[4] = { 0 }, old_fb = 0;
 	uint32_t p_fb, p_crtc, p_sx, p_sy, p_sw, p_sh, p_cx, p_cy, p_cw, p_ch, p_rot;
-	uint32_t c_mode, c_active, k_crtc;
+	uint32_t c_mode, c_active, k_crtc, p_damage;
 
 	/* fbcon draws its cursor into the same memory: off it while this runs */
 	console(0);
@@ -179,6 +197,9 @@ main(int argc, char **argv)
 		for (int k = 0; k < 4; k++)
 			if (!strcmp(rot->enums[j].name, names[k]))
 				bits[k] = 1u << rot->enums[j].value;
+	p_damage = prop_id(plane, DRM_MODE_OBJECT_PLANE, "FB_DAMAGE_CLIPS", NULL);
+	if (!p_damage)
+		printf("no FB_DAMAGE_CLIPS, skipping half turns\n");
 	p_fb = prop_id(plane, DRM_MODE_OBJECT_PLANE, "FB_ID", NULL);
 	p_crtc = prop_id(plane, DRM_MODE_OBJECT_PLANE, "CRTC_ID", NULL);
 	p_sx = prop_id(plane, DRM_MODE_OBJECT_PLANE, "SRC_X", NULL);
@@ -212,6 +233,10 @@ main(int argc, char **argv)
 			printf("%-10s  not offered\n", names[r]);
 			continue;
 		}
+		/* Keep rotate-0 on the copy path too: direct scanout would
+		 * leave /dev/fb0 showing the previous frame. */
+		if (!r)
+			cd.width += 16;
 		if (drmIoctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd))
 			return perror("kmsrot: dumb buffer"), 2;
 		md.handle = cd.handle;
@@ -276,9 +301,38 @@ main(int argc, char **argv)
 		}
 		printf("            %s\n", wrong ? "WRONG" : "every pixel right, and the damaged box");
 		failed += !!wrong;
-		munmap(map, cd.size);
 		if (hold)
 			sleep(hold);
+
+		/* Same source, no modeset: even pixels outside the box move.
+		 * Leave the last rotate-0 alone so we finish upright. */
+		if (q < 4 && p_damage && bits[r ^ 2]) {
+			struct drm_mode_rect box = { bx, by, bx + bw, by + bh };
+			uint32_t damage;
+
+			for (int y = by; y < by + bh; y++)
+				for (int x = bx; x < bx + bw; x++)
+					map[y * (cd.pitch / 4) + x] = pattern(x, y, 0);
+
+			if (drmModeCreatePropertyBlob(fd, &box, sizeof(box), &damage))
+				return perror("kmsrot: damage blob"), 2;
+			req = drmModeAtomicAlloc();
+			if (!req || drmModeAtomicAddProperty(req, plane, p_rot, bits[r ^ 2]) < 0 ||
+			    drmModeAtomicAddProperty(req, plane, p_damage, damage) < 0 ||
+			    drmModeAtomicCommit(fd, req, 0, NULL)) {
+				fprintf(stderr, "kmsrot: half turn failed\n");
+				failed++;
+			} else {
+				wrong = check(r ^ 2, fw, fh, mode.hdisplay, mode.vdisplay, 0, 0, 0, 0);
+				printf("            half turn to %s: %s\n", names[r ^ 2],
+				       wrong ? "WRONG" : "every pixel right");
+				failed += !!wrong;
+			}
+			if (req)
+				drmModeAtomicFree(req);
+			drmModeDestroyPropertyBlob(fd, damage);
+		}
+		munmap(map, cd.size);
 	}
 	return failed ? 1 : 0;
 }
