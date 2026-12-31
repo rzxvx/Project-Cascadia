@@ -332,22 +332,44 @@ cmd_remove() {
 }
 
 # ------------------------------------------------------------ backup / fill --
-cmd_backup() {
+cmd_backup() (
     in_linux || fail "boot Linux from the NAND (the daily boot) first"
     local root; root=$(lx "awk '\$2==\"/\"{print \$1}' /proc/mounts" </dev/null)
     [ "$root" = /dev/ftl0p2 ] || fail "the root is $root, not the NAND's Linux volume"
-    local out="$S/linux-root-$(date +%Y%m%d-%H%M%S).tar"
+    local out="$S/linux-root-$(date +%Y%m%d-%H%M%S).tar" work
+    umask 077
+    [ ! -e "$out" ] && [ ! -e "$out.list" ] || fail "backup already exists: $out"
+    work=$(mktemp -d "$S/.backup.XXXXXX") || fail "backup staging directory"
+    trap 'rm -f "$work/root" "$work/list"; rmdir "$work"' EXIT
     say "copying the Linux root to $out"
-    lx "mkdir -p /mnt/rootbind && mount --bind / /mnt/rootbind && tar -C /mnt/rootbind -cf - . ; r=\$?; umount /mnt/rootbind; exit \$r" \
-        </dev/null > "$out" || fail "tar failed"
-    tar -tf "$out" > "$out.list" || fail "the copy does not read back"
+    lx 'd=$(mktemp -d /tmp/rootbind.XXXXXX) || exit 1
+        mount --bind / "$d" || { rmdir "$d"; exit 1; }
+        cleanup() {
+            r=$?
+            trap - EXIT
+            umount "$d" && rmdir "$d" || r=1
+            exit "$r"
+        }
+        trap cleanup EXIT
+        trap "exit 1" HUP INT TERM
+        tar -C "$d" -cf - .' </dev/null > "$work/root" || fail "backup transfer or unmount failed"
+    python3 "$T/check-root.py" --backup "$work/root" || fail "incomplete backup"
+    tar -tf "$work/root" > "$work/list" || fail "the copy does not read back"
+    # Publish the checked archive last. Hard links also refuse a racing writer.
+    ln "$work/list" "$out.list" || fail "could not publish the backup listing"
+    if ! ln "$work/root" "$out"; then
+        rm -f "$out.list"
+        fail "could not publish the backup"
+    fi
     note "$(wc -l < "$out.list") entries, $(du -h "$out" | cut -f1)"
-}
+)
 
 cmd_fill() {
     local tar="${1:-}"
     in_linux || fail "boot the Linux image first"
     [ -n "$tar" ] && [ -f "$tar" ] || fail "usage: nand-volume fill ROOT.tar[.xz]"
+    say "checking the Linux root archive before formatting"
+    python3 "$T/check-root.py" -- "$tar" || fail "invalid Linux root archive"
     lx 'command -v mke2fs && command -v e2fsck' </dev/null >/dev/null || fail "no mke2fs/e2fsck in this image: ./cascadia a5 build (it adds e2fsprogs), flash"
     # built before anything is written: a stop here leaves the NAND as it was
     say "the GPU's pack (from your IPSW)"
