@@ -158,14 +158,17 @@ static bool frontier_has_room(const struct sftl_frontier *fr)
 	return fr->next + SFTL_LBAS_PER_PAGE <= fr->capacity - nb_for_entries(ents);
 }
 
-static void remap(struct sftl *fs, u32 lba, u32 vba)
+static int remap(struct sftl *fs, u32 lba, u32 vba)
 {
 	u32 old = sftl_map_get(&fs->map, lba);
+	int ret = sftl_map_set(&fs->map, lba, vba);
 
+	if (ret)
+		return ret;
 	if (old != SFTL_UNMAPPED)
 		fs->rec[sftl_sb_of(old)].valid--;
-	sftl_map_set(&fs->map, lba, vba);
 	fs->rec[sftl_sb_of(vba)].valid++;
+	return 0;
 }
 
 static int frontier_fail(struct sftl *fs, const char *what, int err);
@@ -197,8 +200,11 @@ static int batch_flush(struct sftl *fs)
 		    memcmp(w->check_meta, p->meta, SFTL_META_PAGE))
 			return frontier_fail(fs, "verify", -EIO);
 	}
-	for (i = 0; i < w->pend_n; i++)
-		remap(fs, w->pend_lba[i], w->pend_vba[i]);
+	for (i = 0; i < w->pend_n; i++) {
+		ret = remap(fs, w->pend_lba[i], w->pend_vba[i]);
+		if (ret)
+			return fail_wedge(fs, "map update", ret);
+	}
 	w->pend_n = 0;
 	w->npages = 0;
 	w->dirty = true;
@@ -927,6 +933,12 @@ int sftl_write(struct sftl *fs, u32 lba, u32 count, const u8 *src)
 		return -EIO;
 	if (lba + count > fs->reported_lbas || lba + count < lba)
 		return -EINVAL;
+
+	/* A first write into a hole may need map memory. Reserve it
+	 * before reclaim or programming, while ENOMEM is retryable. */
+	ret = sftl_map_reserve(&fs->map, lba, count);
+	if (ret)
+		return ret;
 
 	while (spare_count(fs, true) < SFTL_SPARE_FLOOR) {
 		u32 before = spare_count(fs, true);
