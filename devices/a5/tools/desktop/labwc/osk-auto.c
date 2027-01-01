@@ -5,19 +5,14 @@
  * zwp_input_method_manager_v2 / zwp_input_method_v2) with zero external
  * library dependencies.
  *
- * When any Wayland client activates text input (foot terminal, GTK/Qt/browser
- * text fields, etc.), sends SIGUSR2 to wvkbd-mobintl to show it (or launches
- * kbd-toggle if wvkbd-mobintl is not running). When text input deactivates,
- * waits 200 ms (debounce so switching between fields does not flicker) and
- * sends SIGUSR1 to wvkbd-mobintl to hide it.
+ * kbd-toggle owns keyboard selection and startup for this display. Wait
+ * 200 ms before hiding so switching between fields does not flicker.
  *
  * Does NOT call grab_keyboard or commit_string, so wvkbd-mobintl's
  * zwp_virtual_keyboard_v1 typing works undisturbed.
  */
 #define _GNU_SOURCE
-#include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -55,56 +50,31 @@ static int64_t now_ms(void)
 	return (int64_t)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
 }
 
-static int signal_comm(const char *target, int sig)
+#ifndef KBD_TOGGLE
+#define KBD_TOGGLE "/usr/local/bin/kbd-toggle"
+#endif
+
+/* Preserve request order. Even on a cold start --show returns without
+ * waiting for the keyboard to exit. */
+static void request_osk(const char *action)
 {
-	DIR *d = opendir("/proc");
-	struct dirent *e;
-	int sent = 0;
+	pid_t child = fork();
+	int status;
 
-	while (d && (e = readdir(d))) {
-		char path[300], comm[32] = "";
-		int fd, n;
-
-		if (e->d_name[0] < '0' || e->d_name[0] > '9')
-			continue;
-		snprintf(path, sizeof(path), "/proc/%s/comm", e->d_name);
-		fd = open(path, O_RDONLY | O_CLOEXEC);
-		if (fd < 0)
-			continue;
-		n = read(fd, comm, sizeof(comm) - 1);
-		close(fd);
-		if (n > 0 && comm[n - 1] == '\n')
-			comm[n - 1] = '\0';
-		if (!strcmp(comm, target) && !kill(atoi(e->d_name), sig))
-			sent++;
-	}
-	if (d)
-		closedir(d);
-	return sent;
-}
-
-static void show_osk(void)
-{
-	if (signal_comm("wvkbd-mobintl", SIGUSR2) > 0)
+	if (child < 0) {
+		perror("osk-auto: fork");
 		return;
-	if (access("/usr/local/bin/kbd-toggle", X_OK) == 0) {
-		pid_t c = fork();
-
-		if (c == 0) {
-			if (fork() == 0) {
-				setsid();
-				execl("/usr/local/bin/kbd-toggle", "kbd-toggle", (char *)NULL);
-			}
-			_exit(0);
-		}
-		if (c > 0)
-			waitpid(c, NULL, 0);
 	}
-}
-
-static void hide_osk(void)
-{
-	signal_comm("wvkbd-mobintl", SIGUSR1);
+	if (child == 0) {
+		execl(KBD_TOGGLE, "kbd-toggle", action, (char *)NULL);
+		_exit(127);
+	}
+	while (waitpid(child, &status, 0) < 0) {
+		if (errno != EINTR)
+			return;
+	}
+	if (!WIFEXITED(status) || WEXITSTATUS(status))
+		fprintf(stderr, "osk-auto: kbd-toggle %s failed\n", action);
 }
 
 static int write_all(int fd, const void *buf, size_t len)
@@ -230,8 +200,7 @@ int main(void)
 			int64_t left = hide_deadline - now;
 			if (left <= 0) {
 				hide_deadline = 0;
-				hide_osk();
-				fprintf(stderr, "osk-auto: hide keyboard\n");
+				request_osk("--hide");
 			} else {
 				timeout = (int)left;
 			}
@@ -250,8 +219,7 @@ int main(void)
 		now = now_ms();
 		if (hide_deadline > 0 && now >= hide_deadline) {
 			hide_deadline = 0;
-			hide_osk();
-			fprintf(stderr, "osk-auto: hide keyboard\n");
+			request_osk("--hide");
 		}
 
 		if (r == 0)
@@ -350,8 +318,7 @@ int main(void)
 						hide_deadline = 0;
 						if (!is_active) {
 							is_active = 1;
-							show_osk();
-							fprintf(stderr, "osk-auto: show keyboard\n");
+							request_osk("--show");
 						}
 					} else if (pending_active == 0) {
 						if (is_active) {

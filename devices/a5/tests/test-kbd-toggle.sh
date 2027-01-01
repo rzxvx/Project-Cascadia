@@ -65,6 +65,26 @@ burst() {
         done
     done
 }
+# An automatic hide must not launch a keyboard. A cold show must return
+# to the input listener and subsequent focus events must be idempotent.
+kbd-toggle --hide
+if pgrep -x wvkbd-mobintl >/dev/null; then exit 1; fi
+kbd-toggle --show
+expect_view visible
+keyboard=$(pgrep -ox wvkbd-mobintl)
+kbd-toggle --show
+expect_view visible
+same_keyboard "$keyboard"
+kbd-toggle --hide
+expect_view hidden
+kbd-toggle --hide
+expect_view hidden
+same_keyboard "$keyboard"
+kill "$keyboard"
+for attempt in $(seq 1 100); do
+    [ ! -d "/proc/$keyboard" ] && break
+    sleep 0.05
+done
 burst 9
 keyboard=$(pgrep -ox wvkbd-mobintl || :)
 same_keyboard "$keyboard"
