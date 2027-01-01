@@ -34,11 +34,22 @@ function field(name, path, pattern, min, max,    value, extra, rc, state) {
         incomplete = 1
         value = "-"
     }
-    printf "%s\t%s\t%s\n", name, state, value
+    # Preserve row order and replace a retried reading in place.
+    if (!(name in values)) order[++count] = name
+    states[name] = state
+    values[name] = value
     return value
 }
 function supply(name, pattern, min, max) {
     return field(name, "class/power_supply/" name, pattern, min, max)
+}
+# apple-hdq-battery tests Full first, then positive current, then DSG.
+# Zero or negative current can mean either Discharging or Not charging.
+function mixed_sample(    status, amps) {
+    status = values["battery/status"]
+    amps = values["battery/current_now"]
+    return amps != "-" && ((status == "Charging" && amps+0 <= 0) ||
+        ((status == "Discharging" || status == "Not charging") && amps+0 > 0))
 }
 BEGIN {
     print "attribute\tread_state\tvalue"
@@ -51,12 +62,29 @@ BEGIN {
     }
     if (supply("battery/type", "^Battery$") != "Battery") exit 2
     if (supply("battery/present", "^[01]$") != "1") exit 2
-    supply("battery/status", "^(Charging|Discharging|Not charging|Full|Unknown)$")
+    status_pattern = "^(Charging|Discharging|Not charging|Full|Unknown)$"
+    supply("battery/status", status_pattern)
     supply("battery/capacity", integer, "0", "100")
     # P105 gauge encodings, in power_supply units. Exclude all-ones
     # readings for the two unsigned voltage and temperature registers.
     supply("battery/voltage_now", integer, "1", "65534000")
     supply("battery/current_now", integer, "-32768000", "32767000")
     supply("battery/temp", integer, "-2731", "62803")
+    # The five-second gauge cache can roll over between sysfs reads.
+    # Retry the earlier field once. Never infer status from USB presence.
+    if (mixed_sample()) {
+        supply("battery/status", status_pattern)
+        if (mixed_sample()) {
+            states["battery/status"] = "unavailable"
+            values["battery/status"] = "-"
+            incomplete = 1
+        }
+    }
     exit (incomplete ? 2 : 0)
+}
+END {
+    for (i = 1; i <= count; i++) {
+        name = order[i]
+        printf "%s\t%s\t%s\n", name, states[name], values[name]
+    }
 }'
