@@ -37,9 +37,11 @@
  *  - pmu_chg_write() only writes 0x3d; pmu_chg_clear_inhibit() runs at most
  *    once after an unplugged boot (when armed, online, and battery temp is
  *    valid and cool) to clear iBEC's startup-inherited USB input-suspend bits
- *    (0x1b bit 2, and 0x1c bit 7 if set).  0x3f is left untouched, and any
- *    inhibit asserted later in a session is left untouched.  It never reads
- *    0x01..0x09: those clear on read.
+ *    (0x1b bit 2, and 0x1c bit 7 if set).  The attempt is consumed before the
+ *    first transfer and stops on the first I/O error; if it fails, further
+ *    0x3d increases are blocked while derating remains active.  0x3f is left
+ *    untouched, and any inhibit asserted later in a session is left untouched.
+ *    It never reads 0x01..0x09: those clear on read.
  *  - It writes nothing until armed (module parameter, default off); until
  *    then it logs what it would do.  Disarming puts back the value it found
  *    at probe.
@@ -100,6 +102,7 @@ struct pmu_chg {
 	bool was_armed;
 	bool hot;
 	bool startup_inhibit_pending;	/* booted unplugged: clear iBEC suspend once */
+	bool startup_inhibit_failed;	/* startup clear failed: block 0x3d increases */
 	u8 logged_code;			/* last "would set" logged, to say it once */
 };
 
@@ -179,12 +182,25 @@ static int pmu_chg_clear_inhibit_bit(struct pmu_chg *c, unsigned int reg, u8 mas
 
 static void pmu_chg_clear_inhibit(struct pmu_chg *c)
 {
-	int ret = 0;
+	int ret;
 
-	ret |= pmu_chg_clear_inhibit_bit(c, PMU_SUSPEND_A, PMU_SUSPEND_A_USB);
-	ret |= pmu_chg_clear_inhibit_bit(c, PMU_SUSPEND_B, PMU_SUSPEND_B_USB);
-	if (!ret)
-		c->startup_inhibit_pending = false;
+	/* Consume the one-shot startup attempt before the first transfer so a
+	 * partial I/O failure never retries and clears a later inhibit. */
+	c->startup_inhibit_pending = false;
+
+	ret = pmu_chg_clear_inhibit_bit(c, PMU_SUSPEND_A, PMU_SUSPEND_A_USB);
+	if (ret)
+		goto fail;
+	ret = pmu_chg_clear_inhibit_bit(c, PMU_SUSPEND_B, PMU_SUSPEND_B_USB);
+	if (ret)
+		goto fail;
+	return;
+
+fail:
+	c->startup_inhibit_failed = true;
+	dev_warn(c->dev,
+		 "untethered-boot inhibit clear failed (%d): blocking input limit increases\n",
+		 ret);
 }
 
 static void pmu_chg_sagged(struct pmu_chg *c, u8 at)
@@ -311,10 +327,12 @@ static void pmu_chg_work(struct work_struct *w)
 		pmu_chg_sagged(c, c->last_written);
 		target = min(target, c->ceiling);
 	}
-	if (cur < target)
-		pmu_chg_ramp(c, cur, target);
-	else if (cur > target)
+	if (cur < target) {
+		if (!c->startup_inhibit_failed)
+			pmu_chg_ramp(c, cur, target);
+	} else if (cur > target) {
 		pmu_chg_write(c, PMU_ILIM, target);
+	}
 out:
 	mutex_unlock(&c->lock);
 	if (changed)

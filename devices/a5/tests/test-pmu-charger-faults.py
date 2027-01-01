@@ -64,19 +64,20 @@ static struct delayed_work *to_delayed_work(struct work_struct *w) {return conta
 static void mutex_lock(struct mutex *m) {assert(!m->held);m->held=1;}
 static void mutex_unlock(struct mutex *m) {assert(m->held);m->held=0;}
 static int writes, reads, inhibit_writes, inhibit_reads, fail_write, fail_read, missing, temp_error;
+static int fail_read_reg=-1, fail_write_reg=-1;
 static int temperature=250, put_count, scheduled;
 static u8 regs[256];
 static struct power_supply battery;
 static int regmap_write(struct regmap *m,unsigned int r,unsigned int v) {
  (void)m;assert(r==0x3d||r==0x1b||r==0x1c);writes++;
  if(r!=0x3d)inhibit_writes++;
- if(fail_write)return -EIO;
+ if(fail_write||(int)r==fail_write_reg)return -EIO;
  regs[r]=v;return 0;
 }
 static int regmap_read(struct regmap *m,unsigned int r,unsigned int *v) {
  (void)m;assert(r==0x3d||r==0x0a||r==0x1b||r==0x1c);reads++;
  if(r!=0x3d&&r!=0x0a)inhibit_reads++;
- if(fail_read)return -EIO;
+ if(fail_read||(int)r==fail_read_reg)return -EIO;
  *v=regs[r];return 0;
 }
 static struct power_supply *power_supply_get_by_name(const char *name) {(void)name;return missing?NULL:&battery;}
@@ -154,6 +155,75 @@ int main(int argc,char **argv) {
   regs[0x0a]=0x40; /* cable back in */
   pmu_chg_work(&c.work.work);assert(c.online && regs[0x3d]==0x22 && inhibit_writes==0 && inhibit_reads==0);
   break;
+ case 11: /* Partial failure: 0x1b clears, 0x1c read fails -> consumed once, no retry, no 0x3d increase. */
+  armed=true;c.startup_inhibit_pending=true;
+  regs[0x1b]=0x04;regs[0x1c]=0x90;regs[0x3f]=0xbf;regs[0x3d]=2;
+  fail_read_reg=0x1c;
+  pmu_chg_work(&c.work.work);
+  assert(!c.startup_inhibit_pending && c.startup_inhibit_failed);
+  assert(regs[0x1b]==0x00 && regs[0x1c]==0x90 && regs[0x3f]==0xbf && regs[0x3d]==2);
+  assert(inhibit_reads==2 && inhibit_writes==1 && writes==1);
+  /* Fresh inhibit appears on 0x1b before next poll: must not be cleared, and 0x3d must stay at 2. */
+  fail_read_reg=-1;regs[0x1b]=0x04;
+  pmu_chg_work(&c.work.work);
+  assert(regs[0x1b]==0x04 && regs[0x3d]==2 && inhibit_reads==2 && inhibit_writes==1 && writes==1);
+  break;
+ case 12: /* First-register read failure stops immediately before 0x1c and blocks 0x3d increases. */
+  armed=true;c.startup_inhibit_pending=true;
+  regs[0x1b]=0x04;regs[0x1c]=0x90;regs[0x3d]=2;
+  fail_read_reg=0x1b;
+  pmu_chg_work(&c.work.work);
+  assert(!c.startup_inhibit_pending && c.startup_inhibit_failed);
+  assert(inhibit_reads==1 && inhibit_writes==0 && writes==0 && regs[0x3d]==2);
+  fail_read_reg=-1;
+  pmu_chg_work(&c.work.work);
+  assert(inhibit_reads==1 && inhibit_writes==0 && writes==0 && regs[0x3d]==2);
+  break;
+ case 13: /* First-register write failure stops immediately before 0x1c and blocks 0x3d increases. */
+  armed=true;c.startup_inhibit_pending=true;
+  regs[0x1b]=0x04;regs[0x1c]=0x90;regs[0x3d]=2;
+  fail_write_reg=0x1b;
+  pmu_chg_work(&c.work.work);
+  assert(!c.startup_inhibit_pending && c.startup_inhibit_failed);
+  assert(inhibit_reads==1 && inhibit_writes==1 && writes==1 && regs[0x1b]==0x04 && regs[0x3d]==2);
+  fail_write_reg=-1;
+  pmu_chg_work(&c.work.work);
+  assert(inhibit_reads==1 && inhibit_writes==1 && writes==1 && regs[0x1b]==0x04 && regs[0x3d]==2);
+  break;
+ case 14: /* Second-register write failure consumes attempt and blocks subsequent 0x3d increases. */
+  armed=true;c.startup_inhibit_pending=true;
+  regs[0x1b]=0x04;regs[0x1c]=0x90;regs[0x3d]=2;
+  fail_write_reg=0x1c;
+  pmu_chg_work(&c.work.work);
+  assert(!c.startup_inhibit_pending && c.startup_inhibit_failed);
+  assert(inhibit_reads==2 && inhibit_writes==2 && writes==2 && regs[0x1b]==0x00 && regs[0x1c]==0x90 && regs[0x3d]==2);
+  fail_write_reg=-1;regs[0x1b]=0x04;
+  pmu_chg_work(&c.work.work);
+  assert(inhibit_reads==2 && inhibit_writes==2 && writes==2 && regs[0x1b]==0x04 && regs[0x3d]==2);
+  break;
+ case 15: /* After startup inhibit failure, derating and disarm still work while increases stay blocked. */
+  armed=true;c.startup_inhibit_pending=true;
+  regs[0x1b]=0x04;regs[0x1c]=0x90;regs[0x3d]=0x22;
+  fail_read_reg=0x1c;
+  pmu_chg_work(&c.work.work);
+  assert(!c.startup_inhibit_pending && c.startup_inhibit_failed && regs[0x3d]==0x22);
+  /* Raising target must not increase 0x3d. */
+  fail_read_reg=-1;c.req_ma=1000;
+  pmu_chg_work(&c.work.work);
+  assert(regs[0x3d]==0x22);
+  /* Hot battery must still derate 0x3d down to ILIM_MIN_CODE. */
+  temperature=460;
+  pmu_chg_work(&c.work.work);
+  assert(c.hot && regs[0x3d]==2);
+  /* Cooling back down must not increase 0x3d back up. */
+  temperature=250;
+  pmu_chg_work(&c.work.work);
+  assert(!c.hot && regs[0x3d]==2);
+  /* Disarm restore still works. */
+  regs[0x3d]=0x22;armed=false;
+  pmu_chg_work(&c.work.work);
+  assert(!c.was_armed && regs[0x3d]==2);
+  break;
  default:assert(0);
  }
  assert(!c.lock.held);puts("PASS synthetic I/O; no physical cutoff claim");return 0;
@@ -186,6 +256,11 @@ int main(int argc,char **argv) {
     def test_untethered_inhibit_clear_pair(self): self.case(8)
     def test_mid_session_inhibit_preserved(self): self.case(9)
     def test_powered_start_reconnect(self): self.case(10)
+    def test_partial_inhibit_failure_no_retry(self): self.case(11)
+    def test_first_inhibit_read_failure_stops(self): self.case(12)
+    def test_first_inhibit_write_failure_stops(self): self.case(13)
+    def test_second_inhibit_write_failure_blocks_ramp(self): self.case(14)
+    def test_failed_inhibit_allows_derating_and_disarm(self): self.case(15)
 
 
 if __name__ == '__main__':
