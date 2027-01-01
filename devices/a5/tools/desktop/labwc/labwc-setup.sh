@@ -363,28 +363,31 @@ keyboard_pid() {
 }
 # Keep the launch lock through exec, so simultaneous requests share one keyboard.
 exec 9>"$socket.kbd-toggle.lock"
-if flock -n 9 && ! keyboard_pid >/dev/null; then
-    case ${1-} in
-        --hide) exit 0 ;;
-        --show)
-            # The child keeps fd 9. Return to the input listener immediately.
-            wvkbd-mobintl -H 300 -L 220 </dev/null >/tmp/wvkbd.log 2>&1 &
-            exit 0 ;;
-    esac
-    exec wvkbd-mobintl "$@" -H 300 -L 220 >/tmp/wvkbd.log 2>&1
-fi
-# Autostart only ensures a keyboard exists. Only a panel tap toggles it.
 case ${1-} in
-    --hidden) exit 0 ;;
     --show) sig=USR2 ;;
     --hide) sig=USR1 ;;
     *) sig=RTMIN ;;
 esac
-# An early signal terminates wvkbd before it opens its signal descriptor.
+# A competing request can release the lock without starting a keyboard.
+# Retry while absent and check again under the lock before launching.
 for attempt in $(seq 1 100); do
-    if pid=$(keyboard_pid) && grep -qs '^sigmask:' /proc/"$pid"/fdinfo/*; then
-        kill -"$sig" "$pid"
-        exit $?
+    if ! pid=$(keyboard_pid) && flock -n 9 && ! pid=$(keyboard_pid); then
+        case ${1-} in
+            --hide) exit 0 ;;
+            --show)
+                # The child keeps fd 9. Return to the input listener immediately.
+                wvkbd-mobintl -H 300 -L 220 </dev/null >/tmp/wvkbd.log 2>&1 &
+                exit 0 ;;
+        esac
+        exec wvkbd-mobintl "$@" -H 300 -L 220 >/tmp/wvkbd.log 2>&1
+    fi
+    if [ -n "$pid" ]; then
+        [ "${1-}" = --hidden ] && exit 0
+        # An early signal terminates wvkbd before it opens its signal descriptor.
+        if grep -qs '^sigmask:' /proc/"$pid"/fdinfo/*; then
+            kill -"$sig" "$pid"
+            exit $?
+        fi
     fi
     sleep 0.05
 done

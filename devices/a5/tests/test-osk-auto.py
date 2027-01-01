@@ -36,6 +36,12 @@ pgrep() {
     [ "$*" = "-u $(id -u) -x wvkbd-mobintl" ] || return 1
     echo '700000001 700000002'
 }
+flock() {
+    # Model a competing --hide that gets the lock first, finds no
+    # keyboard and exits. The next attempt can take the real lock.
+    if [ -e busy ]; then rm busy; return 1; fi
+    command flock "$@"
+}
 kill() { echo "$*" >> events; }
 """
     launcher = tmp / "kbd-toggle"
@@ -91,6 +97,14 @@ def test(tmp):
         finally:
             child.kill()
             child.wait()
+
+    # A cold show must still start one keyboard after losing the lock.
+    log.write_text("")
+    env["WAYLAND_DISPLAY"] = "cold"
+    (tmp / "busy").touch()
+    subprocess.run(["./kbd-toggle", "--show"], cwd=tmp, env=env, check=True, timeout=3)
+    assert not (tmp / "busy").exists()
+    expect(["launch -H 300 -L 220"])
 
 
 if __name__ == "__main__":
