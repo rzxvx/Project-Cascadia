@@ -2332,7 +2332,12 @@ render(struct sgx_frame *f, struct sgx_resource *rt, const struct sgx_frame_layo
          mesa_logi("sgx:   VDM +%02x: %08x %08x %08x %08x %08x", i * 4, vdm[i], vdm[i + 1],
                    vdm[i + 2], vdm[i + 3], vdm[i + 4]);
    }
-   return kick(f, &t, 1.0f, NULL, NULL, handles, nhandles, 0, NULL, done);
+   /* Like a batch, a clear or packed draw can outlive its target. Keep
+    * the buffer out of reuse until the render finishes. */
+   ret = kick(f, &t, 1.0f, NULL, NULL, handles, nhandles, 0, NULL, done);
+   if (!ret)
+      sgx_bo_set_busy(rt->bo, done);
+   return ret;
 }
 
 int
