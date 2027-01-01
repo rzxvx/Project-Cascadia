@@ -22,6 +22,7 @@ case "$cmd" in
             "-t -f RUNNING general") echo "${NM:-running}" ;;
             "-t -f NAME,UUID connection show")
                 [ "$PROFILE" != unreadable ] || exit 1
+                [ "$PROFILE" != invisible ] || exit 0
                 if [ "$PROFILE" != new ] || [ -f added ]; then
                     echo "cascadia-usb:$UUID"
                     if [ "$PROFILE" = duplicate ]; then echo "cascadia-usb:$UUID"; fi
@@ -32,7 +33,9 @@ case "$cmd" in
                 echo "${PROFILE_IP:-10.55.0.1/24}"
                 echo "${NEVER_DEFAULT:-yes}"
                 echo ignore ;;
-            "connection add "*) : > added ;;
+            "connection add "*)
+                if [ "$FAIL_FIRST_ADD" ] && [ "$(cat clock)" = 0 ]; then exit 1; fi
+                : > added ;;
             "device set "*) : ;;
             "--wait 5 connection up uuid $UUID ifname "*)
                 if [ "$REUSED" ]; then echo 00:11:22:33:44:55 > net/gadget0/address; exit 1; fi
@@ -50,7 +53,14 @@ case "$cmd" in
             *) exit 2 ;;
         esac ;;
     ping)
-        if [ "$REMOVE" ] && [ -d net/gadget0 ]; then
+        if [ "$REMOVE" = recreate ]; then
+            # The first ping got a reply, then the device reappeared with
+            # its previous name, MAC and address before the helper resumed.
+            if [ "$(cat net/gadget0/ifindex)" = 7 ]; then
+                echo 8 > net/gadget0/ifindex
+                exit 0
+            fi
+        elif [ "$REMOVE" ] && [ -d net/gadget0 ]; then
             mv net/gadget0 gone
             : > assigned
             if [ "$REMOVE" = rename ]; then mv gone net/gadget1; fi
@@ -74,6 +84,7 @@ class HostLink(unittest.TestCase):
             (root / folder).mkdir(parents=True)
         (root / "clock").write_text("0\n")
         (root / "net/gadget0/address").write_text(MAC + "\n")
+        (root / "net/gadget0/ifindex").write_text("7\n")
         (root / "dts/p105ap.dts").write_text("g_cdc.host_addr=" + MAC + "\n")
         (root / "tools/link").write_text(SCRIPT.read_text().replace("/sys/class/net", "./net"))
         # PATH contains no real sudo, ping, NetworkManager or network tools.
@@ -121,6 +132,25 @@ class HostLink(unittest.TestCase):
         self.link(PROFILE="unreadable")
         self.assertNotIn("sudo nmcli", self.calls)
 
+    def test_rename_after_profile_creation(self):
+        self.link(PROFILE="new", REMOVE="rename")
+        self.assertEqual(self.calls.count("sudo nmcli connection add "), 1)
+        for iface in ("gadget0", "gadget1"):
+            self.assertIn("connection up uuid " + UUID + " ifname " + iface, self.calls)
+        self.assertNotIn("sudo ip ", self.calls)
+
+    def test_rename_after_invisible_profile_creation(self):
+        # The privileged add succeeded but the caller still sees an empty list.
+        self.link(PROFILE="invisible", REMOVE="rename")
+        self.assertEqual(self.calls.count("sudo nmcli connection add "), 1)
+        self.assertNotIn("connection up uuid", self.calls)
+        self.assertIn("sudo ip addr replace 10.55.0.1/24 dev gadget1", self.calls)
+
+    def test_rename_after_failed_creation_can_retry(self):
+        self.link(PROFILE="new", FAIL_FIRST_ADD="1", REMOVE="rename")
+        self.assertEqual(self.calls.count("sudo nmcli connection add "), 2)
+        self.assertIn("connection up uuid " + UUID + " ifname gadget1", self.calls)
+
     def test_activation_without_address(self):
         self.link(NO_NM_IP="1")
         self.assertIn("connection up uuid", self.calls)
@@ -150,6 +180,16 @@ class HostLink(unittest.TestCase):
         for iface in ("gadget0", "gadget1"):
             self.assertIn("addr replace 192.0.2.1/24 dev " + iface, self.calls)
             self.assertIn("ping -I " + iface + " -c 1 -W 1 192.0.2.2", self.calls)
+
+    def test_same_name_reconnect_needs_fresh_reply(self):
+        out = self.link(False, initial="10.55.0.1/24", REMOVE="recreate", SILENT="1")
+        self.assertIn("never answered", out)
+        self.assertEqual(self.calls.count("ping -I gadget0 "), 2)
+
+    def test_same_name_reconnect_recovers(self):
+        self.link(initial="10.55.0.1/24", REMOVE="recreate")
+        self.assertEqual(self.calls.count("ping -I gadget0 "), 2)
+        self.assertNotIn("sudo ", self.calls)
 
     def test_device_does_not_answer(self):
         self.assertIn("never answered", self.link(False, SILENT="1"))

@@ -102,15 +102,19 @@ nm_ids() {
         awk -F: -v name="$NM_PROFILE" '$1 == name && NF == 2 { print $2 }'
 }
 warned=0
+nm_added=0
 nm_assign() {
     local id settings
     id=$(nm_ids) || return 1
-    if [ -z "$id" ]; then
+    # After a successful privileged add, the unprivileged list might still
+    # be empty. Recheck on each reconnect but never add twice in one run.
+    if [ -z "$id" ] && [ "$nm_added" = 0 ]; then
         echo "    NetworkManager: adding connection '$NM_PROFILE' ($MAC -> $IP_HOST/24, no default route)"
         sudo nmcli connection add type ethernet con-name "$NM_PROFILE" ifname '*' \
             ethernet.mac-address "$MAC" ipv4.method manual ipv4.addresses "$IP_HOST/24" \
             ipv4.never-default yes ipv6.method ignore \
             connection.autoconnect yes connection.autoconnect-priority 100 >/dev/null || return 1
+        nm_added=1
         id=$(nm_ids) || return 1
     fi
     if [[ ! "$id" =~ ^[0-9A-Fa-f-]{36}$ ]] ||
@@ -155,9 +159,14 @@ ensure_ip() {
 
 answers() {
     if [ "$OS" = Darwin ]; then
-        ping -c 1 -t 1 "$IP_DEV" >/dev/null 2>&1
+        ping -c 1 -t 1 "$IP_DEV" >/dev/null 2>&1 && has_ip "$1"
     else
-        ping -I "$1" -c 1 -W 1 "$IP_DEV" >/dev/null 2>&1
+        # Re-enumeration can restore the same name, MAC and IP. A reply
+        # from the old interface says nothing about the replacement.
+        local index
+        index=$(cat "/sys/class/net/$1/ifindex" 2>/dev/null) || return 1
+        ping -I "$1" -c 1 -W 1 "$IP_DEV" >/dev/null 2>&1 && has_ip "$1" &&
+            [ "$index" = "$(cat "/sys/class/net/$1/ifindex" 2>/dev/null)" ]
     fi
 }
 
@@ -172,7 +181,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
         # interface, and the address goes with it.
         # Not fatal: the interface can vanish between finding it and
         # configuring it, which is exactly the re-enumeration being waited out.
-        if ensure_ip "$IF" && answers "$IF" && has_ip "$IF"; then
+        if ensure_ip "$IF" && answers "$IF"; then
             echo "==> link: $IP_DEV answers"
             # Plain ssh: the host key is baked into the image now and stays put
             # across boots, so there is nothing to switch checking off for.
