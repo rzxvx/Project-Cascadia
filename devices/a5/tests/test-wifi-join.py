@@ -15,6 +15,14 @@ SCRIPT = Path(__file__).resolve().parents[1] / "initramfs/usr/bin/wifi"
 # No host network or process management commands in PATH. The fake client
 # records its lifetime in the pidfile. A lease requires both it and a link.
 MOCK = r"""#!/bin/sh
+pause_once() {
+    if [ -f "$1" ] && mv "$1" waiting 2>/dev/null; then
+        i=0
+        while [ ! -f resume ] && [ "$i" -lt 400 ]; do
+            real_sleep 0.01; i=$((i+1))
+        done
+    fi
+}
 case "${0##*/}" in
     cascadia-board) echo p105 ;;
     pkill) : ;;
@@ -39,20 +47,18 @@ case "${0##*/}" in
         [ ! -f fail-key ] ;;
     iw)
         [ "$3" = link ] || exit 0
-        if [ -f pause ] && mv pause waiting 2>/dev/null; then
-            i=0
-            while [ ! -f resume ] && [ "$i" -lt 400 ]; do
-                real_sleep 0.01; i=$((i+1))
-            done
-        fi
+        pause_once pause
         if [ -f joined ]; then
             echo 'Connected to mock'
             echo 'SSID: example'
         fi ;;
     ip)
-        [ "$*" = '-4 addr show wlan0' ] && [ -f joined ] &&
+        [ "$*" = '-4 addr show wlan0' ] || exit 0
+        pause_once pause-lease
+        [ -f joined ] &&
             [ -s run/wifi/udhcpc.pid ] && [ ! -f no-lease ] &&
-            echo 'inet 192.0.2.10/24' ;;
+            echo 'inet 192.0.2.10/24'
+        exit 0 ;;  # A link without an address still has a successful lookup.
     setsid)
         [ ! -f fail-dhcp ] || exit 1
         echo "start $$ $*" >>events
@@ -188,11 +194,13 @@ class Wifi(unittest.TestCase):
         self.assertIn("stop " + event.split()[1], self.events())
         self.assertFalse((self.root / "run/wifi/udhcpc.pid").exists())
 
-    def replace_waiting_join(self, initial, replacement):
-        # Pause the first 'iw link' until the second command has returned.
+    def replace_waiting_join(self, initial, replacement, *, lease=False):
+        # Hold the first link or address check until the second command returns.
         (self.root / "joined").unlink(missing_ok=True)
         (self.root / "resume").unlink(missing_ok=True)
-        (self.root / "pause").touch()
+        if lease:
+            (self.root / "joined").touch()
+        (self.root / ("pause-lease" if lease else "pause")).touch()
         starts = self.events()
         with subprocess.Popen(["./wifi", *initial], **self.options) as old:
             try:
@@ -216,6 +224,19 @@ class Wifi(unittest.TestCase):
                 starts = self.replace_waiting_join(["up"], [replacement])
                 self.assertEqual(starts, int(replacement == "up"))
 
+    def test_replace_during_lease_wait(self):
+        # The old caller must fail even if a new client already has an address.
+        for action in (["down"], ["forget", "demo"], ["up"]):
+            with self.subTest(action=action):
+                before = len(self.events())
+                starts = self.replace_waiting_join(["connect", "demo"], action, lease=True)
+                events = self.events()[before:]
+                self.assertEqual(events[1], "stop " + events[0].split()[1])
+                self.assertEqual(starts, 2 if action == ["up"] else 1)
+                pid = self.root / "run/wifi/udhcpc.pid"
+                self.assertEqual(pid.exists(), action == ["up"])
+                self.command("down")
+
     def test_replaced_join_cannot_overwrite_new_settings(self):
         starts = self.replace_waiting_join(["connect", "demo"], ["connect", "demo", "mock-only"])
         self.assertEqual(starts, 1)
@@ -230,6 +251,28 @@ class Wifi(unittest.TestCase):
         self.assertFalse((self.root / "run/wifi/wpa.pid").exists())
         self.assertEqual((self.root / "run/wifi/wpa_supplicant.conf").read_text(),
                          "ctrl_interface=./run/wifi/ctrl\n")
+
+    def test_forget_after_timeout_without_supplicant_pid(self):
+        self.assertIn("Still trying", self.command("up", code=1))
+        run = self.root / "run/wifi"
+        client = (run / "udhcpc.pid").read_text().strip()
+        # The supplicant exited, but udhcpc keeps trying independently.
+        (run / "wpa.pid").unlink()
+        self.command("forget", "example")
+        self.assertIn("stop " + client, self.events())
+        self.assertFalse((run / "udhcpc.pid").exists())
+        (self.root / "joined").touch()
+        self.assertIn("Address: none yet", self.command("status"))
+
+    def test_forget_after_down_leaves_resolver_alone(self):
+        (self.root / "joined").touch()
+        self.command("up")
+        self.command("down")
+        # The runtime config survives down. Forget must not call stop again.
+        dns = self.root / "etc/resolv.conf"
+        dns.write_text("nameserver 192.0.2.53\n")
+        self.command("forget", "example")
+        self.assertEqual(dns.read_text(), "nameserver 192.0.2.53\n")
 
     def test_forget_unrelated_preserves_join(self):
         self.command("connect", "demo", code=1)

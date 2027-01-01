@@ -193,7 +193,9 @@ forget_live() {
             block = ""; skip = 0
         }
     ' "$CONF" >"$tmp") && mv "$tmp" "$CONF" || die "cannot update the active network list"
-    [ -s "$RUN/wpa.pid" ] || return 0
+    # udhcpc can outlive the supplicant after a late join. Only skip cleanup
+    # when neither client is tracked, as after 'wifi down'.
+    [ -s "$RUN/wpa.pid" ] || [ -s "$RUN/udhcpc.pid" ] || return 0
     if grep -q '^network={' "$CONF" &&
        reply=$(wpa_cli -p "$RUN/ctrl" -i "$IF" reconfigure 2>/dev/null) && [ "$reply" = OK ]; then
         return 0
