@@ -163,21 +163,37 @@ status() {
         say "Wi-Fi tools not installed yet: 'wifi scan' or 'wifi connect' installs them."
     elif [ ! -d /sys/class/net/$IF ]; then
         say "No $IF -- the Wi-Fi chip did not come up; 'wifi reset' power-cycles it."
-    elif connected; then
-        iw dev $IF link | awk '
-            /^Connected/  { bssid = $3 }
-            /SSID:/       { sub(/^[ \t]*SSID: /, ""); ssid = $0 }
-            /freq:/       { freq = int($2) }
-            /signal:/     { sig = $2 " dBm" }
-            /tx bitrate:/ { tx = $3 " Mbit/s" }
-            END { printf "Connected to %s (%s), %s MHz, signal %s, tx %s\n", ssid, bssid, freq, sig, tx }'
-        a=$(addr4)
-        say "Address: ${a:-none yet}"
-        r=$(ip route show default 2>/dev/null | head -1 | sed 's/ *$//')
-        case "$r" in
-            *"dev $IF"*) say "Internet goes over Wi-Fi." ;;
-            *)           say "Internet still goes over the cable (${r:-no default route}); Wi-Fi is the second way out." ;;
-        esac
+    elif ! link=$(iw dev "$IF" link 2>/dev/null) || [ -z "$link" ]; then
+        say "Could not read the Wi-Fi link."
+    elif [ "${link#Connected to }" != "$link" ]; then
+        # One link snapshot so a disconnect cannot leave an empty second read.
+        printf '%s\n' "$link" | awk '
+            NR == 1                  { bssid = $3 }
+            /^[ \t]*SSID:/           { sub(/^[ \t]*SSID: ?/, ""); ssid = $0; next }
+            $1 == "freq:"            { freq = ", " $2 " MHz" }
+            $1 == "signal:"          { sig = ", signal " $2 " dBm" }
+            $1 == "tx" && $2 == "bitrate:" { tx = ", tx " $3 " Mbit/s" }
+            END { printf "Connected to %s (%s)%s%s%s\n", ssid, bssid, freq, sig, tx }'
+        if addrs=$(ip -4 addr show "$IF" 2>/dev/null); then
+            a=$(printf '%s\n' "$addrs" | awk '$1 == "inet" { print $2; exit }')
+            say "Address: ${a:-none yet}"
+        else
+            say "Address: unavailable"
+        fi
+        # A listed route does not establish Internet access. Report all
+        # defaults, including metrics, without assuming a cable is present.
+        if routes=$(ip -4 route show default 2>/dev/null); then
+            printf '%s\n' "$routes" | awk '
+                function def(route) { return route == "default" || route == "0.0.0.0/0" }
+                $1 == "nexthop" { if (keep) print $0; next }
+                NF {
+                    keep = def($1) || def($2)
+                    if (keep) { print "IPv4 " $0; found = 1 }
+                }
+                END { if (!found) print "No IPv4 default route." }'
+        else
+            say "Could not read IPv4 routes."
+        fi
     else
         say "Wi-Fi is up, not connected."
     fi
