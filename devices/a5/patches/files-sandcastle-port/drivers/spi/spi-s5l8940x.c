@@ -373,12 +373,6 @@ static int hx_spi_probe(struct platform_device *pdev)
     if(IS_ERR(base))
         return PTR_ERR(base);
 
-    clk = devm_clk_get(&pdev->dev, NULL);
-    if(IS_ERR(clk)) {
-        dev_err(&pdev->dev, "unable to get clock: %ld.\n", PTR_ERR(clk));
-        return PTR_ERR(clk);
-    }
-
     ncs = gpiod_count(&pdev->dev, "cs");
     if(ncs > 0) {
         csgpio = devm_gpiod_get_array(&pdev->dev, "cs", 0);
@@ -390,11 +384,11 @@ static int hx_spi_probe(struct platform_device *pdev)
     } else
         ncs = 0;
 
-    ret = clk_prepare_enable(clk);
-    if(ret)
-        return ret;
+    clk = devm_clk_get_enabled(&pdev->dev, NULL);
+    if(IS_ERR(clk))
+        return dev_err_probe(&pdev->dev, PTR_ERR(clk), "unable to enable SPI clock\n");
 
-    master = spi_alloc_master(&pdev->dev, sizeof(*spi));
+    master = devm_spi_alloc_host(&pdev->dev, sizeof(*spi));
     if(!master) {
         dev_info(&pdev->dev, "master allocation failed.\n");
         return -ENOMEM;
@@ -447,16 +441,10 @@ static int hx_spi_probe(struct platform_device *pdev)
     return devm_spi_register_controller(&pdev->dev, master);
 }
 
-static void hx_spi_remove(struct platform_device *pdev)
-{
-    struct spi_controller *master;
-    struct hx_spi *spi;
-
-    master = dev_get_drvdata(&pdev->dev);
-    spi = spi_controller_get_devdata(master);
-
-    clk_disable_unprepare(spi->clk);
-}
+/*
+ * No remove callback is needed. Managed cleanup unregisters the bus and
+ * frees its IRQ before dropping the controller and disabling the clock.
+ */
 
 MODULE_ALIAS("platform:spi-s5l8940x");
 
@@ -466,7 +454,6 @@ static struct platform_driver hx_spi_driver = {
         .of_match_table = hx_spi_match,
     },
     .probe = hx_spi_probe,
-    .remove = hx_spi_remove,
 };
 
 module_platform_driver(hx_spi_driver);
