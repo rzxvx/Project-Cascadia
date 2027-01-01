@@ -1241,13 +1241,18 @@ static const struct drm_ioctl_desc sgx_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(APPLE_SGX_OVERLAY, sgx_ioctl_overlay, DRM_RENDER_ALLOW | DRM_ROOT_ONLY),
 };
 
-DEFINE_DRM_GEM_FOPS(sgx_drm_fops);
+static const struct file_operations sgx_drm_fops = {
+	.owner = THIS_MODULE,
+	DRM_GEM_FOPS,
+	.show_fdinfo = drm_show_fdinfo,
+};
 
 static const struct drm_driver sgx_drm_driver = {
 	.driver_features = DRIVER_GEM | DRIVER_RENDER | DRIVER_SYNCOBJ | DRIVER_MODESET |
 			   DRIVER_ATOMIC,
 	.open = sgx_open,
 	.postclose = sgx_postclose,
+	.show_fdinfo = drm_show_memory_stats,
 	.ioctls = sgx_ioctls,
 	.num_ioctls = ARRAY_SIZE(sgx_ioctls),
 	.fops = &sgx_drm_fops,
