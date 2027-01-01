@@ -47,7 +47,26 @@ ctl() {
     reply=$(bluetoothctl --timeout "${T:-5}" "$@" 2>/dev/null) || return 1
     printf '%s\n' "$reply" | sed 's/\x1b\[[0-9;]*m//g'
 }
-powered() { ctl show | grep -q 'Powered: yes'; }
+
+# Address and power must come from one complete reply. A name or alias
+# can contain the words "Powered: yes". Match the property alone.
+controller() {
+    report=$(ctl show) || return 1
+    fields=$(printf '%s\n' "$report" | LC_ALL=C awk '
+        # Some BusyBox sed builds leave the ANSI colors intact.
+        { gsub(/\033\[[0-9;]*m/, "") }
+        $1 == "Controller" { headers++; addr = $2 }
+        $1 == "Powered:" { props++; if (headers == 1 && NF == 2) state = $2 }
+        END {
+            if (headers != 1 || props != 1 || (state != "yes" && state != "no") ||
+                split(addr, octet, ":") != 6) exit 1
+            for (i = 1; i <= 6; i++)
+                if (octet[i] !~ /^[[:xdigit:]][[:xdigit:]]$/) exit 1
+            print toupper(addr), state
+        }') || return 1
+    radio_addr=${fields% *}
+    radio_power=${fields#* }
+}
 
 # The system bus first -- bluetoothd is nothing but a bus service -- then the
 # daemon, which powers the controller on by itself (AutoEnable), then a wait
@@ -61,12 +80,12 @@ start() {
         setsid $BLUETOOTHD >$RUN/bluetoothd.log 2>&1 </dev/null &
     fi
     i=0
-    until T=2 ctl show | grep -q '^Controller'; do
+    until T=2 controller; do
         running || die "bluetoothd exited: $(tail -1 $RUN/bluetoothd.log)"
         [ $i -ge 10 ] && die "bluetoothd did not come up (log: $RUN/bluetoothd.log)"
         i=$((i + 1))
     done
-    powered || ctl power on >/dev/null
+    [ "$radio_power" = yes ] || ctl power on >/dev/null
 }
 
 stop() {
@@ -75,7 +94,10 @@ stop() {
     # gone, not just signalled: a new one started while this one still holds
     # its bus name exits at once ("D-Bus setup failed: Name already in use")
     i=0
-    while running && [ $i -lt 20 ]; do sleep 0.25; i=$((i + 1)); done
+    while running; do
+        [ $i -lt 20 ] || die "bluetoothd did not stop"
+        sleep 0.25; i=$((i + 1))
+    done
 }
 
 is_addr() { printf '%s\n' "$1" | grep -qiE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'; }
@@ -179,9 +201,11 @@ status() {
         say "No hci0 -- the Bluetooth chip did not come up (dmesg | grep -i bluetooth)."
     elif ! running; then
         say "Bluetooth is off."
+    elif ! controller; then
+        say "Bluetooth is running, radio status unavailable."
     else
-        a=$(ctl show | awk '/^Controller/ { print $2; exit }')
-        powered && say "Bluetooth is on, address $a." || say "Bluetooth is running, radio off ($a)."
+        [ "$radio_power" = yes ] && say "Bluetooth is on, address $radio_addr." ||
+            say "Bluetooth is running, radio off ($radio_addr)."
         ctl devices Paired | while read -r _ addr name; do
             [ "$(prop "$addr" Connected)" = yes ] && c="connected" || c="paired"
             say "  $c: $name ($addr)"
@@ -212,7 +236,19 @@ case "$1" in
     ""|status)
         status ;;
     on)
-        start; say "Bluetooth is on, address $(ctl show | awk '/^Controller/ { print $2; exit }')." ;;
+        start
+        if [ "$radio_power" != yes ]; then
+            # The power request may race AutoEnable. Check the actual state.
+            target=$radio_addr
+            for attempt in 1 2; do
+                if T=2 controller && [ "$radio_addr" = "$target" ] && [ "$radio_power" = yes ]; then
+                    break
+                fi
+                [ "$attempt" = 1 ] || die "could not confirm Bluetooth is on"
+                sleep 0.5
+            done
+        fi
+        say "Bluetooth is on, address $radio_addr." ;;
     off)
         stop; say "Bluetooth is off." ;;
     scan)
